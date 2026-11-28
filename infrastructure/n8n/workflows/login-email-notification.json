@@ -1,0 +1,144 @@
+{
+  "name": "REBOOT - Login Email Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reboot/login-email",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "fb49a3f5-5e85-47c1-aea3-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "4c410127-e94e-4240-8427-c695525dfb5a"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85dbe6af-a620-4d78-9b58-5109d6181a10",
+              "leftValue": "={{ typeof $json.body?.email === 'string' && /^[^\\s,;<>\"@]+@[^\\s,;<>\"@]+\\.[^\\s,;<>\"@]+$/.test($json.body.email.trim()) && typeof $json.body?.fullName === 'string' && $json.body.fullName.trim().length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fb49a3f5-5e85-47c1-aea3-000000000002",
+      "name": "Validate Payload",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "REBOOT <reboot@example.com>",
+        "toEmail": "={{ $json.body.email.trim() }}",
+        "subject": "REBOOT - New Login Detected",
+        "emailFormat": "text",
+        "text": "={{ 'Hola, ' + $json.body.fullName.trim() + '.\\n\\nDetectamos un nuevo inicio de sesión en REBOOT.\\nFecha y hora (UTC): ' + $now.toUTC().toISO() + '\\nDispositivo: ' + (typeof $json.body.clientType === 'string' && $json.body.clientType.trim() ? $json.body.clientType.trim() : 'No indicado') + '\\n' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "fb49a3f5-5e85-47c1-aea3-000000000003",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Send Email').isExecuted ? { ok: true } : { ok: false, error: 'A valid email and a non-empty fullName are required.' } }}",
+        "options": {
+          "responseCode": "={{ $('Send Email').isExecuted ? 200 : 400 }}"
+        }
+      },
+      "id": "fb49a3f5-5e85-47c1-aea3-000000000004",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
