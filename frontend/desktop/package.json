@@ -1,0 +1,57 @@
+{
+  "name": "@reboot/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Desktop wrapper for REBOOT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:web": "npm --workspace=@reboot/web run build",
+    "build": "npm run build:web && electron-builder"
+  },
+  "build": {
+    "appId": "com.reboot.desktop",
+    "productName": "REBOOT",
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icons/win/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "REBOOT"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": "AppImage"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web-dist"
+      }
+    ]
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0"
+  }
+}
