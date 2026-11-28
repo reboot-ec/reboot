@@ -7,9 +7,10 @@ The frontend uses npm workspaces. Run commands from `frontend/`. The `package-lo
 | `web/` | The `@reboot/web` application uses React 18, TypeScript, Vite, and React Router. It provides authentication and manages organizations and memberships. |
 | `packages/api-client/` | `@reboot/api-client` handles HTTP requests, Bearer authentication, the `X-Request-Id` header, and session renewal. It exports `authService` and `organizationService`. |
 | `packages/shared-types/` | `@reboot/shared-types` defines TypeScript contracts for users, sessions, organizations, memberships, and API responses. |
-| `desktop/` and `mobile/` | Directories reserved for future clients. Electron and Capacitor are the planned options. |
+| `desktop/` | The `@reboot/desktop` Electron wrapper runs the shared web application. |
+| `mobile/` | Reserved for a future Capacitor client. |
 
-The active workspaces are `web` and `packages/*`. When implementing desktop and mobile clients, add them as workspaces and declare the shared packages as dependencies. Each client can configure its HTTP client and adapt session storage and navigation to its platform. Reuse the CSS tokens from `web/src/styles/global.css` and compatible React components to share the design.
+The active workspaces are `web`, `desktop`, and `packages/*`.
 
 ## Atomic Design
 
@@ -32,6 +33,12 @@ npm run build
 ```
 
 The build checks TypeScript across the application and shared packages and writes the output to `web/dist/`. You can also run `npm run typecheck` and `npm run lint` from the same directory.
+
+## Desktop
+
+Run `npm run dev` from `frontend/`, then run `npm run start:desktop` in a second terminal. Electron opens `http://localhost:5173` by default. To override it, set `APP_URL` in the environment or in `desktop/.env` using [desktop/.env.example](desktop/.env.example).
+
+Run `npm run build:desktop` to rebuild the web app and package it. On Windows, the NSIS installer is written to `desktop/release/`. The packaged app reads an optional `.env` from its resources directory and opens the bundled web app when `APP_URL` is unset.
 
 ## Environment variables
 
