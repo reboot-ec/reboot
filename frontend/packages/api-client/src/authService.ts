@@ -7,8 +7,10 @@ export function authService(client: ReturnType<typeof createApiClient>) {
 
   return {
     async login(credentials: LoginCredentials) {
+      const isElectron = typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron');
+      const clientType = isElectron ? 'DESKTOP' : 'WEB';
       const response = await client.request<AuthSession>(`${base}/login`, {
-        method: 'POST', authenticated: false, json: { ...credentials, clientType: 'WEB' },
+        method: 'POST', authenticated: false, json: { ...credentials, clientType },
       });
       if (!response?.data.user) throw new Error('Missing login response');
       return response.data;

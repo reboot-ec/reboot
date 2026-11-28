@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthLayout } from './components/templates/AuthLayout';
 import { DashboardLayout } from './components/templates/DashboardLayout';
 import { ProtectedRoute } from './components/templates/ProtectedRoute';
@@ -15,9 +15,12 @@ import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
 import { OrganizationDashboardPage } from './pages/OrganizationDashboardPage';
 import './styles/global.css';
 
+const useHashRouting = window.location.protocol === 'file:' || navigator.userAgent.includes('Electron');
+const Router = useHashRouting ? HashRouter : BrowserRouter;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter>
+    <Router>
       <AuthProvider>
         <Routes>
           <Route path="/" element={<Navigate replace to="/organizations" />} />
@@ -38,6 +41,6 @@ createRoot(document.getElementById('root')!).render(
           <Route path="*" element={<main className="container dashboard"><h1>Page not found</h1><Link to="/">Back to home</Link></main>} />
         </Routes>
       </AuthProvider>
-    </BrowserRouter>
+    </Router>
   </StrictMode>,
 );
