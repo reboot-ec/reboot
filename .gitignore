@@ -121,3 +121,6 @@ coverage/
 .cache/
 .parcel-cache/
 release/
+# Configuración local del backend de Terraform
+backend.hcl
+!backend.hcl.example
