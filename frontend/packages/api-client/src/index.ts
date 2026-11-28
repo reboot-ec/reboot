@@ -134,6 +134,6 @@ export function createApiClient(environment: ApiEnvironment = {}) {
   return { request, refresh, setTokens, getTokens: () => tokens, pendingRefresh: () => renewal };
 }
 
-export { authService } from './authService.ts';
+export { authService, detectClientType } from './authService.ts';
 export { organizationService } from './organizationService.ts';
 export type { OrganizationInput, OrganizationPatch, OrganizationQuery, MemberInput, MemberPatch } from './organizationService.ts';
