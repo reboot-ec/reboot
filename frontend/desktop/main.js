@@ -13,6 +13,7 @@ function createWindow() {
     height: 720,
     title: 'REBOOT',
     autoHideMenuBar: true,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

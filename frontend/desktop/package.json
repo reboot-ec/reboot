@@ -16,7 +16,8 @@
       "output": "release"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "assets/icons/win/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -27,7 +28,8 @@
       "shortcutName": "REBOOT"
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "icon": "assets/icon.png"
     },
     "linux": {
       "target": "AppImage"
