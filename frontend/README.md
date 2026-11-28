@@ -8,9 +8,9 @@ The frontend uses npm workspaces. Run commands from `frontend/`. The `package-lo
 | `packages/api-client/` | `@reboot/api-client` handles HTTP requests, Bearer authentication, the `X-Request-Id` header, and session renewal. It exports `authService` and `organizationService`. |
 | `packages/shared-types/` | `@reboot/shared-types` defines TypeScript contracts for users, sessions, organizations, memberships, and API responses. |
 | `desktop/` | The `@reboot/desktop` Electron wrapper runs the shared web application. |
-| `mobile/` | Reserved for a future Capacitor client. |
+| `mobile/` | The `@reboot/mobile` Capacitor wrapper runs the shared web build on Android. |
 
-The active workspaces are `web`, `desktop`, and `packages/*`.
+The active workspaces are `web`, `desktop`, `mobile`, and `packages/*`.
 
 ## Atomic Design
 
@@ -39,6 +39,19 @@ The build checks TypeScript across the application and shared packages and write
 Run `npm run dev` from `frontend/`, then run `npm run start:desktop` in a second terminal. Electron opens `http://localhost:5173` by default. To override it, set `APP_URL` in the environment or in `desktop/.env` using [desktop/.env.example](desktop/.env.example).
 
 Run `npm run build:desktop` to rebuild the web app and package it. On Windows, the NSIS installer is written to `desktop/release/`. The packaged app reads an optional `.env` from its resources directory and opens the bundled web app when `APP_URL` is unset.
+
+## Android
+
+Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.local`. For AWS, set `VITE_API_BASE_URL` to your gateway URL. The shared Vite build reads this file and embeds the public URLs when it builds.
+
+```powershell
+npm run sync:mobile
+npm run open:android
+```
+
+The sync command rebuilds `web/dist` and copies it into the native Android project. Run `npm run run:android --workspace=@reboot/mobile` to sync and launch on a device or emulator. Run `npm run build:mobile` to sync and assemble a debug APK at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+The Android WebView uses `https://localhost`. Include that origin in the CORS settings for APIs called by the WebView. The Android configuration allows mixed content and cleartext traffic for the local emulator endpoints at `10.0.2.2`.
 
 ## Environment variables
 
