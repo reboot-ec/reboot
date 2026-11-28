@@ -18,6 +18,7 @@ import com.reboot.identity.repository.RoleRepository;
 import com.reboot.identity.repository.UserRepository;
 import com.reboot.identity.service.DirectoryAuthenticator;
 import com.reboot.identity.service.JwtService;
+import com.reboot.identity.service.LoginEmailNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -50,6 +51,7 @@ public class IdentityAuthService {
     private final PasswordEncoder passwordEncoder;
     private final IdentityUserMapper userMapper;
     private final JavaMailSender mailSender;
+    private final LoginEmailNotifier loginEmailNotifier;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${ad.enabled:false}")
@@ -78,7 +80,8 @@ public class IdentityAuthService {
                                DirectoryAuthenticator directoryAuthenticator,
                                PasswordEncoder passwordEncoder,
                                IdentityUserMapper userMapper,
-                               JavaMailSender mailSender) {
+                               JavaMailSender mailSender,
+                               LoginEmailNotifier loginEmailNotifier) {
         this.userRepository = userRepository;
         this.roleRepository = roleRepository;
         this.refreshSessionRepository = refreshSessionRepository;
@@ -88,6 +91,7 @@ public class IdentityAuthService {
         this.passwordEncoder = passwordEncoder;
         this.userMapper = userMapper;
         this.mailSender = mailSender;
+        this.loginEmailNotifier = loginEmailNotifier;
     }
 
     @Transactional
@@ -150,6 +154,9 @@ public class IdentityAuthService {
 
         AuthResponseDto response = issueSession(user, request.getClientType(), request.getDeviceInfo());
         log.info("Identity login succeeded: userId={}, authProvider={}", user.getId(), user.getAuthProvider());
+        
+        loginEmailNotifier.notifyLogin(user.getEmail(),user.getFullName(), request.getDeviceInfo());
+
         return response;
     }
 

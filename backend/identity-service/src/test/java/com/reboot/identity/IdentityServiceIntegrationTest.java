@@ -87,10 +87,13 @@ class IdentityServiceIntegrationTest {
     static void configureProperties(DynamicPropertyRegistry registry) {
         startDirectoryServer();
         registry.add("spring.datasource.url",
-                () -> "jdbc:h2:mem:identity-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+             () -> "jdbc:h2:mem:identity-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;INIT="
+                     + "CREATE DOMAIN IF NOT EXISTS auth_provider_enum AS VARCHAR(50)\\;"
+                     + "CREATE DOMAIN IF NOT EXISTS user_status_enum AS VARCHAR(50)\\;"
+                     + "CREATE DOMAIN IF NOT EXISTS client_type_enum AS VARCHAR(50)");
         registry.add("spring.datasource.driver-class-name", () -> "org.h2.Driver");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
-        registry.add("spring.jpa.properties.hibernate.dialect", () -> "org.hibernate.dialect.H2Dialect");
+        registry.add("spring.jpa.properties.hibernate.dialect", () -> "org.hibernate.dialect.PostgreSQLDialect");
         registry.add("spring.flyway.enabled", () -> "false");
         registry.add("ad.enabled", () -> "true");
         registry.add("ad.ldap.url", () -> "ldaps://localhost:" + directoryServer.getListenPort());

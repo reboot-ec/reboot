@@ -71,3 +71,9 @@ management:
       show-details: never
       probes:
         enabled: true
+
+n8n:
+  login-webhook:
+    enabled: ${N8N_WEBHOOK_ENABLED:false}
+    url: ${N8N_LOGIN_WEBHOOK_URL:http://localhost:5678/webhook/reboot/login-email}
+    key: "${N8N_LOGIN_WEBHOOK_KEY:}"
