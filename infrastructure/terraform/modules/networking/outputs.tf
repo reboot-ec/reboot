@@ -11,6 +11,7 @@ output "vpc_cidr" {
 output "public_subnet_ids" {
   description = "IDs of public subnets."
   value       = aws_subnet.public[*].id
+  depends_on  = [aws_route_table_association.public]
 }
 
 output "private_subnet_ids" {
@@ -31,4 +32,5 @@ output "public_route_table_id" {
 output "private_route_table_id" {
   description = "ID of the private route table."
   value       = aws_route_table.private.id
+  depends_on  = [aws_route_table_association.private]
 }
