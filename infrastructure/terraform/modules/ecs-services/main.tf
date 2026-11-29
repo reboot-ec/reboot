@@ -12,6 +12,7 @@ terraform {
 resource "aws_ecr_repository" "identity" {
   name                 = "${var.project_name}-${var.environment}-identity-service"
   image_tag_mutability = "MUTABLE"
+  force_delete         = var.force_delete_ecr
 
   image_scanning_configuration {
     scan_on_push = true
@@ -61,6 +62,7 @@ resource "aws_ecr_lifecycle_policy" "identity" {
 resource "aws_ecr_repository" "organization" {
   name                 = "${var.project_name}-${var.environment}-organization-service"
   image_tag_mutability = "MUTABLE"
+  force_delete         = var.force_delete_ecr
 
   image_scanning_configuration {
     scan_on_push = true
@@ -138,8 +140,6 @@ resource "aws_security_group" "tasks" {
   name        = "${var.project_name}-${var.environment}-ecs-tasks-sg"
   description = "Security group for REBOOT ECS Fargate tasks."
   vpc_id      = var.vpc_id
-  ingress     = []
-  egress      = []
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-ecs-tasks-sg"
@@ -175,6 +175,7 @@ resource "aws_vpc_security_group_egress_rule" "to_postgresql" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_ldap" {
+  count             = var.ad_enabled ? 1 : 0
   security_group_id = aws_security_group.tasks.id
   cidr_ipv4         = var.vpc_cidr
   from_port         = 389
@@ -184,6 +185,7 @@ resource "aws_vpc_security_group_egress_rule" "to_ldap" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_ldaps" {
+  count             = var.ad_enabled ? 1 : 0
   security_group_id = aws_security_group.tasks.id
   cidr_ipv4         = var.vpc_cidr
   from_port         = 636
@@ -193,6 +195,7 @@ resource "aws_vpc_security_group_egress_rule" "to_ldaps" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_aws_services" {
+  count             = var.private_aws_endpoints == null ? 1 : 0
   security_group_id = aws_security_group.tasks.id
   cidr_ipv4         = "0.0.0.0/0"
   from_port         = 443
@@ -226,13 +229,14 @@ resource "aws_ecs_task_definition" "identity" {
         { name = "SERVER_PORT", value = "8081" },
         { name = "SPRING_DATASOURCE_URL", value = var.identity_datasource_url },
         { name = "SPRING_DATASOURCE_USERNAME", value = var.identity_datasource_username },
+        { name = "MANAGEMENT_HEALTH_MAIL_ENABLED", value = tostring(var.identity_mail_health_enabled) },
         { name = "AD_ENABLED", value = tostring(var.ad_enabled) },
         { name = "AD_LDAP_URL", value = var.ad_ldap_url },
         { name = "AD_BASE_DN", value = var.ad_base_dn },
         { name = "AD_BIND_DN", value = var.ad_bind_dn },
         { name = "CORS_ALLOWED_ORIGINS", value = join(",", var.cors_allowed_origins) }
       ]
-      secrets = [
+      secrets = concat([
         {
           name      = "SPRING_DATASOURCE_PASSWORD"
           valueFrom = "${var.identity_db_secret_arn}:password::"
@@ -240,12 +244,13 @@ resource "aws_ecs_task_definition" "identity" {
         {
           name      = "JWT_SECRET"
           valueFrom = var.jwt_secret_arn
-        },
+        }
+        ], var.ad_enabled ? [
         {
           name      = "AD_BIND_PASSWORD"
           valueFrom = var.ad_bind_password_secret_arn
         }
-      ]
+      ] : [])
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -322,8 +327,21 @@ resource "aws_ecs_service" "identity" {
   cluster                           = aws_ecs_cluster.main.id
   task_definition                   = aws_ecs_task_definition.identity.arn
   launch_type                       = "FARGATE"
-  desired_count                     = 1
+  desired_count                     = var.desired_count
+  platform_version                  = "1.4.0"
   health_check_grace_period_seconds = 90
+
+  depends_on = [
+    aws_vpc_endpoint.interface,
+    aws_vpc_endpoint.s3,
+    aws_vpc_security_group_ingress_rule.endpoints_from_tasks,
+    aws_vpc_security_group_egress_rule.tasks_to_endpoints,
+    aws_vpc_security_group_egress_rule.tasks_to_s3,
+    aws_vpc_security_group_egress_rule.alb_to_tasks,
+    aws_vpc_security_group_ingress_rule.identity_from_alb,
+    aws_vpc_security_group_ingress_rule.organization_from_alb,
+    aws_vpc_security_group_egress_rule.to_postgresql,
+  ]
 
   network_configuration {
     subnets          = var.private_subnet_ids
@@ -348,8 +366,21 @@ resource "aws_ecs_service" "organization" {
   cluster                           = aws_ecs_cluster.main.id
   task_definition                   = aws_ecs_task_definition.organization.arn
   launch_type                       = "FARGATE"
-  desired_count                     = 1
+  desired_count                     = var.desired_count
+  platform_version                  = "1.4.0"
   health_check_grace_period_seconds = 90
+
+  depends_on = [
+    aws_vpc_endpoint.interface,
+    aws_vpc_endpoint.s3,
+    aws_vpc_security_group_ingress_rule.endpoints_from_tasks,
+    aws_vpc_security_group_egress_rule.tasks_to_endpoints,
+    aws_vpc_security_group_egress_rule.tasks_to_s3,
+    aws_vpc_security_group_egress_rule.alb_to_tasks,
+    aws_vpc_security_group_ingress_rule.identity_from_alb,
+    aws_vpc_security_group_ingress_rule.organization_from_alb,
+    aws_vpc_security_group_egress_rule.to_postgresql,
+  ]
 
   network_configuration {
     subnets          = var.private_subnet_ids
@@ -367,4 +398,19 @@ resource "aws_ecs_service" "organization" {
     Name        = "${var.project_name}-${var.environment}-organization-service"
     Environment = var.environment
   }
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.to_ldap
+  to   = aws_vpc_security_group_egress_rule.to_ldap[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.to_ldaps
+  to   = aws_vpc_security_group_egress_rule.to_ldaps[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.to_aws_services
+  to   = aws_vpc_security_group_egress_rule.to_aws_services[0]
 }

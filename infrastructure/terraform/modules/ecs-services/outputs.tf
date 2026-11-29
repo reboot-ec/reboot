@@ -27,3 +27,11 @@ output "organization_service_name" {
   description = "Name of the Organization ECS service."
   value       = aws_ecs_service.organization.name
 }
+
+output "ecs_service_names" {
+  description = "Names of the ECS services."
+  value = {
+    identity     = aws_ecs_service.identity.name
+    organization = aws_ecs_service.organization.name
+  }
+}

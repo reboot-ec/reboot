@@ -13,8 +13,6 @@ resource "aws_security_group" "internal_alb" {
   name        = substr("${var.project_name}-${var.environment}-internal-alb-sg", 0, 255)
   description = "Security group for the internal application load balancer."
   vpc_id      = var.vpc_id
-  ingress     = []
-  egress      = []
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-internal-alb-sg"
@@ -24,14 +22,16 @@ resource "aws_security_group" "internal_alb" {
 
 resource "aws_vpc_security_group_ingress_rule" "from_vpc_link" {
   security_group_id            = aws_security_group.internal_alb.id
-  referenced_security_group_id = var.vpc_link_security_group_id
+  referenced_security_group_id = var.public_subnet_ids == null ? var.vpc_link_security_group_id : null
+  cidr_ipv4                    = var.public_subnet_ids == null ? null : "0.0.0.0/0"
   from_port                    = 80
   to_port                      = 80
   ip_protocol                  = "tcp"
-  description                  = "Allow HTTP traffic from the API Gateway VPC Link."
+  description                  = var.public_subnet_ids == null ? "Allow HTTP traffic from the API Gateway VPC Link." : "Allow public HTTP traffic."
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_identity" {
+  count             = var.public_subnet_ids == null ? 1 : 0
   security_group_id = aws_security_group.internal_alb.id
   cidr_ipv4         = var.vpc_cidr
   from_port         = 8081
@@ -41,6 +41,7 @@ resource "aws_vpc_security_group_egress_rule" "to_identity" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_organization" {
+  count             = var.public_subnet_ids == null ? 1 : 0
   security_group_id = aws_security_group.internal_alb.id
   cidr_ipv4         = var.vpc_cidr
   from_port         = 8082
@@ -49,15 +50,19 @@ resource "aws_vpc_security_group_egress_rule" "to_organization" {
   description       = "Allow HTTP traffic to the Organization service."
 }
 
+locals {
+  alb_name = substr("${var.project_name}-${var.environment}-${var.public_subnet_ids == null ? "internal" : "public"}-alb", 0, 32)
+}
+
 resource "aws_lb" "internal" {
-  name               = substr("${var.project_name}-${var.environment}-internal-alb", 0, 32)
-  internal           = true
+  name               = local.alb_name
+  internal           = var.public_subnet_ids == null
   load_balancer_type = "application"
-  subnets            = var.private_subnet_ids
+  subnets            = var.public_subnet_ids == null ? var.private_subnet_ids : var.public_subnet_ids
   security_groups    = [aws_security_group.internal_alb.id]
 
   tags = {
-    Name        = "${var.project_name}-${var.environment}-internal-alb"
+    Name        = local.alb_name
     Environment = var.environment
   }
 }
@@ -142,7 +147,7 @@ resource "aws_lb_listener_rule" "identity" {
 
   condition {
     path_pattern {
-      values = ["/api/v1/identity*"]
+      values = ["/api/v1/identity", "/api/v1/identity/*"]
     }
   }
 
@@ -163,7 +168,7 @@ resource "aws_lb_listener_rule" "organizations" {
 
   condition {
     path_pattern {
-      values = ["/api/v1/organizations*"]
+      values = ["/api/v1/organizations", "/api/v1/organizations/*"]
     }
   }
 
@@ -171,4 +176,15 @@ resource "aws_lb_listener_rule" "organizations" {
     Name        = "${var.project_name}-${var.environment}-organizations-route"
     Environment = var.environment
   }
+}
+
+
+moved {
+  from = aws_vpc_security_group_egress_rule.to_identity
+  to   = aws_vpc_security_group_egress_rule.to_identity[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.to_organization
+  to   = aws_vpc_security_group_egress_rule.to_organization[0]
 }
