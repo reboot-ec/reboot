@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default [
-  { ignores: ['**/dist/**', 'desktop/release/**'] },
+  { ignores: ['**/dist/**', 'desktop/release/**', 'mobile/android/app/src/main/assets/public/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

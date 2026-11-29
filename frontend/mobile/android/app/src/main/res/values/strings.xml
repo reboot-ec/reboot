@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">REBOOT</string>
+    <string name="title_activity_main">REBOOT</string>
+    <string name="package_name">com.reboot.mobile</string>
+    <string name="custom_url_scheme">com.reboot.mobile</string>
+</resources>

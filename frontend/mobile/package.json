@@ -1,0 +1,20 @@
+{
+  "name": "@reboot/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build:web": "npm --workspace=@reboot/web run build -- --mode android",
+    "sync": "npm run build:web && cap sync",
+    "open:android": "cap open android",
+    "run:android": "npm run sync && cap run android",
+    "build": "npm run sync && node build-android.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^8.0.0"
+  }
+}

@@ -2,13 +2,24 @@ import type { AuthSession, LoginCredentials, Registration, User } from '@reboot/
 import { ApiError } from './index.ts';
 import type { createApiClient } from './index.ts';
 
+type CapacitorWindow = Window & { Capacitor?: { isNativePlatform?: () => boolean } };
+
+export function detectClientType(): 'MOBILE' | 'DESKTOP' | 'WEB' {
+  if (typeof window !== 'undefined') {
+    const { Capacitor, location } = window as CapacitorWindow;
+    if (location.protocol === 'capacitor:' || Capacitor?.isNativePlatform?.()) return 'MOBILE';
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) return 'DESKTOP';
+  return 'WEB';
+}
+
 export function authService(client: ReturnType<typeof createApiClient>) {
   const base = '/api/v1/identity';
 
   return {
     async login(credentials: LoginCredentials) {
-      const isElectron = typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron');
-      const clientType = isElectron ? 'DESKTOP' : 'WEB';
+      const clientType = detectClientType();
       const response = await client.request<AuthSession>(`${base}/login`, {
         method: 'POST', authenticated: false, json: { ...credentials, clientType },
       });

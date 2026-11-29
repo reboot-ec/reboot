@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, HashRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { detectClientType } from '@reboot/api-client';
 import { AuthLayout } from './components/templates/AuthLayout';
 import { DashboardLayout } from './components/templates/DashboardLayout';
 import { ProtectedRoute } from './components/templates/ProtectedRoute';
@@ -15,7 +16,7 @@ import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
 import { OrganizationDashboardPage } from './pages/OrganizationDashboardPage';
 import './styles/global.css';
 
-const useHashRouting = window.location.protocol === 'file:' || navigator.userAgent.includes('Electron');
+const useHashRouting = window.location.protocol === 'file:' || detectClientType() !== 'WEB';
 const Router = useHashRouting ? HashRouter : BrowserRouter;
 
 createRoot(document.getElementById('root')!).render(
