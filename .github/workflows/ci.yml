@@ -231,13 +231,13 @@ jobs:
           k6-version: '1.5.0'
       - name: Run k6 smoke and load
         env:
-          API_GATEWAY_URL: ${{ secrets.QA_API_GATEWAY_URL || vars.QA_API_GATEWAY_URL }}
+          API_GATEWAY_URL: ${{ vars.QA_API_BASE_URL || secrets.QA_API_BASE_URL || secrets.QA_API_GATEWAY_URL || vars.QA_API_GATEWAY_URL }}
           IDENTITY_BASE_URL: ${{ secrets.QA_IDENTITY_BASE_URL || vars.QA_IDENTITY_BASE_URL }}
           ORGANIZATION_BASE_URL: ${{ secrets.QA_ORGANIZATION_BASE_URL || vars.QA_ORGANIZATION_BASE_URL }}
         shell: bash
         run: |
           if [[ -z "$API_GATEWAY_URL" && ( -z "$IDENTITY_BASE_URL" || -z "$ORGANIZATION_BASE_URL" ) ]]; then
-            echo "::error::Set QA_API_GATEWAY_URL or both QA service base URLs in the qa environment."
+            echo "::error::Set QA_API_BASE_URL or both QA service base URLs in the qa environment."
             exit 1
           fi
           mkdir -p k6-reports
