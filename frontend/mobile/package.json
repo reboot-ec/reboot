@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build:web": "npm --workspace=@reboot/web run build",
+    "build:web": "npm --workspace=@reboot/web run build -- --mode android",
     "sync": "npm run build:web && cap sync",
     "open:android": "cap open android",
     "run:android": "npm run sync && cap run android",

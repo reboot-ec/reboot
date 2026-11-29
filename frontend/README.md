@@ -42,7 +42,7 @@ Run `npm run build:desktop` to rebuild the web app and package it. On Windows, t
 
 ## Android
 
-Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.local`. For AWS, set `VITE_API_BASE_URL` to your gateway URL. The shared Vite build reads this file and embeds the public URLs when it builds.
+Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.android.local`. For AWS, set `VITE_API_BASE_URL` to your gateway URL in that file. The Android build runs Vite in `android` mode and embeds the public URLs.
 
 ```powershell
 npm run sync:mobile
