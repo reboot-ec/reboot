@@ -3,7 +3,7 @@
   "appName": "REBOOT",
   "webDir": "../web/dist",
   "server": {
-    "androidScheme": "https",
+    "androidScheme": "http",
     "cleartext": true
   },
   "android": {
