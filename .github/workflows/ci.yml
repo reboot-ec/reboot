@@ -45,6 +45,8 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
               - '.npmrc'
+              - 'frontend/package.json'
+              - 'frontend/package-lock.json'
               - '.github/workflows/**'
             identity:
               - 'backend/identity-service/**'
@@ -73,6 +75,8 @@ jobs:
         run: bash ./mvnw -B -ntp -pl backend/identity-service -am test
       - name: Package service
         run: bash ./mvnw -B -ntp -pl backend/identity-service -am package -DskipTests
+      - name: Build Identity Docker image
+        run: docker build -f backend/identity-service/Dockerfile .
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -101,6 +105,8 @@ jobs:
         run: bash ./mvnw -B -ntp -pl backend/organization-service -am test
       - name: Package service
         run: bash ./mvnw -B -ntp -pl backend/organization-service -am package -DskipTests
+      - name: Build Organization Docker image
+        run: docker build -f backend/organization-service/Dockerfile .
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -116,46 +122,29 @@ jobs:
     needs: changes
     if: needs.changes.outputs.all == 'true' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Locate npm workspace
-        id: npm
-        shell: bash
-        run: |
-          directory=.
-          if [[ -f frontend/package-lock.json ]]; then
-            directory=frontend
-          fi
-          echo "directory=$directory" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: ${{ steps.npm.outputs.directory }}/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
-        working-directory: ${{ steps.npm.outputs.directory }}
         run: npm ci
-      - name: Lint and typecheck
-        working-directory: ${{ steps.npm.outputs.directory }}
-        run: |
-          npm run lint --workspaces --if-present
-          npm run typecheck --workspaces --if-present
-      - name: Check Web TypeScript when no typecheck script is defined
-        working-directory: frontend/web
-        run: |
-          if node -e 'process.exit(require("./package.json").scripts?.typecheck ? 1 : 0)'; then
-            npm exec --no -- tsc --noEmit
-          fi
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
       - name: Build Web
-        working-directory: ${{ steps.npm.outputs.directory }}
-        run: npm run build --workspace=@reboot/web
+        run: npm run build
       - name: Package Electron for Linux
-        working-directory: ${{ steps.npm.outputs.directory }}
         run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --dir
       - name: Sync Capacitor
-        working-directory: ${{ steps.npm.outputs.directory }}
         run: npm run sync --workspace=@reboot/mobile
 
   terraform:
@@ -222,17 +211,17 @@ jobs:
             echo '## CI results'
             echo '| Job | Result |'
             echo '| --- | --- |'
-            for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM; do
-              result="${!job}"
-              echo "| $job | $result |"
-              case "$result" in
-                failure|cancelled)
-                  status=1
-                  ;;
-              esac
-            done
           } >> "$GITHUB_STEP_SUMMARY"
-          if (( status != 0 )); then
-            echo "::error::One or more CI jobs failed or were cancelled. See the job summary."
-          fi
+          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM; do
+            result="${!job}"
+            echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
+            case "$job:$result" in
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped)
+                ;;
+              *)
+                echo "::error::$job ended with status '${result:-missing}'."
+                status=1
+                ;;
+            esac
+          done
           exit "$status"
