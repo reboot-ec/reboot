@@ -16,10 +16,14 @@ on:
           - qa
           - prod
         default: qa
-      image_tag:
-        description: Docker image tag (leave blank to use the commit SHA)
+      release_version:
+        description: Optional release version (for example, v1.0.0)
         type: string
-        default: latest
+        required: false
+      image_tag:
+        description: Optional additional Docker tag and ECS rollout override
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -219,7 +223,8 @@ jobs:
     env:
       AWS_PAGER: ''
       TARGET_ENV: ${{ inputs.target_env }}
-      IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+      RELEASE_VERSION: ${{ inputs.release_version }}
+      IMAGE_TAG_OVERRIDE: ${{ inputs.image_tag }}
       IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', inputs.target_env) }}
       ORGANIZATION_REPOSITORY: ${{ vars.ECR_ORGANIZATION_REPOSITORY || format('reboot-{0}-organization-service', inputs.target_env) }}
       ECS_CLUSTER: ${{ vars.ECS_CLUSTER || format('reboot-{0}-cluster', inputs.target_env) }}
@@ -240,7 +245,15 @@ jobs:
             echo "::error::Set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN from the active AWS Academy lab."
             exit 1
           fi
-          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+          if [[ "$TARGET_ENV" != qa && "$TARGET_ENV" != prod ]]; then
+            echo "::error::target_env must be qa or prod."
+            exit 1
+          fi
+          if [[ -n "$RELEASE_VERSION" && ( ! "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ${#RELEASE_VERSION} -gt 128 ) ]]; then
+            echo "::error::release_version must use vX.Y.Z format and fit within 128 characters."
+            exit 1
+          fi
+          if [[ -n "$IMAGE_TAG_OVERRIDE" && ! "$IMAGE_TAG_OVERRIDE" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
             echo "::error::image_tag must be a valid Docker tag."
             exit 1
           fi
@@ -264,20 +277,42 @@ jobs:
       - uses: aws-actions/amazon-ecr-login@v2
         id: ecr
       - name: Build and push both images
+        id: publish
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         shell: bash
         run: |
-          identity_image="$REGISTRY/$IDENTITY_REPOSITORY:$IMAGE_TAG"
-          organization_image="$REGISTRY/$ORGANIZATION_REPOSITORY:$IMAGE_TAG"
-          docker build -f backend/identity-service/Dockerfile -t "$identity_image" .
-          docker build -f backend/organization-service/Dockerfile -t "$organization_image" .
-          docker push "$identity_image"
-          docker push "$organization_image"
-          echo "Published both images for $TARGET_ENV with tag $IMAGE_TAG." >> "$GITHUB_STEP_SUMMARY"
+          rollout_tag="${IMAGE_TAG_OVERRIDE:-${RELEASE_VERSION:-${GITHUB_SHA:0:12}}}"
+          tags=()
+          declare -A seen_tags=()
+          for tag in "$TARGET_ENV" latest "$RELEASE_VERSION" "$rollout_tag"; do
+            if [[ -z "$tag" || -n "${seen_tags[$tag]:-}" ]]; then
+              continue
+            fi
+            tags+=("$tag")
+            seen_tags[$tag]=1
+          done
+
+          publish_image() {
+            local dockerfile="$1" repository="$2" tag
+            local -a build_tags=()
+            for tag in "${tags[@]}"; do
+              build_tags+=(-t "$REGISTRY/$repository:$tag")
+            done
+            docker build -f "$dockerfile" "${build_tags[@]}" .
+            for tag in "${tags[@]}"; do
+              docker push "$REGISTRY/$repository:$tag"
+            done
+          }
+
+          publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY"
+          publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY"
+          echo "rollout_tag=$rollout_tag" >> "$GITHUB_OUTPUT"
+          echo "Published both images for $TARGET_ENV with tags ${tags[*]}." >> "$GITHUB_STEP_SUMMARY"
       - name: Start ECS service rollouts
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ steps.publish.outputs.rollout_tag }}
         shell: bash
         run: |
           cluster_status=$(aws ecs describe-clusters --clusters "$ECS_CLUSTER" \
