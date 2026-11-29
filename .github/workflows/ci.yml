@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      build_client_artifacts:
+        description: Build and upload the Android APK and desktop installers
+        type: boolean
+        default: true
       deploy_to_aws:
         description: Publish Docker images to ECR and roll out ECS after CI passes
         type: boolean
@@ -142,6 +146,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.all == 'true' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    env:
+      BUILD_CLIENT_ARTIFACTS: ${{
+        (github.event_name == 'workflow_dispatch' && inputs.build_client_artifacts) ||
+        (github.event_name == 'push' &&
+         (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main') &&
+         needs.changes.outputs.frontend == 'true')
+        }}
     defaults:
       run:
         working-directory: ./frontend
@@ -166,6 +177,53 @@ jobs:
         run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --dir
       - name: Sync Capacitor
         run: npm run sync --workspace=@reboot/mobile
+      - name: Set up Java for Android
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Build Android debug APK
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: npm run build:mobile
+      - name: Upload Android debug APK
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: frontend/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install Wine for Windows packaging
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 wine32
+      - name: Build Linux and Windows desktop installers
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: npm run build --workspace=@reboot/desktop -- --linux --win --publish never
+      - name: Upload Linux AppImage
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-appimage
+          path: frontend/desktop/release/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Windows installer
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-nsis
+          path: frontend/desktop/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
 
   terraform:
     name: Terraform format and validation
