@@ -24,6 +24,10 @@ k6 run tests/load/stress.js
 
 The suite writes persistent synthetic users, sessions, and organizations. Use a test environment where those records can be retained or removed through its normal data lifecycle.
 
+## Run in GitHub Actions
+
+After QA is deployed, set `QA_API_GATEWAY_URL` or both `QA_IDENTITY_BASE_URL` and `QA_ORGANIZATION_BASE_URL` as variables or secrets in the GitHub `qa` environment. Dispatch the **CI** workflow with **Run k6 smoke and load against already-deployed QA** enabled. Keep the deployment input off when testing an existing rollout. CI runs smoke followed by load and publishes available JSON summaries in the `k6-qa-summary` artifact.
+
 | Variable | Behavior |
 | --- | --- |
 | `IDENTITY_BASE_URL` | Direct Identity base URL. Defaults to `API_GATEWAY_URL` when set, otherwise `http://127.0.0.1:8081`. |
