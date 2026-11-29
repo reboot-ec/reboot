@@ -220,3 +220,7 @@ Organization Service connects to its database using:
 Database credentials must be obtained from the corresponding environment variables.
 
 Each microservice must connect only to its own database.
+
+## End-to-end tests
+
+Run `python tests/e2e/run.py` against the running Identity and Organization services. The [E2E guide](tests/e2e/README.md) includes the Compose startup command and URL settings.

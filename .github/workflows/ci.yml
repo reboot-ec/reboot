@@ -13,6 +13,10 @@ on:
         description: Publish Docker images to ECR and roll out ECS after CI passes
         type: boolean
         default: false
+      run_load_tests:
+        description: Run k6 smoke and load against already-deployed QA
+        type: boolean
+        default: false
       target_env:
         description: AWS deployment environment
         type: choice
@@ -45,6 +49,7 @@ jobs:
       organization: ${{ steps.filter.outputs.organization }}
       frontend: ${{ steps.filter.outputs.frontend }}
       terraform: ${{ steps.filter.outputs.terraform }}
+      e2e: ${{ steps.filter.outputs.e2e }}
     steps:
       - name: Select full validation
         id: scope
@@ -80,6 +85,11 @@ jobs:
               - 'frontend/**'
             terraform:
               - 'infrastructure/terraform/**'
+            e2e:
+              - 'tests/e2e/**'
+              - 'infrastructure/docker/**'
+              - '.dockerignore'
+              - '.env.example'
 
   identity:
     name: Identity Service
@@ -140,6 +150,107 @@ jobs:
             backend/organization-service/target/surefire-reports/
             backend/organization-service/target/failsafe-reports/
           if-no-files-found: warn
+
+  e2e-tests:
+    name: Backend end-to-end tests
+    needs: changes
+    if: >-
+      needs.changes.outputs.all == 'true' ||
+      needs.changes.outputs.identity == 'true' ||
+      needs.changes.outputs.organization == 'true' ||
+      needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure temporary Compose credentials
+        shell: bash
+        run: |
+          umask 077
+          identity_password=$(openssl rand -hex 32)
+          organization_password=$(openssl rand -hex 32)
+          jwt_secret=$(openssl rand -hex 32)
+          echo "::add-mask::$identity_password"
+          echo "::add-mask::$organization_password"
+          echo "::add-mask::$jwt_secret"
+          compose_env="$RUNNER_TEMP/reboot-e2e.env"
+          echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
+          cat > "$compose_env" <<EOF
+          IDENTITY_DB_NAME=identity_db
+          IDENTITY_DB_USER=identity_user
+          IDENTITY_DB_PASSWORD=$identity_password
+          ORGANIZATION_DB_NAME=organization_db
+          ORGANIZATION_DB_USER=organization_user
+          ORGANIZATION_DB_PASSWORD=$organization_password
+          JWT_SECRET=$jwt_secret
+          EOF
+      - name: Start PostgreSQL and Spring services
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Wait for both services to report healthy
+        shell: bash
+        run: |
+          for port in 8081 8082; do
+            curl --fail --silent --show-error --max-time 5 \
+              --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
+              "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
+          done
+      - name: Run E2E suite
+        run: python tests/e2e/run.py
+      - name: Tear down Compose stack
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$COMPOSE_ENV_FILES" ]]; then
+            trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
+            docker compose down --volumes --remove-orphans
+          fi
+
+  load-tests:
+    name: k6 smoke and load against QA
+    needs: e2e-tests
+    if: github.event_name == 'workflow_dispatch' && inputs.run_load_tests == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: qa
+    concurrency:
+      group: k6-load-tests-qa
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '1.5.0'
+      - name: Run k6 smoke and load
+        env:
+          API_GATEWAY_URL: ${{ secrets.QA_API_GATEWAY_URL || vars.QA_API_GATEWAY_URL }}
+          IDENTITY_BASE_URL: ${{ secrets.QA_IDENTITY_BASE_URL || vars.QA_IDENTITY_BASE_URL }}
+          ORGANIZATION_BASE_URL: ${{ secrets.QA_ORGANIZATION_BASE_URL || vars.QA_ORGANIZATION_BASE_URL }}
+        shell: bash
+        run: |
+          if [[ -z "$API_GATEWAY_URL" && ( -z "$IDENTITY_BASE_URL" || -z "$ORGANIZATION_BASE_URL" ) ]]; then
+            echo "::error::Set QA_API_GATEWAY_URL or both QA service base URLs in the qa environment."
+            exit 1
+          fi
+          mkdir -p k6-reports
+          k6 run --summary-export k6-reports/smoke.json tests/load/smoke.js
+          k6 run --summary-export k6-reports/load.json tests/load/load.js
+      - name: Upload k6 summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-qa-summary
+          path: k6-reports/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   frontend:
     name: Web, Electron, and Capacitor
@@ -272,7 +383,7 @@ jobs:
   aws-ecr-ecs-deploy:
     name: Publish to ECR and roll out ECS
     if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true
-    needs: [changes, identity, organization, frontend, terraform]
+    needs: [changes, identity, organization, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
     environment: ${{ inputs.target_env }}
     concurrency:
@@ -420,7 +531,7 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, frontend, terraform, aws-ecr-ecs-deploy]
+    needs: [changes, identity, organization, frontend, terraform, e2e-tests, load-tests, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -430,6 +541,8 @@ jobs:
           ORGANIZATION: ${{ needs.organization.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
+          E2E: ${{ needs.e2e-tests.result }}
+          LOAD: ${{ needs.load-tests.result }}
           AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
         shell: bash
         run: |
@@ -439,11 +552,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM AWS_DEPLOY; do
+          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E LOAD AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|AWS_DEPLOY:skipped)
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|LOAD:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
