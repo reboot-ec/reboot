@@ -5,7 +5,6 @@ Servicio de identidad de REBOOT para registro, autenticación, perfiles, roles y
 ## Runtime y health checks
 
 - Puerto local predeterminado: `8081` (`SERVER_PORT`).
-- Para coincidir con el puerto `8080` permitido por el security group actual de Identity en Terraform, configura `SERVER_PORT=8080` en la definición de tarea de ECS.
 - ALB/ECS pueden consultar `GET /actuator/health`, `/actuator/health/liveness` y `/actuator/health/readiness`. La respuesta no expone detalles ni componentes de health.
 - Swagger UI local: <http://localhost:8081/swagger-ui/index.html>. OpenAPI JSON: <http://localhost:8081/v3/api-docs>.
 
@@ -15,7 +14,7 @@ Configura las variables en el task definition de ECS. Usa AWS Secrets Manager o 
 
 | Variable | Requerida en AWS | Uso y valor predeterminado |
 |---|---:|---|
-| `SERVER_PORT` | No | Puerto HTTP. Predeterminado `8081`; usa `8080` para el security group actual de Terraform. |
+| `SERVER_PORT` | No | Puerto HTTP. Predeterminado `8081`, tambi?n utilizado por ECS y el ALB en QA. |
 | `SPRING_DATASOURCE_URL` | Sí | JDBC URL del endpoint RDS de IdentityDB. En desarrollo: `jdbc:postgresql://localhost:5432/identity_db`. |
 | `SPRING_DATASOURCE_USERNAME` | Sí | Usuario de IdentityDB. La configuración local usa `postgres`; el Terraform actual declara `identity_admin`. |
 | `SPRING_DATASOURCE_PASSWORD` | Sí | Contraseña de IdentityDB; sin contraseña predeterminada. Se corresponde con el secreto `identity_db_password` de Terraform. |
@@ -41,30 +40,7 @@ Configura las variables en el task definition de ECS. Usa AWS Secrets Manager o 
 
 ## Variables de Terraform
 
-Los entornos `infrastructure/terraform/environments/qa` y `prod` declaran los siguientes inputs. Terraform los recibe como `TF_VAR_<nombre>`; `environment`, CIDRs, zonas, capacidad/retención de RDS y contraseñas no tienen default en esos entornos.
-
-| Variable de entorno Terraform | Tipo / default | Descripción |
-|---|---|---|
-| `TF_VAR_project_name` | `string`, default `reboot` | Prefijo de recursos. |
-| `TF_VAR_environment` | `string`, requerida | Entorno, por ejemplo `qa` o `prod`. |
-| `TF_VAR_aws_region` | `string`, default `us-east-1` | Región AWS. |
-| `TF_VAR_vpc_cidr` | `string`, requerida | CIDR de la VPC. |
-| `TF_VAR_public_subnet_cidrs` | `list(string)`, requerida | CIDRs de subredes públicas. |
-| `TF_VAR_private_subnet_cidrs` | `list(string)`, requerida | CIDRs de subredes privadas. |
-| `TF_VAR_availability_zones` | `list(string)`, requerida | Availability Zones para las subredes. |
-| `TF_VAR_db_instance_class` | `string`, requerida | Clase de instancia RDS. |
-| `TF_VAR_db_allocated_storage` | `number`, requerida | Almacenamiento inicial RDS (GB). |
-| `TF_VAR_db_max_allocated_storage` | `number`, requerida | Límite de autoscaling de almacenamiento (GB). |
-| `TF_VAR_backup_retention_period` | `number`, requerida | Retención de backups en días. |
-| `TF_VAR_multi_az` | `bool`, requerida | Activa/desactiva Multi-AZ. |
-| `TF_VAR_deletion_protection` | `bool`, requerida | Protección contra eliminación de RDS. |
-| `TF_VAR_skip_final_snapshot` | `bool`, requerida | Omite o conserva el snapshot final al borrar RDS. |
-| `TF_VAR_identity_db_password` | `string` sensible, requerida | Contraseña admin de IdentityDB. |
-| `TF_VAR_organization_db_password` | `string` sensible, requerida | Contraseña admin de OrganizationDB. |
-| `TF_VAR_directory_name` | `string`, default `reboot.local` | FQDN del AWS Managed Microsoft AD definido por el módulo actual. |
-| `TF_VAR_directory_password` | `string` sensible, requerida | Contraseña admin del directorio. |
-
-No guardes variables `TF_VAR_*` sensibles en archivos `.tfvars` versionados. El Terraform actual crea networking, grupos de seguridad, RDS y Active Directory; todavía no declara repositorios ECR, clúster/servicios ECS, task definitions ni su conexión a Secrets Manager. Esos recursos deben configurarse antes de un despliegue gestionado íntegramente por Terraform.
+Consulta la [gu?a de despliegue de QA](../../infrastructure/terraform/environments/qa/README.md). QA inyecta la contrase?a de IdentityDB y el JWT desde Secrets Manager. QA usa autenticaci?n local y deja el indicador SMTP fuera del health check. Configura `MANAGEMENT_HEALTH_MAIL_ENABLED=true` cuando quieras incluir el estado de un SMTP configurado en Actuator.
 
 ## Build y pruebas
 
