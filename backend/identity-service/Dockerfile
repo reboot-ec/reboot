@@ -20,7 +20,8 @@ COPY --from=build --chown=appuser:appgroup \
     /app/app.jar
 COPY --chown=appuser:appgroup backend/identity-service/entrypoint.sh /app/entrypoint.sh
 
-RUN chmod 0555 /app/entrypoint.sh
+RUN sed -i 's/\r$//' /app/entrypoint.sh \
+    && chmod 0555 /app/entrypoint.sh
 
 USER appuser
 
