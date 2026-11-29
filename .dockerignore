@@ -1,4 +1,5 @@
 .git
+infrastructure/terraform
 **/.env
 **/.env.*
 !**/.env.example
