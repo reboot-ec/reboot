@@ -22,7 +22,7 @@ export class ApiError extends Error {
 }
 
 export function createApiClient(environment: ApiEnvironment = {}) {
-  const gateway = environment.VITE_API_BASE_URL?.trim();
+  const sharedBaseUrl = environment.VITE_API_BASE_URL?.trim();
   let tokens: AuthTokens | null = null;
   let session = 0;
   let renewal: Promise<void> | undefined;
@@ -43,7 +43,7 @@ export function createApiClient(environment: ApiEnvironment = {}) {
       identity: environment.VITE_IDENTITY_API_URL?.trim() || 'http://localhost:8081',
       organizations: environment.VITE_ORGANIZATION_API_URL?.trim() || 'http://localhost:8082',
     };
-    const base = gateway || localUrls[resource];
+    const base = sharedBaseUrl || localUrls[resource];
     if (!base) {
       throw new Error(`Configure VITE_API_BASE_URL for resource "${resource}"`);
     }
@@ -58,7 +58,8 @@ export function createApiClient(environment: ApiEnvironment = {}) {
   async function send(path: string, options: Omit<RequestOptions, 'authenticated' | 'retryUnauthorized'>, accessToken?: string) {
     const { json, ...init } = options;
     const headers = new Headers(init.headers);
-    const requestId = crypto.randomUUID();
+    const requestId = crypto.randomUUID?.() ??
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     headers.set('Accept', 'application/json');
     headers.set('X-Request-Id', requestId);
     headers.delete('Authorization');
