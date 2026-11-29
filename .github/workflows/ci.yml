@@ -4,6 +4,22 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      deploy_to_aws:
+        description: Publish Docker images to ECR and roll out ECS after CI passes
+        type: boolean
+        default: false
+      target_env:
+        description: AWS deployment environment
+        type: choice
+        options:
+          - qa
+          - prod
+        default: qa
+      image_tag:
+        description: Docker image tag (leave blank to use the commit SHA)
+        type: string
+        default: latest
 
 permissions:
   contents: read
@@ -191,10 +207,127 @@ jobs:
           done
           exit "$status"
 
+  aws-ecr-ecs-deploy:
+    name: Publish to ECR and roll out ECS
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true
+    needs: [changes, identity, organization, frontend, terraform]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_env }}
+    concurrency:
+      group: aws-ecr-ecs-${{ inputs.target_env }}
+      cancel-in-progress: false
+    env:
+      AWS_PAGER: ''
+      TARGET_ENV: ${{ inputs.target_env }}
+      IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+      IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', inputs.target_env) }}
+      ORGANIZATION_REPOSITORY: ${{ vars.ECR_ORGANIZATION_REPOSITORY || format('reboot-{0}-organization-service', inputs.target_env) }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER || format('reboot-{0}-cluster', inputs.target_env) }}
+      IDENTITY_SERVICE: ${{ vars.ECS_IDENTITY_SERVICE || format('reboot-{0}-identity-service', inputs.target_env) }}
+      ORGANIZATION_SERVICE: ${{ vars.ECS_ORGANIZATION_SERVICE || format('reboot-{0}-organization-service', inputs.target_env) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check deployment inputs
+        env:
+          ACCESS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          SECRET_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" || -z "$SESSION_TOKEN" ]]; then
+            echo "::error::Set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN from the active AWS Academy lab."
+            exit 1
+          fi
+          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::image_tag must be a valid Docker tag."
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Verify AWS lab session
+        run: aws sts get-caller-identity > /dev/null
+      - name: Check ECR repositories
+        shell: bash
+        run: |
+          for repository in "$IDENTITY_REPOSITORY" "$ORGANIZATION_REPOSITORY"; do
+            if ! aws ecr describe-repositories --repository-names "$repository" > /dev/null; then
+              echo "::error::Cannot access ECR repository $repository for $TARGET_ENV. Check provisioning, region, and lab permissions."
+              exit 1
+            fi
+          done
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build and push both images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        shell: bash
+        run: |
+          identity_image="$REGISTRY/$IDENTITY_REPOSITORY:$IMAGE_TAG"
+          organization_image="$REGISTRY/$ORGANIZATION_REPOSITORY:$IMAGE_TAG"
+          docker build -f backend/identity-service/Dockerfile -t "$identity_image" .
+          docker build -f backend/organization-service/Dockerfile -t "$organization_image" .
+          docker push "$identity_image"
+          docker push "$organization_image"
+          echo "Published both images for $TARGET_ENV with tag $IMAGE_TAG." >> "$GITHUB_STEP_SUMMARY"
+      - name: Start ECS service rollouts
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        shell: bash
+        run: |
+          cluster_status=$(aws ecs describe-clusters --clusters "$ECS_CLUSTER" \
+            --query 'clusters[0].status' --output text)
+          if [[ "$cluster_status" != ACTIVE ]]; then
+            message="ECS cluster $ECS_CLUSTER is missing or inactive. Images were published and no rollout was started."
+            echo "::notice::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          roll_out() {
+            local service="$1" container="$2" image="$3"
+            local task_definition current_definition current_image new_definition message
+            task_definition=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$service" \
+              --query 'services[?status==`ACTIVE`].taskDefinition | [0]' --output text)
+            if [[ -z "$task_definition" || "$task_definition" == None ]]; then
+              message="ECS service $service is missing or inactive. Its image was published and its rollout was skipped."
+              echo "::notice::$message"
+              echo "$message" >> "$GITHUB_STEP_SUMMARY"
+              return
+            fi
+
+            current_definition=$(aws ecs describe-task-definition --task-definition "$task_definition" --output json)
+            current_image=$(jq -er --arg container "$container" \
+              '.taskDefinition.containerDefinitions[] | select(.name == $container) | .image' <<< "$current_definition")
+            if [[ "$current_image" != "$image" ]]; then
+              # Register a revision so ECS rolls out the requested image tag.
+              new_definition=$(jq -c --arg container "$container" --arg image "$image" '
+                .taskDefinition
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+                | (.containerDefinitions[] | select(.name == $container) | .image) = $image
+              ' <<< "$current_definition")
+              task_definition=$(aws ecs register-task-definition --cli-input-json "$new_definition" \
+                --query 'taskDefinition.taskDefinitionArn' --output text)
+            fi
+
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
+              --task-definition "$task_definition" --force-new-deployment > /dev/null
+            echo "Started the ECS rollout for $service using tag $IMAGE_TAG." >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          roll_out "$IDENTITY_SERVICE" identity-service "$REGISTRY/$IDENTITY_REPOSITORY:$IMAGE_TAG"
+          roll_out "$ORGANIZATION_SERVICE" organization-service "$REGISTRY/$ORGANIZATION_REPOSITORY:$IMAGE_TAG"
+
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, frontend, terraform]
+    needs: [changes, identity, organization, frontend, terraform, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -204,6 +337,7 @@ jobs:
           ORGANIZATION: ${{ needs.organization.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
+          AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
         shell: bash
         run: |
           status=0
@@ -212,11 +346,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM; do
+          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped)
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
