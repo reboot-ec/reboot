@@ -2,7 +2,7 @@
 
 Este entorno replica la topología de QA con su propio estado S3 (`prod/terraform.tfstate`), red `10.40.0.0/16`, repositorios ECR, bases, secretos y bucket web. El ALB público dirige los prefijos de Identity y Organization a tareas Fargate privadas. Los endpoints de Secrets Manager, ECR, CloudWatch Logs y S3 permiten arrancar sin NAT. La interfaz se publica independientemente en S3. Terraform añade su origen a CORS en ambos servicios.
 
-El nombre `prod` identifica el entorno y los recursos de esta réplica académica. El ALB y el sitio web de S3 usan HTTP. Usa cuentas y datos de prueba. Para atender usuarios reales se necesita HTTPS de extremo a extremo para la web y la API. n8n es opcional y está desactivado por defecto.
+El nombre `prod` identifica el entorno y los recursos de esta réplica académica. El ALB y el sitio web de S3 usan HTTP. Usa cuentas y datos de prueba. Para atender usuarios reales se necesita HTTPS de extremo a extremo para la web y la API. n8n y las notificaciones de login se habilitan por separado.
 
 ## 1. Preparar variables y estado
 
@@ -52,7 +52,7 @@ terraform "-chdir=$prod" plan -input=false -lock-timeout=30s -var=ecs_desired_co
 terraform "-chdir=$prod" show -no-color $plan
 ```
 
-Si migras un `prod` existente, programa una ventana para el cambio de ALB. El plan retira el API Gateway, el VPC Link y Managed AD que estén en el estado. También reduce las tareas a cero en esta fase. Confirma que las bases y sus datos se conservan. Si el entorno usa n8n, decide antes del plan si necesita mantener su instancia con `enable_n8n = true` y sus secretos.
+Si migras un `prod` existente, programa una ventana para el cambio de ALB. El plan retira el API Gateway, el VPC Link y Managed AD que estén en el estado. También reduce las tareas a cero en esta fase. Confirma que las bases y sus datos se conservan. Si el entorno ya tiene n8n, revisa el posible reemplazo de la instancia al configurar la clave SSH y conserva sus volúmenes y clave de cifrado antes de aprobar el plan.
 
 Con autorización explícita para aplicar en producción y tras revisar el plan:
 
@@ -123,7 +123,11 @@ curl.exe -fsS -i -X OPTIONS "$api/api/v1/organizations" -H "Origin: $site" -H "A
 
 Espera el HTML en S3, `401` en Identity sin token, `200` en Organization y el valor exacto de `$site` en ambos encabezados `Access-Control-Allow-Origin`. En el navegador, abre `$site` y prueba inicio de sesión y organizaciones con datos de prueba. Para Electron y Android, recompila con el mismo `VITE_API_BASE_URL` y añade sus orígenes a `cors_allowed_origins` si los vas a utilizar.
 
-## 5. Retirar un laboratorio desechable
+## 5. Activar los correos de inicio de sesión
+
+Usa el [procedimiento de n8n para prod](../../modules/n8n/README.md#prod-en-aws-academy) para crear la instancia, configurar el workflow y probar SMTP. Una vez probado, habilita la integración privada de Identity en un segundo plan. Usa un secreto del webhook y una credencial SMTP autorizada para este entorno.
+
+## 6. Retirar un laboratorio desechable
 
 Por defecto RDS conserva protección contra borrado y requiere snapshot final, los repositorios ECR deben estar vacíos para eliminarlos y Secrets Manager conserva una ventana de siete días. Para un laboratorio autorizado a perder sus datos, fija `disposable_environment = true` en `terraform.tfvars`, revisa y aplica primero ese cambio. Después genera y revisa un plan `terraform plan -destroy` antes de aplicarlo con autorización explícita. Guarda previamente el valor de `web_bucket_name` y elimina el bucket web dedicado con `aws s3 rb "s3://$bucket" --force --region $region` después de retirar su configuración con Terraform. El bucket de estado queda disponible para ambos entornos.
 
