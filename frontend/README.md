@@ -42,7 +42,7 @@ Run `npm run build:desktop` to rebuild the web app and package it. On Windows, t
 
 ## Android
 
-Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.android.local`. For AWS, set `VITE_API_BASE_URL` to your gateway URL in that file. The Android build runs Vite in `android` mode and embeds the public URLs.
+Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.android.local`. For QA, set `VITE_API_BASE_URL` to the Terraform `api_base_url` output. The Android build runs Vite in `android` mode and embeds the public URLs.
 
 ```powershell
 npm run sync:mobile
@@ -51,15 +51,19 @@ npm run open:android
 
 The sync command rebuilds `web/dist` and copies it into the native Android project. Run `npm run run:android --workspace=@reboot/mobile` to sync and launch on a device or emulator. Run `npm run build:mobile` to sync and assemble a debug APK at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
 
-The Android WebView uses `https://localhost`. Include that origin in the CORS settings for APIs called by the WebView. The Android configuration allows mixed content and cleartext traffic for the local emulator endpoints at `10.0.2.2`.
+The Android WebView uses `http://localhost`. Include that origin in CORS. Android allows cleartext traffic for the QA ALB and the local emulator endpoints at `10.0.2.2`.
 
 ## Environment variables
+
+GitHub Actions builds client artifacts for QA with the repository variable `QA_API_BASE_URL` and for production with `PROD_API_BASE_URL`. Add them under **Settings → Secrets and variables → Actions → Variables**. Set each to the Terraform `api_base_url` output for its environment. From **Actions → CI → Run workflow**, choose the branch and `target_env`, then enable `build_client_artifacts`. Download the APK and desktop installers from the run's **Artifacts** section.
+
+Set the shell variable before starting Vite or building a client to override its env file. Web and desktop package in Vite production mode. Android packages in Vite android mode. An Electron package opened from its bundled files sends origin `null`. Add it to the QA CORS list if you test that build. Web pages served over HTTPS require an HTTPS API to avoid browser mixed-content blocking. For the HTTP QA ALB, use the Vite server at `http://localhost:5173`. See the [QA deployment guide](../infrastructure/terraform/environments/qa/README.md).
 
 Set these variables in `web/.env` using [web/.env.example](web/.env.example) as a template.
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_API_BASE_URL` | HTTPS base URL for Amazon API Gateway on AWS, including the stage if it is part of the URL. This setting takes precedence for all requests. |
+| `VITE_API_BASE_URL` | Shared API base URL. In QA use Terraform `api_base_url`. This setting takes precedence for both services. |
 | `VITE_IDENTITY_API_URL` | Local Identity service URL. Defaults to `http://localhost:8081`. |
 | `VITE_ORGANIZATION_API_URL` | Local Organization service URL. Defaults to `http://localhost:8082`. |
 

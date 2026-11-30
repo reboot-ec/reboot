@@ -20,36 +20,28 @@ availability_zones = [
   "us-east-1b"
 ]
 
-identity_db_password     = "REPLACE_WITH_STRONG_IDENTITY_DB_PASSWORD"
-organization_db_password = "REPLACE_WITH_STRONG_ORGANIZATION_DB_PASSWORD"
+db_instance_class       = "db.t4g.small"
+db_allocated_storage    = 30
+db_max_allocated_storage = 60
 
-db_instance_class        = "db.t4g.medium"
-db_allocated_storage      = 50
-db_max_allocated_storage  = 100
+backup_retention_period = 7
 
-backup_retention_period = 14
+multi_az = false
 
-multi_az            = true
-deletion_protection = true
-skip_final_snapshot = false
-directory_name     = "reboot.prod.local"
-directory_password = "REPLACE_WITH_STRONG_DIRECTORY_PASSWORD"
-
-# Use the AWS Academy LabRole ARN for ECS execution and task permissions.
-task_execution_role_arn = "arn:aws:iam::123456789012:role/LabRole"
+# Set TF_VAR_task_execution_role_arn to your existing ECS execution role.
 
 # Override either tag with a fixed release, for example "v1.0.0".
 identity_image_tag     = "prod"
 organization_image_tag = "prod"
 
-jwt_secret = "REPLACE_WITH_A_LONG_RANDOM_JWT_SECRET"
+# The S3 website origin is added automatically. Specify other approved origins here.
+cors_allowed_origins = []
 
-cors_allowed_origins = [
-  "https://web.example.com",
-  "https://desktop.example.com",
-  "https://mobile.example.com"
-]
+# Enable only when this stack is a disposable Academy lab.
+disposable_environment = false
 
 # Provide these secrets via TF_VAR_n8n_db_password and TF_VAR_n8n_encryption_key.
 # n8n_db_password    = "<set outside version control>"
 # n8n_encryption_key = "<set outside version control>"
+
+# Set TF_VAR_identity_db_password, TF_VAR_organization_db_password and TF_VAR_jwt_secret in the shell.

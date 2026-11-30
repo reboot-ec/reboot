@@ -32,7 +32,7 @@ Copy [`.env.example`](.env.example) to `.env` in `frontend/web/`.
 
 | Variable | Configuration |
 | --- | --- |
-| `VITE_API_BASE_URL` | On AWS, use the Amazon API Gateway HTTPS URL, including the stage where applicable. The client appends the `/api/v1/...` paths. |
+| `VITE_API_BASE_URL` | In QA, use Terraform output `api_base_url`. The client appends the `/api/v1/...` paths. |
 | `VITE_IDENTITY_API_URL` | For local testing, use `http://localhost:8081` or the URL of your running Identity service. |
 | `VITE_ORGANIZATION_API_URL` | For local testing, use `http://localhost:8082` or the URL of your running Organization service. |
 

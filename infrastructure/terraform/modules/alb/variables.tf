@@ -22,14 +22,22 @@ variable "vpc_cidr" {
 variable "private_subnet_ids" {
   description = "Private subnet IDs for the internal ALB."
   type        = list(string)
+  default     = []
 
   validation {
-    condition     = length(var.private_subnet_ids) >= 2
-    error_message = "At least two private subnet IDs are required for the internal ALB."
+    condition     = length(var.public_subnet_ids != null ? var.public_subnet_ids : var.private_subnet_ids) >= 2
+    error_message = "At least two subnet IDs are required for the ALB."
   }
 }
 
 variable "vpc_link_security_group_id" {
   description = "Security group ID of the API Gateway VPC Link allowed to reach the ALB."
   type        = string
+  default     = null
+}
+
+variable "public_subnet_ids" {
+  description = "Public subnets for an internet-facing ALB. Omit for an internal ALB."
+  type        = list(string)
+  default     = null
 }

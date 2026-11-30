@@ -62,6 +62,11 @@ ad:
   bind-password: ${AD_BIND_PASSWORD:}
 
 management:
+  health:
+    mail:
+      enabled: ${MANAGEMENT_HEALTH_MAIL_ENABLED:false}
+    ldap:
+      enabled: ${MANAGEMENT_HEALTH_LDAP_ENABLED:false}
   endpoints:
     web:
       exposure:

@@ -55,16 +55,6 @@ variable "multi_az" {
   type        = bool
 }
 
-variable "deletion_protection" {
-  description = "Enable RDS deletion protection."
-  type        = bool
-}
-
-variable "skip_final_snapshot" {
-  description = "Skip final snapshot when deleting RDS."
-  type        = bool
-}
-
 variable "identity_db_password" {
   description = "Identity database administrator password."
   type        = string
@@ -77,35 +67,19 @@ variable "organization_db_password" {
   sensitive   = true
 }
 
-variable "directory_name" {
-  description = "Fully qualified domain name for Active Directory."
-  type        = string
-  default     = "reboot.local"
-}
-
-variable "directory_password" {
-  description = "Administrator password for Active Directory."
-  type        = string
-  sensitive   = true
-}
-
 variable "public_subnet_cidrs" {
   description = "Public subnet CIDR blocks."
   type        = list(string)
 }
 
 variable "cors_allowed_origins" {
-  description = "Origins allowed by the API Gateway CORS configuration."
+  description = "Origins allowed by both Spring services."
   type        = list(string)
-
-  validation {
-    condition     = length(var.cors_allowed_origins) > 0
-    error_message = "At least one CORS origin must be configured."
-  }
+  default     = []
 }
 
 variable "task_execution_role_arn" {
-  description = "Existing ECS task execution and task role ARN, such as the AWS Academy LabRole."
+  description = "Existing ECS execution role ARN, such as the AWS Academy LabRole."
   type        = string
 }
 
@@ -125,16 +99,56 @@ variable "jwt_secret" {
   description = "JWT signing secret stored in AWS Secrets Manager."
   type        = string
   sensitive   = true
+
+  validation {
+    condition     = length(var.jwt_secret) >= 32
+    error_message = "Provide a random JWT secret of at least 32 characters."
+  }
 }
 
 variable "n8n_db_password" {
   description = "Password for the dedicated n8n PostgreSQL role."
   type        = string
   sensitive   = true
+  default     = null
+
+  validation {
+    condition     = !var.enable_n8n || try(length(trimspace(var.n8n_db_password)) > 0, false)
+    error_message = "Provide n8n_db_password when enable_n8n is true."
+  }
 }
 
 variable "n8n_encryption_key" {
   description = "Persistent encryption key for n8n credentials."
   type        = string
   sensitive   = true
+  default     = null
+
+  validation {
+    condition     = !var.enable_n8n || try(length(trimspace(var.n8n_encryption_key)) > 0, false)
+    error_message = "Provide n8n_encryption_key when enable_n8n is true."
+  }
+}
+
+variable "enable_n8n" {
+  description = "Deploy the optional n8n EC2 instance in production."
+  type        = bool
+  default     = false
+}
+
+variable "ecs_desired_count" {
+  description = "Task count per service. Set to zero for initial provisioning before pushing images."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.ecs_desired_count >= 0 && floor(var.ecs_desired_count) == var.ecs_desired_count
+    error_message = "The task count must be a non-negative integer."
+  }
+}
+
+variable "disposable_environment" {
+  description = "Permit teardown without a final RDS snapshot, emptying ECR and deleting secrets immediately. Enable only for disposable lab environments."
+  type        = bool
+  default     = false
 }

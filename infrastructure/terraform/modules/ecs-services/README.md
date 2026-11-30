@@ -170,7 +170,7 @@ valid access token in the PowerShell session, then call the Organization list
 route:
 
 ```powershell
-$apiEndpoint = terraform -chdir="$terraformDirectory" output -raw api_gateway_invoke_url
+$apiEndpoint = terraform -chdir="$terraformDirectory" output -raw api_base_url
 $headers = @{ Authorization = "Bearer $env:REBOOT_ACCESS_TOKEN" }
 Invoke-RestMethod -Method Get -Uri "$apiEndpoint/api/v1/organizations" -Headers $headers
 ```

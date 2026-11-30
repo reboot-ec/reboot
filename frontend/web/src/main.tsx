@@ -16,7 +16,8 @@ import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
 import { OrganizationDashboardPage } from './pages/OrganizationDashboardPage';
 import './styles/global.css';
 
-const useHashRouting = window.location.protocol === 'file:' || detectClientType() !== 'WEB';
+const useHashRouting = import.meta.env.MODE === 's3' ||
+  window.location.protocol === 'file:' || detectClientType() !== 'WEB';
 const Router = useHashRouting ? HashRouter : BrowserRouter;
 
 createRoot(document.getElementById('root')!).render(

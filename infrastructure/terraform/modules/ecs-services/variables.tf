@@ -58,6 +58,7 @@ variable "task_execution_role_arn" {
 variable "task_role_arn" {
   description = "Existing ECS task role ARN, such as the AWS Academy LabRole."
   type        = string
+  default     = null
 }
 
 variable "identity_image_tag" {
@@ -118,26 +119,31 @@ variable "jwt_secret_arn" {
 variable "ad_bind_password_secret_arn" {
   description = "Secrets Manager ARN containing the Active Directory bind password."
   type        = string
+  default     = null
 }
 
 variable "ad_enabled" {
   description = "Whether Active Directory authentication is enabled for Identity."
   type        = bool
+  default     = false
 }
 
 variable "ad_ldap_url" {
   description = "LDAP or LDAPS URL for Active Directory."
   type        = string
+  default     = ""
 }
 
 variable "ad_base_dn" {
   description = "Active Directory base distinguished name."
   type        = string
+  default     = ""
 }
 
 variable "ad_bind_dn" {
   description = "Active Directory bind distinguished name."
   type        = string
+  default     = ""
 }
 
 variable "cors_allowed_origins" {
@@ -148,4 +154,30 @@ variable "cors_allowed_origins" {
     condition     = length(var.cors_allowed_origins) > 0
     error_message = "At least one CORS origin must be configured."
   }
+}
+
+variable "force_delete_ecr" {
+  description = "Allow repository deletion even when it contains images."
+  type        = bool
+  default     = false
+}
+
+variable "desired_count" {
+  description = "Number of running tasks per ECS service."
+  type        = number
+  default     = 1
+}
+
+variable "identity_mail_health_enabled" {
+  description = "Include SMTP connectivity in the Identity Actuator health check."
+  type        = bool
+  default     = true
+}
+
+variable "private_aws_endpoints" {
+  description = "Enable private AWS endpoints for tasks and supply the S3 gateway route tables."
+  type = object({
+    s3_route_table_ids = list(string)
+  })
+  default = null
 }

@@ -7,10 +7,10 @@ Each virtual user registers a synthetic account, logs in, checks its profile wit
 Install Grafana k6 and run from the repository root in PowerShell. Read the gateway URL from the deployed QA Terraform state.
 
 ```powershell
-$qaGateway = terraform -chdir=infrastructure/terraform/environments/qa output -raw api_gateway_invoke_url
-if ($LASTEXITCODE -ne 0 -or -not $qaGateway) { throw 'Could not read the QA gateway URL.' }
+$qaBaseUrl = terraform -chdir=infrastructure/terraform/environments/qa output -raw api_base_url
+if ($LASTEXITCODE -ne 0 -or -not $qaBaseUrl) { throw 'Could not read the QA gateway URL.' }
 Remove-Item Env:IDENTITY_BASE_URL, Env:ORGANIZATION_BASE_URL -ErrorAction SilentlyContinue
-$env:API_GATEWAY_URL = $qaGateway
+$env:API_GATEWAY_URL = $qaBaseUrl
 k6 run tests/load/smoke.js
 if ($LASTEXITCODE -ne 0) { throw 'QA smoke test failed.' }
 k6 run tests/load/load.js
@@ -26,7 +26,7 @@ The suite writes persistent synthetic users, sessions, and organizations. Use a 
 
 ## Run in GitHub Actions
 
-After QA is deployed, set `QA_API_GATEWAY_URL` or both `QA_IDENTITY_BASE_URL` and `QA_ORGANIZATION_BASE_URL` as variables or secrets in the GitHub `qa` environment. Dispatch the **CI** workflow with **Run k6 smoke and load against already-deployed QA** enabled. Keep the deployment input off when testing an existing rollout. CI runs smoke followed by load and publishes available JSON summaries in the `k6-qa-summary` artifact.
+After QA is deployed, set `QA_API_BASE_URL` or both `QA_IDENTITY_BASE_URL` and `QA_ORGANIZATION_BASE_URL` as variables or secrets in the GitHub `qa` environment. Dispatch the **CI** workflow with **Run k6 smoke and load against already-deployed QA** enabled. Keep the deployment input off when testing an existing rollout. CI runs smoke followed by load and publishes available JSON summaries in the `k6-qa-summary` artifact.
 
 | Variable | Behavior |
 | --- | --- |
