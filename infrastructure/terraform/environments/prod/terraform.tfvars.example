@@ -35,7 +35,10 @@ identity_image_tag     = "prod"
 organization_image_tag = "prod"
 
 # The S3 website origin is added automatically. Specify other approved origins here.
-cors_allowed_origins = []
+cors_allowed_origins = [
+  "http://localhost", # Android WebView
+  "null"              # Packaged Electron file origin in the academic environment
+]
 
 # Enable only when this stack is a disposable Academy lab.
 disposable_environment = false

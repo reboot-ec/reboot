@@ -349,6 +349,11 @@ resource "aws_ecs_service" "identity" {
   platform_version                  = "1.4.0"
   health_check_grace_period_seconds = 90
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   depends_on = [
     aws_vpc_endpoint.interface,
     aws_vpc_endpoint.s3,
@@ -388,6 +393,11 @@ resource "aws_ecs_service" "organization" {
   desired_count                     = var.desired_count
   platform_version                  = "1.4.0"
   health_check_grace_period_seconds = 90
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
 
   depends_on = [
     aws_vpc_endpoint.interface,
