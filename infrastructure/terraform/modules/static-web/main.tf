@@ -1,0 +1,44 @@
+resource "aws_s3_bucket_website_configuration" "web" {
+  bucket = var.bucket_name
+
+  index_document {
+    suffix = "index.html"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "web" {
+  bucket = var.bucket_name
+
+  block_public_acls       = true
+  ignore_public_acls      = true
+  block_public_policy     = false
+  restrict_public_buckets = false
+}
+
+resource "aws_s3_bucket_policy" "web" {
+  bucket = var.bucket_name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "s3:GetObject"
+      Resource = [
+        "arn:aws:s3:::${var.bucket_name}/index.html",
+        "arn:aws:s3:::${var.bucket_name}/assets/*",
+      ]
+    }]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.web]
+}
+
+variable "bucket_name" {
+  description = "Name of the dedicated bucket created before deployment."
+  type        = string
+}
+
+output "url" {
+  description = "Public HTTP URL of the S3 website."
+  value       = "http://${aws_s3_bucket_website_configuration.web.website_endpoint}"
+}
