@@ -53,7 +53,7 @@ output "organization_ecr_repository_url" {
 }
 
 output "n8n_url" {
-  description = "HTTP URL of the n8n instance."
+  description = "n8n editor URL, direct from the administration CIDR or local through the tunnel."
   value       = one(module.n8n[*].n8n_url)
 }
 
@@ -70,4 +70,14 @@ output "api_base_url" {
 output "ecs_service_names" {
   description = "Service names for AWS CLI deployment and diagnostics."
   value       = module.ecs_services.ecs_service_names
+}
+
+output "n8n_instance_id" {
+  description = "EC2 instance ID for n8n administration."
+  value       = one(module.n8n[*].n8n_instance_id)
+}
+
+output "n8n_login_webhook_url" {
+  description = "Private login webhook URI in the QA VPC."
+  value       = one(module.n8n[*].login_webhook_url)
 }

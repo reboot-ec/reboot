@@ -1,6 +1,6 @@
 # Despliegue de REBOOT QA en AWS Academy
 
-QA usa un ALB público HTTP en las subredes `10.30.101.0/24` y `10.30.102.0/24`. Las tareas Fargate y las dos bases PostgreSQL están en las subredes privadas `10.30.1.0/24` y `10.30.2.0/24`. DNS privado y los endpoints de Secrets Manager, ECR API, ECR Docker y CloudWatch Logs permiten el arranque sin NAT. S3 usa un endpoint Gateway asociado a la tabla privada para descargar las capas de ECR. API Gateway, VPC Link y Directory Service salen de QA. n8n requiere `enable_n8n = true` y sus dos secretos.
+QA usa un ALB público HTTP en las subredes `10.30.101.0/24` y `10.30.102.0/24`. Las tareas Fargate y las dos bases PostgreSQL están en las subredes privadas `10.30.1.0/24` y `10.30.2.0/24`. DNS privado y los endpoints de Secrets Manager, ECR API, ECR Docker y CloudWatch Logs permiten el arranque sin NAT. S3 usa un endpoint Gateway asociado a la tabla privada para descargar las capas de ECR. API Gateway, VPC Link y Directory Service salen de QA. n8n es opcional. La [guía de n8n](../../modules/n8n/README.md#qa-en-aws-academy) explica c?mo crear la instancia y activar las notificaciones de login.
 
 El ALB enruta `/api/v1/identity` y sus subrutas a Identity en 8081, y `/api/v1/organizations` y sus subrutas a Organization en 8082. Ambos target groups consultan `/actuator/health` directamente. Identity mantiene el chequeo de PostgreSQL y excluye los sondeos SMTP y LDAP en QA. La entrega de correos de recuperación requiere un SMTP alcanzable y una URL de recuperación configurada. Usa credenciales y datos de prueba en el ALB HTTP. Una web alojada en HTTPS requiere un endpoint HTTPS para la API.
 
@@ -49,7 +49,7 @@ En una cuenta nueva, crea el bucket dedicado antes de aplicar Terraform. Con los
 aws s3api create-bucket --region us-east-1 --bucket "reboot-qa-web-$account"
 ```
 
-En QA existente, conserva CIDRs, zonas, el nombre del proyecto, las contraseñas activas de RDS y la configuración del bucket. Elimina de `terraform.tfvars` los inputs antiguos de AD, `deletion_protection`, `skip_final_snapshot`, `n8n_secret_arn` y `n8n_instance_profile_name`, si aparecen. Un valor en `terraform.tfvars` prevalece sobre `TF_VAR_*`. Conserva o ajusta el `task_execution_role_arn` si está declarado allí y el laboratorio cambió de cuenta. Si el bucket de estado aún no existe, usa el [bootstrap de estado](../../bootstrap-state/README.md) primero. Para un directorio nuevo, copia `backend.hcl.example` a `backend.hcl` y pon el nombre del bucket de esa cuenta. Para QA existente, inicializa con su `backend.hcl` actual. El estado y los planes contienen secretos.
+En QA existente, conserva CIDRs, zonas, el nombre del proyecto, las contraseñas activas de RDS y la configuración del bucket. Elimina de `terraform.tfvars` los inputs antiguos de AD, `deletion_protection`, `skip_final_snapshot` y `n8n_secret_arn`, si aparecen. Un valor en `terraform.tfvars` prevalece sobre `TF_VAR_*`. Conserva o ajusta el `task_execution_role_arn` si está declarado allí y el laboratorio cambió de cuenta. Si el bucket de estado aún no existe, usa el [bootstrap de estado](../../bootstrap-state/README.md) primero. Para un directorio nuevo, copia `backend.hcl.example` a `backend.hcl` y pon el nombre del bucket de esa cuenta. Para QA existente, inicializa con su `backend.hcl` actual. El estado y los planes contienen secretos.
 
 En QA nuevo, genera los valores requeridos. En QA existente, proporciona las contraseñas de RDS ya usadas y decide si rotar JWT, lo que invalida los tokens emitidos. Si un valor aparece en `terraform.tfvars`, actualízalo allí o retíralo de ese archivo para usar la variable de entorno.
 
@@ -69,7 +69,7 @@ terraform "-chdir=$qa" validate
 
 ## 2. Crear o migrar la infraestructura con ECS en cero
 
-Usa la misma etiqueta durante el aprovisionamiento y el despliegue. Este plan detiene el servicio en un QA activo durante la migración. Revisa que conserve ambas instancias RDS, reemplace el ALB interno y retire los recursos antiguos de Gateway y Directory que estén en el estado. Si n8n está desplegado, decide si necesitas conservarlo y configura `enable_n8n = true` con los valores existentes antes de aplicar.
+Usa la misma etiqueta durante el aprovisionamiento y el despliegue. Este plan detiene el servicio en un QA activo durante la migración. Revisa que conserve ambas instancias RDS, reemplace el ALB interno y retire los recursos antiguos de Gateway y Directory que estén en el estado. Si n8n está desplegado, decide si necesitas conservarlo y configura `enable_n8n = true` y revisa los inputs del túnel SSH antes de aplicar.
 
 ```powershell
 $tag = 'qa'

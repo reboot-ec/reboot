@@ -154,8 +154,8 @@ public class IdentityAuthService {
 
         AuthResponseDto response = issueSession(user, request.getClientType(), request.getDeviceInfo());
         log.info("Identity login succeeded: userId={}, authProvider={}", user.getId(), user.getAuthProvider());
-        
-        loginEmailNotifier.notifyLogin(user.getEmail(),user.getFullName(), request.getDeviceInfo());
+
+        loginEmailNotifier.notifyLogin(user.getEmail(), user.getFullName(), request.getClientType().name());
 
         return response;
     }

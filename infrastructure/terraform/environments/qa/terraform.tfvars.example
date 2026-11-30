@@ -41,8 +41,13 @@ cors_allowed_origins = [
   "null" # Packaged Electron file origin
 ]
 
-# Provide these secrets via TF_VAR_n8n_db_password and TF_VAR_n8n_encryption_key.
-# n8n_db_password    = "<set outside version control>"
-# n8n_encryption_key = "<set outside version control>"
+# Opt in to n8n, then configure its workflow before enabling login notifications.
+# enable_n8n                     = true
+# n8n_admin_cidr                 = "192.0.2.10/32"
+# n8n_key_name                   = "vockey"
+# n8n_allow_direct_editor        = false # Lab-only HTTP access from n8n_admin_cidr
+# n8n_instance_profile_name      = "LabInstanceProfile" # Optional for Session Manager
+# enable_n8n_login_notifications = false
+# n8n_webhook_key_secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example"
 
 # Set TF_VAR_identity_db_password, TF_VAR_organization_db_password and TF_VAR_jwt_secret in the shell.

@@ -204,6 +204,16 @@ resource "aws_vpc_security_group_egress_rule" "to_aws_services" {
   description       = "Allow HTTPS to ECR, Secrets Manager, CloudWatch, and related AWS endpoints."
 }
 
+resource "aws_vpc_security_group_egress_rule" "to_login_webhook" {
+  count = var.login_notification_webhook == null ? 0 : 1
+
+  security_group_id            = aws_security_group.tasks.id
+  referenced_security_group_id = var.login_notification_webhook.security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = 5678
+  to_port                      = 5678
+}
+
 resource "aws_ecs_task_definition" "identity" {
   family                   = "${var.project_name}-${var.environment}-identity-service"
   requires_compatibilities = ["FARGATE"]
@@ -225,7 +235,7 @@ resource "aws_ecs_task_definition" "identity" {
           protocol      = "tcp"
         }
       ]
-      environment = [
+      environment = concat([
         { name = "SERVER_PORT", value = "8081" },
         { name = "SPRING_DATASOURCE_URL", value = var.identity_datasource_url },
         { name = "SPRING_DATASOURCE_USERNAME", value = var.identity_datasource_username },
@@ -235,7 +245,10 @@ resource "aws_ecs_task_definition" "identity" {
         { name = "AD_BASE_DN", value = var.ad_base_dn },
         { name = "AD_BIND_DN", value = var.ad_bind_dn },
         { name = "CORS_ALLOWED_ORIGINS", value = join(",", var.cors_allowed_origins) }
-      ]
+        ], var.login_notification_webhook == null ? [] : [
+        { name = "N8N_WEBHOOK_ENABLED", value = "true" },
+        { name = "N8N_LOGIN_WEBHOOK_URL", value = var.login_notification_webhook.url }
+      ])
       secrets = concat([
         {
           name      = "SPRING_DATASOURCE_PASSWORD"
@@ -250,7 +263,12 @@ resource "aws_ecs_task_definition" "identity" {
           name      = "AD_BIND_PASSWORD"
           valueFrom = var.ad_bind_password_secret_arn
         }
-      ] : [])
+        ] : [], var.login_notification_webhook == null ? [] : [
+        {
+          name      = "N8N_LOGIN_WEBHOOK_KEY"
+          valueFrom = var.login_notification_webhook.secret_arn
+        }
+      ])
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -341,6 +359,7 @@ resource "aws_ecs_service" "identity" {
     aws_vpc_security_group_ingress_rule.identity_from_alb,
     aws_vpc_security_group_ingress_rule.organization_from_alb,
     aws_vpc_security_group_egress_rule.to_postgresql,
+    aws_vpc_security_group_egress_rule.to_login_webhook,
   ]
 
   network_configuration {
