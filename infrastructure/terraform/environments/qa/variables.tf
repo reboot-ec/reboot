@@ -111,27 +111,62 @@ variable "jwt_secret" {
   }
 }
 
-variable "n8n_db_password" {
-  description = "Password for the dedicated n8n PostgreSQL role."
+variable "n8n_admin_cidr" {
+  description = "Restricted IPv4 CIDR allowed to access n8n using SSH."
   type        = string
-  sensitive   = true
   default     = null
 
   validation {
-    condition     = !var.enable_n8n || try(length(trimspace(var.n8n_db_password)) > 0, false)
-    error_message = "Provide n8n_db_password when enable_n8n is true."
+    condition     = !var.enable_n8n || try(cidrnetmask(var.n8n_admin_cidr) != "0.0.0.0", false)
+    error_message = "Provide a restricted IPv4 CIDR in n8n_admin_cidr when enabling n8n."
   }
 }
 
-variable "n8n_encryption_key" {
-  description = "Persistent encryption key for n8n credentials."
+variable "n8n_key_name" {
+  description = "Name of an existing EC2 key pair for SSH."
   type        = string
-  sensitive   = true
   default     = null
 
   validation {
-    condition     = !var.enable_n8n || try(length(trimspace(var.n8n_encryption_key)) > 0, false)
-    error_message = "Provide n8n_encryption_key when enable_n8n is true."
+    condition     = !var.enable_n8n || try(trimspace(var.n8n_key_name) != "", false)
+    error_message = "Provide the name of an existing EC2 key pair when enabling n8n."
+  }
+}
+
+variable "n8n_allow_direct_editor" {
+  description = "Allow direct HTTP access to the n8n editor from n8n_admin_cidr."
+  type        = bool
+  default     = false
+}
+
+variable "n8n_instance_profile_name" {
+  description = "Optional existing EC2 instance profile for n8n Session Manager access."
+  type        = string
+  default     = null
+}
+
+variable "enable_n8n_login_notifications" {
+  description = "Enable login notifications after configuring the workflow and SMTP."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.enable_n8n_login_notifications || var.enable_n8n
+    error_message = "Enable n8n before enabling login notifications."
+  }
+}
+
+variable "n8n_webhook_key_secret_arn" {
+  description = "Secrets Manager ARN containing the plain-text X-Reboot-Webhook-Key."
+  type        = string
+  default     = null
+
+  validation {
+    condition = !var.enable_n8n_login_notifications || can(regex(
+      "^arn:aws:secretsmanager:${var.aws_region}:[0-9]{12}:secret:.+$",
+      var.n8n_webhook_key_secret_arn
+    ))
+    error_message = "Provide a Secrets Manager ARN in the same region when enabling login notifications."
   }
 }
 

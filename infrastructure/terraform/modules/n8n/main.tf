@@ -19,11 +19,12 @@ resource "aws_security_group" "n8n" {
   vpc_id      = var.vpc_id
 
   ingress {
-    description = "n8n UI and webhooks"
-    from_port   = 5678
-    to_port     = 5678
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "n8n UI and webhooks"
+    from_port       = 5678
+    to_port         = 5678
+    protocol        = "tcp"
+    cidr_blocks     = var.webhook_access == null ? ["0.0.0.0/0"] : []
+    security_groups = var.webhook_access == null ? [] : [var.webhook_access.security_group_id]
   }
 
   ingress {
@@ -32,6 +33,17 @@ resource "aws_security_group" "n8n" {
     to_port     = 22
     protocol    = "tcp"
     cidr_blocks = [var.allowed_ssh_cidr]
+  }
+
+  dynamic "ingress" {
+    for_each = var.webhook_access != null && var.allow_direct_editor ? [var.allowed_ssh_cidr] : []
+    content {
+      description = "Direct n8n editor access from the administration CIDR"
+      from_port   = 5678
+      to_port     = 5678
+      protocol    = "tcp"
+      cidr_blocks = [ingress.value]
+    }
   }
 
   egress {
@@ -48,8 +60,23 @@ resource "aws_security_group" "n8n" {
 
 locals {
   # Compose double-quoted dotenv values interpret escapes and dollar signs.
-  db_password    = replace(replace(replace(var.n8n_db_password, "\\", "\\\\"), "\"", "\\\""), "$", "$$")
-  encryption_key = replace(replace(replace(var.n8n_encryption_key, "\\", "\\\\"), "\"", "\\\""), "$", "$$")
+  db_password    = replace(replace(replace(var.n8n_db_password == null ? "" : var.n8n_db_password, "\\", "\\\\"), "\"", "\\\""), "$", "$$")
+  encryption_key = replace(replace(replace(var.n8n_encryption_key == null ? "" : var.n8n_encryption_key, "\\", "\\\\"), "\"", "\\\""), "$", "$$")
+}
+
+resource "aws_eip" "n8n" {
+  count  = var.allocate_elastic_ip ? 1 : 0
+  domain = "vpc"
+
+  tags = {
+    Name = "n8n"
+  }
+}
+
+resource "aws_eip_association" "n8n" {
+  count         = var.allocate_elastic_ip ? 1 : 0
+  allocation_id = aws_eip.n8n[0].id
+  instance_id   = aws_instance.n8n.id
 }
 
 resource "aws_instance" "n8n" {
@@ -59,6 +86,7 @@ resource "aws_instance" "n8n" {
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.n8n.id]
   key_name                    = var.key_name
+  iam_instance_profile        = var.instance_profile_name
 
   root_block_device {
     volume_type = "gp3"
@@ -76,7 +104,7 @@ resource "aws_instance" "n8n" {
     set -euo pipefail
     umask 077
 
-    dnf install -y docker
+    dnf install -y docker openssl
     install -d -m 0755 /usr/local/lib/docker/cli-plugins
     curl -fsSL --retry 5 \
       https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64 \
@@ -87,17 +115,32 @@ resource "aws_instance" "n8n" {
     token=$(curl -fsS --retry 5 -X PUT \
       -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
       http://169.254.169.254/latest/api/token)
-    public_ip=$(curl -fsS --retry 5 -H "X-aws-ec2-metadata-token: $token" \
-      http://169.254.169.254/latest/meta-data/public-ipv4)
+    webhook_ip=$(curl -fsS --retry 5 -H "X-aws-ec2-metadata-token: $token" \
+      http://169.254.169.254/latest/meta-data/${var.webhook_access == null ? "public-ipv4" : "local-ipv4"})
 
     install -d -m 0700 /opt/n8n
     cd /opt/n8n
 
-    cat > .env <<'N8N_ENV'
+    if [ ! -f .env ]; then
+      if [ "${var.webhook_access == null ? "legacy" : "private"}" = private ]; then
+        db_password=$(openssl rand -hex 32)
+        encryption_key=$(openssl rand -hex 32)
+        env_file=$(mktemp .env.XXXXXX)
+        trap 'rm -f "$env_file"' EXIT
+        {
+          printf 'N8N_DB_PASSWORD=%s\n' "$db_password"
+          printf 'N8N_ENCRYPTION_KEY=%s\n' "$encryption_key"
+          printf 'WEBHOOK_URL=http://%s:5678/\n' "$webhook_ip"
+        } > "$env_file"
+        mv "$env_file" .env
+      else
+      cat > .env <<'N8N_ENV'
     N8N_DB_PASSWORD="${local.db_password}"
     N8N_ENCRYPTION_KEY="${local.encryption_key}"
     N8N_ENV
-    printf 'WEBHOOK_URL=http://%s:5678/\n' "$public_ip" >> .env
+      printf 'WEBHOOK_URL=http://%s:5678/\n' "$webhook_ip" >> .env
+      fi
+    fi
     chmod 0600 .env
 
     cat > docker-compose.yml <<'N8N_COMPOSE'

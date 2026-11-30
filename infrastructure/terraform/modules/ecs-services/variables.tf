@@ -174,6 +174,16 @@ variable "identity_mail_health_enabled" {
   default     = true
 }
 
+variable "login_notification_webhook" {
+  description = "Private n8n login webhook and Secrets Manager key for Identity."
+  type = object({
+    url               = string
+    secret_arn        = string
+    security_group_id = string
+  })
+  default = null
+}
+
 variable "private_aws_endpoints" {
   description = "Enable private AWS endpoints for tasks and supply the S3 gateway route tables."
   type = object({

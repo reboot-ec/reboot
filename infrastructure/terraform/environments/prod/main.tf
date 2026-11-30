@@ -162,7 +162,12 @@ module "ecs_services" {
 
   jwt_secret_arn               = aws_secretsmanager_secret_version.jwt.secret_arn
   identity_mail_health_enabled = false
-  cors_allowed_origins         = distinct(concat(var.cors_allowed_origins, [local.web_url]))
+  login_notification_webhook = var.enable_n8n && var.enable_n8n_login_notifications ? {
+    url               = module.n8n[0].login_webhook_url
+    secret_arn        = var.n8n_webhook_key_secret_arn
+    security_group_id = module.n8n[0].security_group_id
+  } : null
+  cors_allowed_origins = distinct(concat(var.cors_allowed_origins, [local.web_url]))
 }
 
 moved {
@@ -174,8 +179,14 @@ module "n8n" {
   count  = var.enable_n8n ? 1 : 0
   source = "../../modules/n8n"
 
-  vpc_id             = module.networking.vpc_id
-  public_subnet_id   = module.networking.public_subnet_ids[0]
-  n8n_db_password    = var.n8n_db_password
-  n8n_encryption_key = var.n8n_encryption_key
+  vpc_id                = module.networking.vpc_id
+  public_subnet_id      = module.networking.public_subnet_ids[0]
+  allowed_ssh_cidr      = var.n8n_admin_cidr
+  key_name              = var.n8n_key_name
+  instance_profile_name = var.n8n_instance_profile_name
+  allocate_elastic_ip   = true
+  allow_direct_editor   = var.n8n_allow_direct_editor
+  webhook_access = {
+    security_group_id = module.ecs_services.ecs_tasks_security_group_id
+  }
 }
