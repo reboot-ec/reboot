@@ -17,10 +17,6 @@ on:
         description: Publish QA web to S3 and verify the deployment (disable for ECR bootstrap)
         type: boolean
         default: true
-      run_load_tests:
-        description: Run k6 smoke and load against already-deployed QA
-        type: boolean
-        default: false
       target_env:
         description: AWS deployment environment
         type: choice
@@ -57,7 +53,7 @@ jobs:
     steps:
       - name: Select full validation
         id: scope
-        if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/qa') || github.event.before == '0000000000000000000000000000000000000000'
         run: echo "all=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.scope.outputs.all != 'true'
@@ -216,46 +212,6 @@ jobs:
             docker compose down --volumes --remove-orphans
           fi
 
-  load-tests:
-    name: k6 smoke and load against QA
-    needs: e2e-tests
-    if: github.event_name == 'workflow_dispatch' && inputs.run_load_tests == true
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: qa
-    concurrency:
-      group: k6-load-tests-qa
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: grafana/setup-k6-action@v1
-        with:
-          k6-version: '1.5.0'
-      - name: Run k6 smoke and load
-        env:
-          API_GATEWAY_URL: ${{ vars.QA_API_BASE_URL || secrets.QA_API_BASE_URL || secrets.QA_API_GATEWAY_URL || vars.QA_API_GATEWAY_URL }}
-          IDENTITY_BASE_URL: ${{ secrets.QA_IDENTITY_BASE_URL || vars.QA_IDENTITY_BASE_URL }}
-          ORGANIZATION_BASE_URL: ${{ secrets.QA_ORGANIZATION_BASE_URL || vars.QA_ORGANIZATION_BASE_URL }}
-        shell: bash
-        run: |
-          if [[ -z "$API_GATEWAY_URL" && ( -z "$IDENTITY_BASE_URL" || -z "$ORGANIZATION_BASE_URL" ) ]]; then
-            echo "::error::Set QA_API_BASE_URL or both QA service base URLs in the qa environment."
-            exit 1
-          fi
-          mkdir -p k6-reports
-          k6 run --summary-export k6-reports/smoke.json tests/load/smoke.js
-          k6 run --summary-export k6-reports/load.json tests/load/load.js
-      - name: Upload k6 summaries
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: k6-qa-summary
-          path: k6-reports/*.json
-          if-no-files-found: warn
-          retention-days: 7
-
   frontend:
     name: Web, Electron, and Capacitor
     needs: changes
@@ -410,25 +366,30 @@ jobs:
           exit "$status"
 
   aws-ecr-ecs-deploy:
-    name: Deploy to AWS
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true
+    name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true)
     needs: [changes, identity, organization, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
-    environment: ${{ inputs.target_env }}
+    permissions:
+      contents: read
+      actions: read
+    environment: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
     concurrency:
-      group: aws-ecr-ecs-${{ inputs.target_env }}
+      group: aws-ecr-ecs-${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
       cancel-in-progress: false
     env:
       AWS_PAGER: ''
-      TARGET_ENV: ${{ inputs.target_env }}
-      PUBLISH_QA_WEB: ${{ inputs.target_env == 'qa' && inputs.publish_qa_web }}
+      TARGET_ENV: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+      PUBLISH_QA_WEB: ${{ github.event_name == 'push' || (inputs.target_env == 'qa' && inputs.publish_qa_web) }}
       RELEASE_VERSION: ${{ inputs.release_version }}
       IMAGE_TAG_OVERRIDE: ${{ inputs.image_tag }}
-      IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', inputs.target_env) }}
-      ORGANIZATION_REPOSITORY: ${{ vars.ECR_ORGANIZATION_REPOSITORY || format('reboot-{0}-organization-service', inputs.target_env) }}
-      ECS_CLUSTER: ${{ vars.ECS_CLUSTER || format('reboot-{0}-cluster', inputs.target_env) }}
-      IDENTITY_SERVICE: ${{ vars.ECS_IDENTITY_SERVICE || format('reboot-{0}-identity-service', inputs.target_env) }}
-      ORGANIZATION_SERVICE: ${{ vars.ECS_ORGANIZATION_SERVICE || format('reboot-{0}-organization-service', inputs.target_env) }}
+      IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ORGANIZATION_REPOSITORY: ${{ vars.ECR_ORGANIZATION_REPOSITORY || format('reboot-{0}-organization-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER || format('reboot-{0}-cluster', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      IDENTITY_SERVICE: ${{ vars.ECS_IDENTITY_SERVICE || format('reboot-{0}-identity-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ORGANIZATION_SERVICE: ${{ vars.ECS_ORGANIZATION_SERVICE || format('reboot-{0}-organization-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -460,6 +421,30 @@ jobs:
             echo "::error::image_tag must be a valid Docker tag."
             exit 1
           fi
+      - name: Require QA evidence for this commit
+        if: env.TARGET_ENV == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=qa&head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '.workflow_runs[] | [.id, .run_attempt] | @tsv')
+          while IFS=$'\t' read -r run_id attempt; do
+            [[ -n "$run_id" ]] || continue
+            artifact="qa-release-$run_id-$attempt"
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$RUNNER_TEMP/$artifact"; then
+              manifest="$RUNNER_TEMP/$artifact/qa-release.json"
+              jq -e --arg sha "$GITHUB_SHA" '
+                .commit == $sha and
+                ([.identity, .organization] | all(type == "string" and test("^[a-z0-9.-]+/[a-z0-9/_-]+@sha256:[a-f0-9]{64}$")))
+              ' "$manifest" > /dev/null
+              echo "QA_RELEASE_MANIFEST=$manifest" >> "$GITHUB_ENV"
+              echo "Promoting the images verified in QA run $run_id (attempt $attempt)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "::error::No successful QA deployment with test evidence for commit $GITHUB_SHA."
+          exit 1
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -556,7 +541,7 @@ jobs:
           done
       - uses: aws-actions/amazon-ecr-login@v2
         id: ecr
-      - name: Build and push both images
+      - name: Publish both images to ECR
         id: publish
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
@@ -574,53 +559,65 @@ jobs:
           done
 
           publish_image() {
-            local dockerfile="$1" repository="$2" tag
+            local dockerfile="$1" repository="$2" service="$3" tag source digest
+            local image="$REGISTRY/$repository:$rollout_tag"
             local -a build_tags=()
             for tag in "${tags[@]}"; do
               build_tags+=(-t "$REGISTRY/$repository:$tag")
             done
-            docker build -f "$dockerfile" "${build_tags[@]}" .
+            if [[ "$TARGET_ENV" == prod ]]; then
+              source=$(jq -er --arg service "$service" '.[$service]' "$QA_RELEASE_MANIFEST")
+              docker pull "$source"
+              for tag in "${tags[@]}"; do
+                docker tag "$source" "$REGISTRY/$repository:$tag"
+              done
+            else
+              docker build -f "$dockerfile" "${build_tags[@]}" .
+            fi
             for tag in "${tags[@]}"; do
               docker push "$REGISTRY/$repository:$tag"
             done
+            digest=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$rollout_tag" \
+              --query 'imageDetails[0].imageDigest' --output text)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            if [[ "$TARGET_ENV" == prod && "$digest" != "${source##*@}" ]]; then
+              echo "::error::Digest changed when publishing $image to prod."
+              return 1
+            fi
+            echo "${service}_image=$REGISTRY/$repository@$digest" >> "$GITHUB_OUTPUT"
           }
 
-          publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY"
-          publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY"
-          echo "rollout_tag=$rollout_tag" >> "$GITHUB_OUTPUT"
+          publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY" identity
+          publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY" organization
           echo "Published both images for $TARGET_ENV with tags ${tags[*]}." >> "$GITHUB_STEP_SUMMARY"
       - name: Start ECS service rollouts
+        if: env.PUBLISH_QA_WEB == 'true' || env.TARGET_ENV == 'prod'
         env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          IMAGE_TAG: ${{ steps.publish.outputs.rollout_tag }}
+          IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
+          ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
         shell: bash
         run: |
           cluster_status=$(aws ecs describe-clusters --clusters "$ECS_CLUSTER" \
             --query 'clusters[0].status' --output text)
           if [[ "$cluster_status" != ACTIVE ]]; then
-            message="ECS cluster $ECS_CLUSTER is missing or inactive. Images were published and no rollout was started."
-            echo "::notice::$message"
-            echo "$message" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::ECS cluster $ECS_CLUSTER is missing or inactive."
+            exit 1
           fi
 
           roll_out() {
-            local service="$1" container="$2" image="$3"
-            local task_definition current_definition current_image new_definition message
+            local service="$1" container="$2" image="$3" revision_var="$4"
+            local task_definition current_definition current_image new_definition
             task_definition=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$service" \
               --query 'services[?status==`ACTIVE`].taskDefinition | [0]' --output text)
             if [[ -z "$task_definition" || "$task_definition" == None ]]; then
-              message="ECS service $service is missing or inactive. Its image was published and its rollout was skipped."
-              echo "::notice::$message"
-              echo "$message" >> "$GITHUB_STEP_SUMMARY"
-              return
+              echo "::error::ECS service $service is missing or inactive."
+              return 1
             fi
 
             current_definition=$(aws ecs describe-task-definition --task-definition "$task_definition" --output json)
             current_image=$(jq -er --arg container "$container" \
               '.taskDefinition.containerDefinitions[] | select(.name == $container) | .image' <<< "$current_definition")
             if [[ "$current_image" != "$image" ]]; then
-              # Register a revision so ECS rolls out the requested image tag.
               new_definition=$(jq -c --arg container "$container" --arg image "$image" '
                 .taskDefinition
                 | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
@@ -633,23 +630,42 @@ jobs:
 
             aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
               --task-definition "$task_definition" --force-new-deployment > /dev/null
-            echo "Started the ECS rollout for $service using tag $IMAGE_TAG." >> "$GITHUB_STEP_SUMMARY"
+            echo "$revision_var=$task_definition" >> "$GITHUB_ENV"
+            echo "Started the ECS rollout for $service using $image." >> "$GITHUB_STEP_SUMMARY"
           }
 
-          roll_out "$IDENTITY_SERVICE" identity-service "$REGISTRY/$IDENTITY_REPOSITORY:$IMAGE_TAG"
-          roll_out "$ORGANIZATION_SERVICE" organization-service "$REGISTRY/$ORGANIZATION_REPOSITORY:$IMAGE_TAG"
+          counts=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE" \
+            --query 'services[?status==`ACTIVE`].desiredCount' --output json)
+          if ! jq -e 'length == 2 and all(.[]; . > 0)' <<< "$counts" > /dev/null; then
+            echo "::error::Both ECS services must be active and have a desired count above zero."
+            exit 1
+          fi
+          roll_out "$IDENTITY_SERVICE" identity-service "$IDENTITY_IMAGE" IDENTITY_REVISION
+          roll_out "$ORGANIZATION_SERVICE" organization-service "$ORGANIZATION_IMAGE" ORGANIZATION_REVISION
 
-      - name: Wait for QA ECS and ALB
-        if: env.PUBLISH_QA_WEB == 'true'
+      - name: Verify the deployed ECS revisions
+        if: env.PUBLISH_QA_WEB == 'true' || env.TARGET_ENV == 'prod'
         shell: bash
         run: |
           services=("$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE")
           if ! aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "${services[@]}"; then
             aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" \
               --query 'services[].{service:serviceName,events:events[0:3].message}'
-            echo "::error::The QA ECS services did not stabilize."
+            echo "::error::The $TARGET_ENV ECS services did not stabilize."
             exit 1
           fi
+          deployed=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" --output json)
+          jq -e --arg identity "$IDENTITY_SERVICE" --arg organization "$ORGANIZATION_SERVICE" \
+            --arg identity_revision "$IDENTITY_REVISION" --arg organization_revision "$ORGANIZATION_REVISION" '
+              (.services | length == 2) and
+              (.services | all(.desiredCount > 0 and .runningCount == .desiredCount and
+                .taskDefinition == (if .serviceName == $identity then $identity_revision
+                  elif .serviceName == $organization then $organization_revision else "" end)))
+            ' <<< "$deployed" > /dev/null
+      - name: Verify the QA ALB targets
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: |
           for target in "$IDENTITY_TARGET_GROUP" "$ORGANIZATION_TARGET_GROUP"; do
             healthy=$(aws elbv2 describe-target-health --target-group-arn "$target" \
               --query 'length(TargetHealthDescriptions[?TargetHealth.State==`healthy`])' --output text)
@@ -672,10 +688,59 @@ jobs:
         shell: bash
         run: bash tests/e2e/qa-deploy-smoke.sh "$QA_WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html
 
+      - uses: actions/setup-python@v5
+        if: env.PUBLISH_QA_WEB == 'true'
+        with:
+          python-version: '3.12'
+      - name: Run E2E against the deployed QA API
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: |
+          IDENTITY_BASE_URL="$VITE_API_BASE_URL" ORGANIZATION_BASE_URL="$VITE_API_BASE_URL" \
+            python tests/e2e/run.py --behind-alb
+      - uses: grafana/setup-k6-action@v1
+        if: env.PUBLISH_QA_WEB == 'true'
+        with:
+          k6-version: '1.5.0'
+      - name: Run k6 smoke, load, and stress against the deployed QA API
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: |
+          export API_GATEWAY_URL="$VITE_API_BASE_URL"
+          mkdir -p k6-reports
+          result=0
+          for profile in smoke load stress; do
+            k6 run --summary-export "k6-reports/$profile.json" "tests/load/$profile.js" || result=1
+          done
+          exit "$result"
+      - name: Upload k6 summaries
+        if: always() && env.PUBLISH_QA_WEB == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-qa-summary
+          path: k6-reports/*.json
+          if-no-files-found: ignore
+      - name: Record the QA-tested images
+        if: env.PUBLISH_QA_WEB == 'true'
+        env:
+          IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
+          ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
+        shell: bash
+        run: |
+          jq -n --arg commit "$GITHUB_SHA" --arg identity "$IDENTITY_IMAGE" --arg organization "$ORGANIZATION_IMAGE" \
+            '{commit: $commit, identity: $identity, organization: $organization}' > qa-release.json
+      - name: Upload promotion evidence
+        if: env.PUBLISH_QA_WEB == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-release.json
+          if-no-files-found: error
+
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, frontend, terraform, e2e-tests, load-tests, aws-ecr-ecs-deploy]
+    needs: [changes, identity, organization, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -686,7 +751,6 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
-          LOAD: ${{ needs.load-tests.result }}
           AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
         shell: bash
         run: |
@@ -696,11 +760,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E LOAD AWS_DEPLOY; do
+          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|LOAD:skipped|AWS_DEPLOY:skipped)
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."

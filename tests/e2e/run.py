@@ -1,9 +1,11 @@
 """Black-box HTTP checks for the running REBOOT services."""
 
+import argparse
 import base64
 import json
 import os
 import secrets
+import sys
 import time
 import unittest
 from urllib.error import HTTPError
@@ -26,6 +28,8 @@ HTTP = build_opener(NoRedirect())
 
 
 class RebootE2E(unittest.TestCase):
+    behind_alb = False
+
     def request(self, base, method, path, expected, *, body=None, token=None):
         headers = {"Accept": "application/json"}
         if token is not None:
@@ -77,6 +81,8 @@ class RebootE2E(unittest.TestCase):
         return registered, auth
 
     def test_01_services_healthy(self):
+        if self.behind_alb:
+            self.skipTest("ECS target health is checked before E2E against the QA ALB")
         timeout = float(os.getenv("E2E_READY_TIMEOUT_SECONDS", "120"))
         for base in (IDENTITY, ORGANIZATION):
             with self.subTest(service=base):
@@ -105,10 +111,11 @@ class RebootE2E(unittest.TestCase):
         profile = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
         for field in ("id", "email", "username", "fullName", "roles"):
             self.assertEqual(profile[field], registered[field])
-        for base in (IDENTITY, ORGANIZATION):
-            with self.subTest(readiness=base):
-                health = self.request(base, "GET", "/actuator/health/readiness", 200, token=token)
-                self.assertEqual(health["status"], "UP")
+        if not self.behind_alb:
+            for base in (IDENTITY, ORGANIZATION):
+                with self.subTest(readiness=base):
+                    health = self.request(base, "GET", "/actuator/health/readiness", 200, token=token)
+                    self.assertEqual(health["status"], "UP")
         self.assert_error(
             IDENTITY, "GET", f"{AUTH}/users/{registered['id']}", 403, "FORBIDDEN", token=token,
         )
@@ -166,4 +173,8 @@ class RebootE2E(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--behind-alb", action="store_true")
+    options, unittest_args = parser.parse_known_args()
+    RebootE2E.behind_alb = options.behind_alb
+    unittest.main(argv=[sys.argv[0], *unittest_args], verbosity=2)
