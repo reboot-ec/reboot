@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM maven:3.9.6-eclipse-temurin-17-alpine AS build
 
 WORKDIR /workspace
@@ -5,7 +6,9 @@ WORKDIR /workspace
 COPY backend/identity-service/pom.xml backend/identity-service/pom.xml
 COPY backend/identity-service/src/main/ backend/identity-service/src/main/
 
-RUN mvn -B -f backend/identity-service/pom.xml -DskipTests package
+COPY scripts/maven-package.sh scripts/maven-package.sh
+RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
+    sh scripts/maven-package.sh backend/identity-service/pom.xml
 
 FROM eclipse-temurin:17-jre-alpine
 

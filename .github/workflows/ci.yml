@@ -71,6 +71,7 @@ jobs:
               - '.mvn/**'
               - 'mvnw'
               - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
               - 'package.json'
               - 'package-lock.json'
               - '.npmrc'
