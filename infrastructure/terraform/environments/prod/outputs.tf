@@ -22,28 +22,8 @@ output "organization_database_endpoint" {
   description = "Organization PostgreSQL endpoint."
   value       = module.organization_database.endpoint
 }
-output "active_directory_id" {
-  description = "ID of the Active Directory service."
-  value       = module.active_directory.directory_id
-}
-
-output "active_directory_dns_ip_addresses" {
-  description = "DNS IP addresses of the Active Directory service."
-  value       = module.active_directory.dns_ip_addresses
-}
-
-output "active_directory_ldap_url" {
-  description = "LDAP connection URL for Active Directory."
-  value       = module.active_directory.ldap_url
-}
-
-output "api_gateway_invoke_url" {
-  description = "Invoke URL for the HTTP API."
-  value       = module.api_gateway.api_endpoint
-}
-
-output "internal_alb_dns_name" {
-  description = "DNS name of the internal application load balancer."
+output "alb_dns_name" {
+  description = "DNS name of the public application load balancer."
   value       = module.alb.alb_dns_name
 }
 
@@ -74,10 +54,20 @@ output "organization_ecr_repository_url" {
 
 output "n8n_url" {
   description = "HTTP URL of the n8n instance."
-  value       = module.n8n.n8n_url
+  value       = one(module.n8n[*].n8n_url)
 }
 
 output "n8n_public_ip" {
   description = "Public IPv4 address of the n8n instance."
-  value       = module.n8n.n8n_public_ip
+  value       = one(module.n8n[*].n8n_public_ip)
+}
+
+output "api_base_url" {
+  description = "Production API base URL for the three clients."
+  value       = "http://${module.alb.alb_dns_name}"
+}
+
+output "ecs_service_names" {
+  description = "Service names for AWS CLI deployment and diagnostics."
+  value       = module.ecs_services.ecs_service_names
 }
