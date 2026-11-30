@@ -10,9 +10,13 @@ on:
         type: boolean
         default: true
       deploy_to_aws:
-        description: Publish Docker images to ECR and roll out ECS after CI passes
+        description: Deploy to AWS after CI passes
         type: boolean
         default: false
+      publish_qa_web:
+        description: Publish QA web to S3 and verify the deployment (disable for ECR bootstrap)
+        type: boolean
+        default: true
       run_load_tests:
         description: Run k6 smoke and load against already-deployed QA
         type: boolean
@@ -406,7 +410,7 @@ jobs:
           exit "$status"
 
   aws-ecr-ecs-deploy:
-    name: Publish to ECR and roll out ECS
+    name: Deploy to AWS
     if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true
     needs: [changes, identity, organization, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
@@ -417,6 +421,7 @@ jobs:
     env:
       AWS_PAGER: ''
       TARGET_ENV: ${{ inputs.target_env }}
+      PUBLISH_QA_WEB: ${{ inputs.target_env == 'qa' && inputs.publish_qa_web }}
       RELEASE_VERSION: ${{ inputs.release_version }}
       IMAGE_TAG_OVERRIDE: ${{ inputs.image_tag }}
       IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', inputs.target_env) }}
@@ -443,6 +448,10 @@ jobs:
             echo "::error::target_env must be qa or prod."
             exit 1
           fi
+          if [[ "$PUBLISH_QA_WEB" == true && "$GITHUB_REF" != refs/heads/qa ]]; then
+            echo "::error::Run the full QA deployment from the qa branch."
+            exit 1
+          fi
           if [[ -n "$RELEASE_VERSION" && ( ! "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ${#RELEASE_VERSION} -gt 128 ) ]]; then
             echo "::error::release_version must use vX.Y.Z format and fit within 128 characters."
             exit 1
@@ -458,7 +467,84 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
       - name: Verify AWS lab session
-        run: aws sts get-caller-identity > /dev/null
+        shell: bash
+        run: |
+          if ! aws sts get-caller-identity > /dev/null; then
+            echo "::error::Verify or renew the AWS Academy credentials in the selected GitHub environment."
+            exit 1
+          fi
+      - uses: hashicorp/setup-terraform@v3
+        if: env.PUBLISH_QA_WEB == 'true'
+        with:
+          terraform_wrapper: false
+      - name: Read QA deployment outputs
+        if: env.PUBLISH_QA_WEB == 'true'
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+        shell: bash
+        run: |
+          if [[ ! "$QA_TF_STATE_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+            echo "::error::Set QA_TF_STATE_BUCKET in the qa GitHub environment to the Terraform state bucket name."
+            exit 1
+          fi
+
+          qa=infrastructure/terraform/environments/qa
+          terraform -chdir="$qa" init -input=false -no-color \
+            "-backend-config=bucket=$QA_TF_STATE_BUCKET" "-backend-config=region=$AWS_REGION" \
+            -backend-config=key=qa/terraform.tfstate -backend-config=encrypt=true -backend-config=use_lockfile=true
+          qa_output() {
+            terraform -chdir="$qa" output "$@"
+          }
+
+          api=$(qa_output -raw api_base_url)
+          web=$(qa_output -raw web_url)
+          bucket=$(qa_output -raw web_bucket_name)
+          cluster=$(qa_output -raw ecs_cluster_name)
+          services=$(qa_output -json ecs_service_names)
+          identity=$(jq -er '.identity | select(length > 0)' <<< "$services")
+          organization=$(jq -er '.organization | select(length > 0)' <<< "$services")
+          identity_repo=$(qa_output -raw identity_ecr_repository_url)
+          organization_repo=$(qa_output -raw organization_ecr_repository_url)
+          identity_target=$(qa_output -raw identity_target_group_arn)
+          organization_target=$(qa_output -raw organization_target_group_arn)
+
+          origin_pattern='^https?://[a-zA-Z0-9.-]+$'
+          if [[ ! "$api" =~ $origin_pattern || ! "$web" =~ $origin_pattern ]]; then
+            echo "::error::QA Terraform must expose api_base_url and web_url as public origins."
+            exit 1
+          fi
+          aws s3api head-bucket --bucket "$bucket"
+          counts=$(aws ecs describe-services --cluster "$cluster" --services "$identity" "$organization" \
+            --query 'services[?status==`ACTIVE`].desiredCount' --output json)
+          if ! jq -e 'length == 2 and all(.[]; . > 0)' <<< "$counts" > /dev/null; then
+            echo "::error::Both QA services must exist with desired count above zero. For a new stack, disable publish_qa_web to push the first images, then activate ECS in Terraform."
+            exit 1
+          fi
+
+          {
+            echo "VITE_API_BASE_URL=$api"
+            echo "QA_WEB_URL=$web"
+            echo "QA_WEB_BUCKET=$bucket"
+            echo "ECS_CLUSTER=$cluster"
+            echo "IDENTITY_SERVICE=$identity"
+            echo "ORGANIZATION_SERVICE=$organization"
+            echo "IDENTITY_REPOSITORY=${identity_repo#*/}"
+            echo "ORGANIZATION_REPOSITORY=${organization_repo#*/}"
+            echo "IDENTITY_TARGET_GROUP=$identity_target"
+            echo "ORGANIZATION_TARGET_GROUP=$organization_target"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        if: env.PUBLISH_QA_WEB == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the QA website
+        if: env.PUBLISH_QA_WEB == 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build --workspace=@reboot/web -- --mode s3
       - name: Check ECR repositories
         shell: bash
         run: |
@@ -552,6 +638,39 @@ jobs:
 
           roll_out "$IDENTITY_SERVICE" identity-service "$REGISTRY/$IDENTITY_REPOSITORY:$IMAGE_TAG"
           roll_out "$ORGANIZATION_SERVICE" organization-service "$REGISTRY/$ORGANIZATION_REPOSITORY:$IMAGE_TAG"
+
+      - name: Wait for QA ECS and ALB
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: |
+          services=("$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE")
+          if ! aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "${services[@]}"; then
+            aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" \
+              --query 'services[].{service:serviceName,events:events[0:3].message}'
+            echo "::error::The QA ECS services did not stabilize."
+            exit 1
+          fi
+          for target in "$IDENTITY_TARGET_GROUP" "$ORGANIZATION_TARGET_GROUP"; do
+            healthy=$(aws elbv2 describe-target-health --target-group-arn "$target" \
+              --query 'length(TargetHealthDescriptions[?TargetHealth.State==`healthy`])' --output text)
+            if [[ ! "$healthy" =~ ^[1-9][0-9]*$ ]]; then
+              aws elbv2 describe-target-health --target-group-arn "$target"
+              echo "::error::No healthy target in $target."
+              exit 1
+            fi
+          done
+          echo 'QA ECS services and ALB targets are healthy.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish QA web to S3
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: |
+          aws s3 sync frontend/web/dist/assets "s3://$QA_WEB_BUCKET/assets" --only-show-errors
+          aws s3 cp frontend/web/dist/index.html "s3://$QA_WEB_BUCKET/index.html" \
+            --content-type text/html --cache-control no-cache --only-show-errors
+      - name: Smoke test the deployed QA website and API
+        if: env.PUBLISH_QA_WEB == 'true'
+        shell: bash
+        run: bash tests/e2e/qa-deploy-smoke.sh "$QA_WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html
 
   status:
     name: CI status
