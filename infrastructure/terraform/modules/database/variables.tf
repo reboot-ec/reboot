@@ -73,3 +73,9 @@ variable "allowed_security_group_ids" {
   description = "Application security groups allowed to access PostgreSQL."
   type        = list(string)
 }
+
+variable "secret_recovery_window_in_days" {
+  description = "Recovery window for the database credentials secret. Zero deletes the secret immediately."
+  type        = number
+  default     = 0
+}

@@ -74,7 +74,7 @@ resource "aws_db_instance" "main" {
 
 resource "aws_secretsmanager_secret" "database" {
   name_prefix             = "${var.identifier}-credentials-"
-  recovery_window_in_days = 0
+  recovery_window_in_days = var.secret_recovery_window_in_days
 
   tags = {
     Name        = "${var.identifier}-secret"
