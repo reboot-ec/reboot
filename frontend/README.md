@@ -55,6 +55,8 @@ The Android WebView uses `http://localhost`. Include that origin in CORS. Androi
 
 ## Environment variables
 
+GitHub Actions builds client artifacts for QA with the repository variable `QA_API_BASE_URL` and for production with `PROD_API_BASE_URL`. Add them under **Settings → Secrets and variables → Actions → Variables**. Set each to the Terraform `api_base_url` output for its environment. From **Actions → CI → Run workflow**, choose the branch and `target_env`, then enable `build_client_artifacts`. Download the APK and desktop installers from the run's **Artifacts** section.
+
 Set the shell variable before starting Vite or building a client to override its env file. Web and desktop package in Vite production mode. Android packages in Vite android mode. An Electron package opened from its bundled files sends origin `null`. Add it to the QA CORS list if you test that build. Web pages served over HTTPS require an HTTPS API to avoid browser mixed-content blocking. For the HTTP QA ALB, use the Vite server at `http://localhost:5173`. See the [QA deployment guide](../infrastructure/terraform/environments/qa/README.md).
 
 Set these variables in `web/.env` using [web/.env.example](web/.env.example) as a template.

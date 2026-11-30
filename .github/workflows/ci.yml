@@ -264,6 +264,7 @@ jobs:
          (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main') &&
          needs.changes.outputs.frontend == 'true')
         }}
+      CLIENT_TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.target_env || (github.ref == 'refs/heads/main' && 'prod' || 'qa') }}
     defaults:
       run:
         working-directory: ./frontend
@@ -276,6 +277,30 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Configure the API URL for client artifacts
+        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        env:
+          QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
+          PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
+        shell: bash
+        run: |
+          if [[ "$CLIENT_TARGET_ENV" == "prod" ]]; then
+            variable=PROD_API_BASE_URL
+          else
+            variable=QA_API_BASE_URL
+          fi
+          node - "$variable" <<'NODE'
+          const variable = process.argv[2];
+          const value = process.env[variable]?.trim();
+          const url = value && URL.parse(value);
+          if (!url || !['http:', 'https:'].includes(url.protocol) ||
+              url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+              url.port || /[\r\n]/.test(value)) {
+            console.error(`::error::Set repository variable ${variable} to the public API origin from the Terraform api_base_url output.`);
+            process.exit(1);
+          }
+          require('node:fs').appendFileSync(process.env.GITHUB_ENV, `VITE_API_BASE_URL=${url.origin}\n`);
+          NODE
       - name: Install dependencies
         run: npm ci
       - name: Lint
