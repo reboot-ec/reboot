@@ -32,7 +32,8 @@
       "icon": "assets/icon.png"
     },
     "linux": {
-      "target": "AppImage"
+      "target": "AppImage",
+      "executableName": "reboot"
     },
     "files": [
       "main.js",
