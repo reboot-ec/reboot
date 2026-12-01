@@ -1,0 +1,70 @@
+# REBOOT Frontend
+
+The frontend uses npm workspaces. Run commands from `frontend/`. The `package-lock.json` file records dependencies for the application and shared packages.
+
+| Path | Responsibility |
+| --- | --- |
+| `web/` | The `@reboot/web` application uses React 18, TypeScript, Vite, and React Router. It provides authentication and manages organizations and memberships. |
+| `packages/api-client/` | `@reboot/api-client` handles HTTP requests, Bearer authentication, the `X-Request-Id` header, and session renewal. It exports `authService` and `organizationService`. |
+| `packages/shared-types/` | `@reboot/shared-types` defines TypeScript contracts for users, sessions, organizations, memberships, and API responses. |
+| `desktop/` | The `@reboot/desktop` Electron wrapper runs the shared web application. |
+| `mobile/` | The `@reboot/mobile` Capacitor wrapper runs the shared web build on Android. |
+
+The active workspaces are `web`, `desktop`, `mobile`, and `packages/*`.
+
+## Atomic Design
+
+Under `web/src/components/`, `atoms/` contains basic controls, `molecules/` combines controls into reusable units, `organisms/` assembles forms and sections, and `templates/` defines screen layouts. `web/src/pages/` connects those pieces to routes and data. See the [web application guide](web/README.md) for the full structure and examples.
+
+## Install, run, and build
+
+Use npm with a Node.js version supported by the installed version of Vite. The project was verified with Node.js 24.14.0 and npm 11.9.0.
+
+```powershell
+npm install
+if (-not (Test-Path web/.env)) { Copy-Item web/.env.example web/.env }
+npm run dev
+```
+
+Copy the template during initial setup. The command preserves an existing `web/.env`. To generate a production build, run this command separately.
+
+```powershell
+npm run build
+```
+
+The build checks TypeScript across the application and shared packages and writes the output to `web/dist/`. You can also run `npm run typecheck` and `npm run lint` from the same directory.
+
+## Desktop
+
+Run `npm run dev` from `frontend/`, then run `npm run start:desktop` in a second terminal. Electron opens `http://localhost:5173` by default. To override it, set `APP_URL` in the environment or in `desktop/.env` using [desktop/.env.example](desktop/.env.example).
+
+Run `npm run build:desktop` to rebuild the web app and package it. On Windows, the NSIS installer is written to `desktop/release/`. The packaged app reads an optional `.env` from its resources directory and opens the bundled web app when `APP_URL` is unset.
+
+## Android
+
+Install Node.js 22 or newer and set up Android Studio with Android SDK Platform 36 and a JDK compatible with Capacitor 8. From `frontend/`, use [mobile/.env.example](mobile/.env.example) as the template for `web/.env.android.local`. For QA, set `VITE_API_BASE_URL` to the Terraform `api_base_url` output. The Android build runs Vite in `android` mode and embeds the public URLs.
+
+```powershell
+npm run sync:mobile
+npm run open:android
+```
+
+The sync command rebuilds `web/dist` and copies it into the native Android project. Run `npm run run:android --workspace=@reboot/mobile` to sync and launch on a device or emulator. Run `npm run build:mobile` to sync and assemble a debug APK at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+The Android WebView uses `http://localhost`. Include that origin in CORS. Android allows cleartext traffic for the QA ALB and the local emulator endpoints at `10.0.2.2`.
+
+## Environment variables
+
+GitHub Actions builds client artifacts for QA with the repository variable `QA_API_BASE_URL` and for production with `PROD_API_BASE_URL`. Add them under **Settings → Secrets and variables → Actions → Variables**. Set each to the Terraform `api_base_url` output for its environment. From **Actions → CI → Run workflow**, choose the branch and `target_env`, then enable `build_client_artifacts`. Download the APK and desktop installers from the run's **Artifacts** section.
+
+Set the shell variable before starting Vite or building a client to override its env file. Web and desktop package in Vite production mode. Android packages in Vite android mode. An Electron package opened from its bundled files sends origin `null`. Add it to the QA CORS list if you test that build. Web pages served over HTTPS require an HTTPS API to avoid browser mixed-content blocking. For the HTTP QA ALB, use the Vite server at `http://localhost:5173`. See the [QA deployment guide](../infrastructure/terraform/environments/qa/README.md).
+
+Set these variables in `web/.env` using [web/.env.example](web/.env.example) as a template.
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_API_BASE_URL` | Shared API base URL. In QA use Terraform `api_base_url`. This setting takes precedence for both services. |
+| `VITE_IDENTITY_API_URL` | Local Identity service URL. Defaults to `http://localhost:8081`. |
+| `VITE_ORGANIZATION_API_URL` | Local Organization service URL. Defaults to `http://localhost:8082`. |
+
+Leave `VITE_API_BASE_URL` blank to use local services. Vite exposes `VITE_*` variables to the browser, so use them only for public configuration. Git ignores `.env` files and their local variants and allows the `.env.example` template to be tracked.

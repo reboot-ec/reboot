@@ -1,0 +1,12 @@
+{
+  "appId": "com.reboot.mobile",
+  "appName": "REBOOT",
+  "webDir": "../web/dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
