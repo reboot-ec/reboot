@@ -521,20 +521,50 @@ jobs:
             "-backend-config=bucket=$state_bucket" "-backend-config=region=$AWS_REGION" \
             "-backend-config=key=$TARGET_ENV/terraform.tfstate" -backend-config=encrypt=true -backend-config=use_lockfile=true
           tf_output() {
-            terraform -chdir="$tf_root" output "$@"
+            terraform -chdir="$tf_root" output -no-color "$@"
           }
 
-          api=$(tf_output -raw api_base_url)
-          web=$(tf_output -raw web_url)
-          bucket=$(tf_output -raw web_bucket_name)
-          cluster=$(tf_output -raw ecs_cluster_name)
-          services=$(tf_output -json ecs_service_names)
-          identity=$(jq -er '.identity | select(length > 0)' <<< "$services")
-          organization=$(jq -er '.organization | select(length > 0)' <<< "$services")
-          identity_repo=$(tf_output -raw identity_ecr_repository_url)
-          organization_repo=$(tf_output -raw organization_ecr_repository_url)
-          identity_target=$(tf_output -raw identity_target_group_arn)
-          organization_target=$(tf_output -raw organization_target_group_arn)
+          required_output() {
+            local value
+            if ! value=$(tf_output -raw "$1") || [[ -z "$value" ]]; then
+              echo "::error::Missing or unreadable Terraform output $1 in $TARGET_ENV/terraform.tfstate (bucket $state_bucket)." >&2
+              return 1
+            fi
+            printf '%s\n' "$value"
+          }
+
+          output_error=$(mktemp)
+          trap 'rm -f "$output_error"' EXIT
+          output_or_default() {
+            local output="$1" fallback="$2" value
+            if value=$(tf_output -raw "$output" 2>"$output_error"); then
+              printf '%s\n' "$value"
+            elif grep -Fq "Output \"$output\" not found" "$output_error"; then
+              echo "::notice::No $output output in $TARGET_ENV. Using $fallback." >&2
+              printf '%s\n' "$fallback"
+            else
+              cat "$output_error" >&2
+              return 1
+            fi
+          }
+
+          api=$(required_output api_base_url)
+          web=$(required_output web_url)
+          bucket=$(required_output web_bucket_name)
+          cluster=$(output_or_default ecs_cluster_name "$ECS_CLUSTER")
+          if services=$(tf_output -json ecs_service_names 2>"$output_error"); then
+            identity=$(jq -er '.identity | strings | select(length > 0)' <<< "$services")
+            organization=$(jq -er '.organization | strings | select(length > 0)' <<< "$services")
+          elif grep -Fq 'Output "ecs_service_names" not found' "$output_error"; then
+            identity="$IDENTITY_SERVICE"
+            organization="$ORGANIZATION_SERVICE"
+            echo "::notice::The $TARGET_ENV state has no ecs_service_names output. Checking the configured service names in ECS."
+          else
+            cat "$output_error" >&2
+            exit 1
+          fi
+          identity_repo=$(output_or_default identity_ecr_repository_url "$IDENTITY_REPOSITORY")
+          organization_repo=$(output_or_default organization_ecr_repository_url "$ORGANIZATION_REPOSITORY")
 
           origin_pattern='^https?://[a-zA-Z0-9.-]+$'
           if [[ ! "$api" =~ $origin_pattern || ! "$web" =~ $origin_pattern ]]; then
@@ -546,12 +576,29 @@ jobs:
             exit 1
           fi
           aws s3api head-bucket --bucket "$bucket"
-          counts=$(aws ecs describe-services --cluster "$cluster" --services "$identity" "$organization" \
-            --query 'services[?status==`ACTIVE`].desiredCount' --output json)
-          if ! jq -e 'length == 2 and all(.[]; . > 0)' <<< "$counts" > /dev/null; then
-            echo "::error::Both $TARGET_ENV services must exist with desired count above zero."
+          deployed=$(aws ecs describe-services --cluster "$cluster" --services "$identity" "$organization" --output json)
+          if ! jq -e --arg identity "$identity" --arg organization "$organization" '
+            ([.services[] | select(.status == "ACTIVE" and .desiredCount > 0) | .serviceName] | sort)
+              == ([$identity, $organization] | sort)
+            and $identity != $organization
+          ' <<< "$deployed" > /dev/null; then
+            echo "::error::ECS cluster $cluster must have active services $identity and $organization with desired count above zero."
             exit 1
           fi
+          ecs_target_group() {
+            local service="$1" container="$2" target
+            if ! target=$(jq -er --arg service "$service" --arg container "$container" '
+              [.services[] | select(.serviceName == $service) | .loadBalancers[]
+                | select(.containerName == $container) | .targetGroupArn | strings | select(length > 0)]
+              | select(length == 1) | .[0]
+            ' <<< "$deployed"); then
+              echo "::error::ECS service $service must have exactly one target group for container $container." >&2
+              return 1
+            fi
+            printf '%s\n' "$target"
+          }
+          identity_target=$(ecs_target_group "$identity" identity-service)
+          organization_target=$(ecs_target_group "$organization" organization-service)
 
           {
             echo "VITE_API_BASE_URL=$api"
@@ -713,13 +760,16 @@ jobs:
             exit 1
           fi
           deployed=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" --output json)
-          jq -e --arg identity "$IDENTITY_SERVICE" --arg organization "$ORGANIZATION_SERVICE" \
+          if ! jq -e --arg identity "$IDENTITY_SERVICE" --arg organization "$ORGANIZATION_SERVICE" \
             --arg identity_revision "$IDENTITY_REVISION" --arg organization_revision "$ORGANIZATION_REVISION" '
               (.services | length == 2) and
               (.services | all(.desiredCount > 0 and .runningCount == .desiredCount and
                 .taskDefinition == (if .serviceName == $identity then $identity_revision
                   elif .serviceName == $organization then $organization_revision else "" end)))
-            ' <<< "$deployed" > /dev/null
+            ' <<< "$deployed" > /dev/null; then
+            echo "::error::ECS did not stabilize on both expected revisions for $TARGET_ENV."
+            exit 1
+          fi
       - name: Verify the ALB targets
         if: env.PUBLISH_WEB == 'true'
         shell: bash
