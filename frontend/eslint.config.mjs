@@ -1,0 +1,21 @@
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+export default [
+  {
+    ignores: [
+      '**/dist/**',
+      'desktop/release/**',
+      'mobile/android/app/src/main/assets/public/**',
+      'mobile/android/app/build/**',
+      'mobile/android/.gradle/**',
+    ],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ['desktop/{main,preload}.js'],
+    languageOptions: { sourceType: 'commonjs' },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+];

@@ -1,0 +1,27 @@
+{
+  "name": "reboot-frontend",
+  "private": true,
+  "workspaces": [
+    "web",
+    "desktop",
+    "mobile",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @reboot/web",
+    "build": "npm run typecheck && npm run build --workspace @reboot/web",
+    "start:desktop": "npm --workspace=@reboot/desktop start",
+    "build:desktop": "npm --workspace=@reboot/desktop run build",
+    "sync:mobile": "npm --workspace=@reboot/mobile run sync",
+    "open:android": "npm --workspace=@reboot/mobile run open:android",
+    "build:mobile": "npm --workspace=@reboot/mobile run build",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "eslint": "^9.39.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}
