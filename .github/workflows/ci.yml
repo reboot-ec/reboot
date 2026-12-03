@@ -504,6 +504,7 @@ jobs:
         env:
           QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
           PROD_TF_STATE_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          TF_STATE_KEY: ${{ vars.TF_STATE_KEY }}
         shell: bash
         run: |
           if [[ "$TARGET_ENV" == prod ]]; then
@@ -516,10 +517,11 @@ jobs:
             exit 1
           fi
 
+          state_key="${TF_STATE_KEY:-$TARGET_ENV/terraform.tfstate}"
           tf_root="infrastructure/terraform/environments/$TARGET_ENV"
           terraform -chdir="$tf_root" init -input=false -no-color \
             "-backend-config=bucket=$state_bucket" "-backend-config=region=$AWS_REGION" \
-            "-backend-config=key=$TARGET_ENV/terraform.tfstate" -backend-config=encrypt=true -backend-config=use_lockfile=true
+            "-backend-config=key=$state_key" -backend-config=encrypt=true -backend-config=use_lockfile=true
           tf_output() {
             terraform -chdir="$tf_root" output -no-color "$@"
           }
@@ -527,7 +529,7 @@ jobs:
           required_output() {
             local value
             if ! value=$(tf_output -raw "$1") || [[ -z "$value" ]]; then
-              echo "::error::Missing or unreadable Terraform output $1 in $TARGET_ENV/terraform.tfstate (bucket $state_bucket)." >&2
+              echo "::error::Missing or unreadable Terraform output $1 in $state_key (bucket $state_bucket)." >&2
               return 1
             fi
             printf '%s\n' "$value"
