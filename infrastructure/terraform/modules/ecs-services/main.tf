@@ -11,8 +11,13 @@ terraform {
 
 resource "aws_ecr_repository" "identity" {
   name                 = "${var.project_name}-${var.environment}-identity-service"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "MUTABLE_WITH_EXCLUSION"
   force_delete         = var.force_delete_ecr
+
+  image_tag_mutability_exclusion_filter {
+    filter      = "${var.environment}-*"
+    filter_type = "WILDCARD"
+  }
 
   image_scanning_configuration {
     scan_on_push = true
@@ -61,8 +66,13 @@ resource "aws_ecr_lifecycle_policy" "identity" {
 
 resource "aws_ecr_repository" "organization" {
   name                 = "${var.project_name}-${var.environment}-organization-service"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "MUTABLE_WITH_EXCLUSION"
   force_delete         = var.force_delete_ecr
+
+  image_tag_mutability_exclusion_filter {
+    filter      = "${var.environment}-*"
+    filter_type = "WILDCARD"
+  }
 
   image_scanning_configuration {
     scan_on_push = true
@@ -110,7 +120,10 @@ resource "aws_ecr_lifecycle_policy" "organization" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "${var.project_name}-${var.environment}-cluster"
+  count = var.deploy_ecs ? 1 : 0
+
+  depends_on = [data.aws_ecr_image.identity, data.aws_ecr_image.organization]
+  name       = "${var.project_name}-${var.environment}-cluster"
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-cluster"
@@ -215,6 +228,7 @@ resource "aws_vpc_security_group_egress_rule" "to_login_webhook" {
 }
 
 resource "aws_ecs_task_definition" "identity" {
+  count                    = var.deploy_ecs ? 1 : 0
   family                   = "${var.project_name}-${var.environment}-identity-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -226,7 +240,7 @@ resource "aws_ecs_task_definition" "identity" {
   container_definitions = jsonencode([
     {
       name      = "identity-service"
-      image     = "${aws_ecr_repository.identity.repository_url}:${var.identity_image_tag}"
+      image     = "${aws_ecr_repository.identity.repository_url}@${data.aws_ecr_image.identity[0].image_digest}"
       essential = true
       portMappings = [
         {
@@ -287,6 +301,7 @@ resource "aws_ecs_task_definition" "identity" {
 }
 
 resource "aws_ecs_task_definition" "organization" {
+  count                    = var.deploy_ecs ? 1 : 0
   family                   = "${var.project_name}-${var.environment}-organization-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -298,7 +313,7 @@ resource "aws_ecs_task_definition" "organization" {
   container_definitions = jsonencode([
     {
       name      = "organization-service"
-      image     = "${aws_ecr_repository.organization.repository_url}:${var.organization_image_tag}"
+      image     = "${aws_ecr_repository.organization.repository_url}@${data.aws_ecr_image.organization[0].image_digest}"
       essential = true
       portMappings = [
         {
@@ -341,9 +356,10 @@ resource "aws_ecs_task_definition" "organization" {
 }
 
 resource "aws_ecs_service" "identity" {
+  count                             = var.deploy_ecs ? 1 : 0
   name                              = "${var.project_name}-${var.environment}-identity-service"
-  cluster                           = aws_ecs_cluster.main.id
-  task_definition                   = aws_ecs_task_definition.identity.arn
+  cluster                           = aws_ecs_cluster.main[0].id
+  task_definition                   = aws_ecs_task_definition.identity[0].arn
   launch_type                       = "FARGATE"
   desired_count                     = var.desired_count
   platform_version                  = "1.4.0"
@@ -386,9 +402,10 @@ resource "aws_ecs_service" "identity" {
 }
 
 resource "aws_ecs_service" "organization" {
+  count                             = var.deploy_ecs ? 1 : 0
   name                              = "${var.project_name}-${var.environment}-organization-service"
-  cluster                           = aws_ecs_cluster.main.id
-  task_definition                   = aws_ecs_task_definition.organization.arn
+  cluster                           = aws_ecs_cluster.main[0].id
+  task_definition                   = aws_ecs_task_definition.organization[0].arn
   launch_type                       = "FARGATE"
   desired_count                     = var.desired_count
   platform_version                  = "1.4.0"

@@ -32,6 +32,17 @@ variable "allow_direct_editor" {
   default     = false
 }
 
+variable "bastion_security_group_id" {
+  description = "Allow editor access through the bastion and disable direct administration."
+  type        = string
+  default     = null
+}
+
+variable "use_bastion" {
+  type    = bool
+  default = false
+}
+
 variable "allocate_elastic_ip" {
   description = "Allocate and associate a stable public IPv4 address for SSH."
   type        = bool

@@ -112,8 +112,8 @@ variable "n8n_admin_cidr" {
   default     = null
 
   validation {
-    condition     = !var.enable_n8n || try(cidrnetmask(var.n8n_admin_cidr) != "0.0.0.0", false)
-    error_message = "Provide a restricted IPv4 CIDR in n8n_admin_cidr when enabling n8n."
+    condition     = !var.enable_n8n || var.bastion_instance_profile_name != null || try(cidrnetmask(var.n8n_admin_cidr) != "0.0.0.0", false)
+    error_message = "Provide a restricted IPv4 CIDR for SSH when n8n runs without the bastion."
   }
 }
 
@@ -123,8 +123,8 @@ variable "n8n_key_name" {
   default     = null
 
   validation {
-    condition     = !var.enable_n8n || try(trimspace(var.n8n_key_name) != "", false)
-    error_message = "Provide the name of an existing EC2 key pair when enabling n8n."
+    condition     = !var.enable_n8n || var.bastion_instance_profile_name != null || try(trimspace(var.n8n_key_name) != "", false)
+    error_message = "Provide an EC2 key pair for SSH when n8n runs without the bastion."
   }
 }
 

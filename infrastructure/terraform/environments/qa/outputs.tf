@@ -23,7 +23,7 @@ output "organization_database_endpoint" {
   value       = module.organization_database.endpoint
 }
 output "alb_dns_name" {
-  description = "DNS name of the public application load balancer."
+  description = "Private DNS name of the internal application load balancer."
   value       = module.alb.alb_dns_name
 }
 
@@ -64,7 +64,7 @@ output "n8n_public_ip" {
 
 output "api_base_url" {
   description = "QA API base URL for the three clients."
-  value       = "http://${module.alb.alb_dns_name}"
+  value       = module.api_gateway.api_endpoint
 }
 
 output "ecs_service_names" {

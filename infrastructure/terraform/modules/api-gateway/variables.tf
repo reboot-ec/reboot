@@ -39,7 +39,7 @@ variable "allow_origins" {
   type        = list(string)
 
   validation {
-    condition     = length(var.allow_origins) > 0
-    error_message = "At least one CORS origin must be configured."
+    condition     = anytrue([for origin in var.allow_origins : origin != "null"])
+    error_message = "Configure at least one CORS origin supported by API Gateway."
   }
 }

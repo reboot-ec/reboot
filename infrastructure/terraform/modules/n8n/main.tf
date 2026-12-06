@@ -27,22 +27,36 @@ resource "aws_security_group" "n8n" {
     security_groups = var.webhook_access == null ? [] : [var.webhook_access.security_group_id]
   }
 
-  ingress {
-    description = "SSH"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = [var.allowed_ssh_cidr]
+  dynamic "ingress" {
+    for_each = var.use_bastion ? [] : [var.allowed_ssh_cidr]
+    content {
+      description = "SSH"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = [ingress.value]
+    }
   }
 
   dynamic "ingress" {
-    for_each = var.webhook_access != null && var.allow_direct_editor ? [var.allowed_ssh_cidr] : []
+    for_each = !var.use_bastion && var.webhook_access != null && var.allow_direct_editor ? [var.allowed_ssh_cidr] : []
     content {
       description = "Direct n8n editor access from the administration CIDR"
       from_port   = 5678
       to_port     = 5678
       protocol    = "tcp"
       cidr_blocks = [ingress.value]
+    }
+  }
+
+  dynamic "ingress" {
+    for_each = var.use_bastion ? [var.bastion_security_group_id] : []
+    content {
+      description     = "n8n editor through the SSM bastion"
+      from_port       = 5678
+      to_port         = 5678
+      protocol        = "tcp"
+      security_groups = [ingress.value]
     }
   }
 
@@ -85,7 +99,7 @@ resource "aws_instance" "n8n" {
   subnet_id                   = var.public_subnet_id
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.n8n.id]
-  key_name                    = var.key_name
+  key_name                    = var.use_bastion ? null : var.key_name
   iam_instance_profile        = var.instance_profile_name
 
   root_block_device {
