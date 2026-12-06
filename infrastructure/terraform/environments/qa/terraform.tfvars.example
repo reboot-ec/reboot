@@ -1,5 +1,6 @@
 project_name = "reboot"
 environment  = "qa"
+deploy_ecs   = false # Set to true after publishing and selecting the ECS release images.
 
 aws_region = "us-east-1"
 
@@ -27,6 +28,15 @@ db_max_allocated_storage = 60
 backup_retention_period = 7
 
 multi_az = false
+
+ecs_desired_count = 1
+
+# Existing EC2 instance profile with AmazonSSMManagedInstanceCore.
+# bastion_instance_profile_name = "LabInstanceProfile"
+
+# For a release with -WithKeycloak, also set:
+# keycloak_bootstrap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example"
+# Supply TF_VAR_keycloak_database_password through your secret store.
 
 # Override the execution role if using another lab account.
 # task_execution_role_arn = "arn:aws:iam::123456789012:role/LabRole"

@@ -1,5 +1,9 @@
-resource "aws_s3_bucket_website_configuration" "web" {
+data "aws_s3_bucket" "web" {
   bucket = var.bucket_name
+}
+
+resource "aws_s3_bucket_website_configuration" "web" {
+  bucket = data.aws_s3_bucket.web.id
 
   index_document {
     suffix = "index.html"
@@ -7,7 +11,7 @@ resource "aws_s3_bucket_website_configuration" "web" {
 }
 
 resource "aws_s3_bucket_public_access_block" "web" {
-  bucket = var.bucket_name
+  bucket = data.aws_s3_bucket.web.id
 
   block_public_acls       = true
   ignore_public_acls      = true
@@ -16,7 +20,7 @@ resource "aws_s3_bucket_public_access_block" "web" {
 }
 
 resource "aws_s3_bucket_policy" "web" {
-  bucket = var.bucket_name
+  bucket = data.aws_s3_bucket.web.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

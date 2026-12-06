@@ -11,13 +11,18 @@ output "n8n_public_ip" {
 
 output "n8n_url" {
   description = "HTTP URL for the n8n lab instance."
-  value       = var.webhook_access == null || var.allow_direct_editor ? "http://${var.allocate_elastic_ip ? aws_eip.n8n[0].public_ip : aws_instance.n8n.public_ip}:5678" : "http://localhost:5678"
+  value       = !var.use_bastion && (var.webhook_access == null || var.allow_direct_editor) ? "http://${var.allocate_elastic_ip ? aws_eip.n8n[0].public_ip : aws_instance.n8n.public_ip}:5678" : "http://localhost:5678"
   depends_on  = [aws_eip_association.n8n]
 }
 
 output "login_webhook_url" {
   description = "Private login webhook URL for Identity."
   value       = "http://${aws_instance.n8n.private_ip}:5678/webhook/reboot/login-email"
+}
+
+output "private_ip" {
+  description = "Private address for Session Manager port forwarding."
+  value       = aws_instance.n8n.private_ip
 }
 
 output "security_group_id" {
