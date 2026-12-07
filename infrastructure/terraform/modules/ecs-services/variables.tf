@@ -67,6 +67,12 @@ variable "identity_oidc_issuer" {
   default     = null
 }
 
+variable "identity_oidc_public_key" {
+  description = "Base64 RSA public key or X.509 certificate used when Identity cannot reach the public JWKS endpoint."
+  type        = string
+  default     = null
+}
+
 variable "identity_image_tag" {
   description = "Explicit image tag to deploy for Identity (for example v1.2.3 or qa); no floating default is used."
   type        = string

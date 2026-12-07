@@ -1,3 +1,9 @@
+variable "identity_oidc_public_key" {
+  description = "Base64 RSA public key or X.509 certificate from the Keycloak realm for private Identity tasks."
+  type        = string
+  default     = null
+}
+
 locals {
   keycloak_issuer = var.enable_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
 }

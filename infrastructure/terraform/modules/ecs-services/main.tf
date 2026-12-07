@@ -264,7 +264,11 @@ resource "aws_ecs_task_definition" "identity" {
         { name = "IDENTITY_OIDC_ISSUER", value = var.identity_oidc_issuer },
         {
           name  = "IDENTITY_OIDC_JWK_SET_URI"
-          value = format("%s/protocol/openid-connect/certs", trimsuffix(var.identity_oidc_issuer, "/"))
+          value = var.identity_oidc_public_key == null ? format("%s/protocol/openid-connect/certs", trimsuffix(var.identity_oidc_issuer, "/")) : ""
+        },
+        {
+          name  = "IDENTITY_OIDC_PUBLIC_KEY"
+          value = var.identity_oidc_public_key == null ? "" : var.identity_oidc_public_key
         }
         ], var.login_notification_webhook == null ? [] : [
         { name = "N8N_WEBHOOK_ENABLED", value = "true" },
