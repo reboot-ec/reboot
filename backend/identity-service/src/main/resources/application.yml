@@ -46,6 +46,14 @@ jwt:
   access-expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000}
   refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000}
 
+identity:
+  oidc:
+    enabled: ${IDENTITY_OIDC_ENABLED:false}
+    issuer: ${IDENTITY_OIDC_ISSUER:}
+    jwk-set-uri: ${IDENTITY_OIDC_JWK_SET_URI:}
+    public-key: ${IDENTITY_OIDC_PUBLIC_KEY:}
+    audience: ${IDENTITY_OIDC_AUDIENCE:reboot-api}
+
 app:
   password-reset:
     expiration-ms: ${PASSWORD_RESET_EXPIRATION_MS:1800000}
@@ -53,20 +61,10 @@ app:
   mail:
     from: ${SMTP_FROM:no-reply@reboot.local}
 
-ad:
-  enabled: ${AD_ENABLED:false}
-  ldap:
-    url: ${AD_LDAP_URL:ldaps://localhost:636}
-  base-dn: ${AD_BASE_DN:dc=reboot,dc=com}
-  bind-dn: ${AD_BIND_DN:cn=admin,dc=reboot,dc=com}
-  bind-password: ${AD_BIND_PASSWORD:}
-
 management:
   health:
     mail:
       enabled: ${MANAGEMENT_HEALTH_MAIL_ENABLED:false}
-    ldap:
-      enabled: ${MANAGEMENT_HEALTH_LDAP_ENABLED:false}
   endpoints:
     web:
       exposure:

@@ -1,6 +1,6 @@
 # Identity Service
 
-Servicio de identidad de REBOOT para registro, autenticación, perfiles, roles y sesiones. Expone una API REST JSON con JWT, persiste en IdentityDB (PostgreSQL) y puede autenticar contra Windows Active Directory por LDAPS. La arquitectura separa controladores, servicios, DTOs, mappers MapStruct, repositorios y modelos JPA.
+Servicio REST de perfiles, roles y autenticación de REBOOT. Persiste en IdentityDB (PostgreSQL). El modo OIDC usa cuentas propias de Keycloak. El modo local permite la transición de los clientes existentes.
 
 ## Runtime y health checks
 
@@ -18,16 +18,15 @@ Configura las variables en el task definition de ECS. Usa AWS Secrets Manager o 
 | `SPRING_DATASOURCE_URL` | Sí | JDBC URL del endpoint RDS de IdentityDB. En desarrollo: `jdbc:postgresql://localhost:5432/identity_db`. |
 | `SPRING_DATASOURCE_USERNAME` | Sí | Usuario de IdentityDB. La configuración local usa `postgres`; el Terraform actual declara `identity_admin`. |
 | `SPRING_DATASOURCE_PASSWORD` | Sí | Contraseña de IdentityDB; sin contraseña predeterminada. Se corresponde con el secreto `identity_db_password` de Terraform. |
-| `JWT_SECRET` | Sí | Clave de firma JWT; no tiene valor predeterminado. Provee una clave fuerte y privada desde Secrets Manager. |
+| `JWT_SECRET` | Solo modo local | Clave de firma JWT. Provee una clave fuerte y privada desde Secrets Manager. |
 | `JWT_ACCESS_EXPIRATION_MS` | No | Vigencia del access token en milisegundos. Predeterminado `900000`. |
 | `JWT_REFRESH_EXPIRATION_MS` | No | Vigencia del refresh token en milisegundos. Predeterminado `604800000`. |
 | `CORS_ALLOWED_ORIGINS` | Sí | Orígenes aprobados del frontend separados por comas. El valor predeterminado solo cubre localhost. |
-| `AD_ENABLED` | No | Habilita autenticación Active Directory. Predeterminado `false`. |
-| `AD_LDAP_URL` | Si AD está habilitado | Endpoint LDAPS, por ejemplo `ldaps://ad.example.internal:636`. Predeterminado local `ldaps://localhost:636`. |
-| `AD_BASE_DN` | Si AD está habilitado | DN base de búsqueda; predeterminado `dc=reboot,dc=com`. |
-| `AD_BIND_DN` | Si AD está habilitado | DN de la cuenta de servicio LDAP; predeterminado local `cn=admin,dc=reboot,dc=com`. |
-| `AD_BIND_PASSWORD` | Si AD está habilitado | Contraseña de la cuenta de bind; sin secreto predeterminado. |
-| `AD_CA_CERT_PATH` | Si AD usa CA privada | Ruta dentro del contenedor a un certificado CA montado en runtime. El entrypoint lo importa a Java `cacerts`; no copies ni hornees el certificado en la imagen. |
+| `IDENTITY_OIDC_ENABLED` | No | Activa Keycloak si vale `true`. Predeterminado `false`. |
+| `IDENTITY_OIDC_ISSUER` | Con OIDC | Emisor HTTPS exacto del realm, tal como aparece en el token. |
+| `IDENTITY_OIDC_JWK_SET_URI` | Una fuente de claves con OIDC | URL JWKS HTTPS accesible desde Identity. |
+| `IDENTITY_OIDC_PUBLIC_KEY` | Alternativa a JWKS con OIDC | Clave pública RSA o certificado de firma X.509 en DER codificado en base64. Admite `x5c[0]` del JWK de firma activo. |
+| `IDENTITY_OIDC_AUDIENCE` | No | Audiencia esperada del token. Predeterminado `reboot-api`. |
 | `SMTP_HOST` | Para recuperación por email | Host SMTP. Predeterminado `localhost`. |
 | `SMTP_PORT` | Para recuperación por email | Puerto SMTP. Predeterminado `587`. |
 | `SMTP_USERNAME` | Según proveedor SMTP | Usuario SMTP; predeterminado vacío. |
@@ -37,6 +36,27 @@ Configura las variables en el task definition de ECS. Usa AWS Secrets Manager o 
 | `SMTP_FROM` | Para recuperación por email | Remitente de los emails; predeterminado `no-reply@reboot.local`. |
 | `PASSWORD_RESET_URL` | Para recuperación por email | URL del frontend que recibe el token de recuperación; predeterminada `http://localhost:3000/reset-password`. |
 | `PASSWORD_RESET_EXPIRATION_MS` | No | Vigencia del token de recuperación en milisegundos. Predeterminado `1800000` (30 minutos). |
+
+## Keycloak y comunicación
+
+Configura en el realm existente un cliente público con Authorization Code y PKCE S256, URIs exactas y un mapper de audiencia `reboot-api` para el access token. Identity verifica firma, emisor, audiencia y vencimiento y resuelve el perfil por el par `(iss, sub)`. Vincula la cuenta Keycloak a un UUID existente en `oidc_user_links` después de comprobar su titularidad. Conserva el UUID y los roles de REBOOT y rechaza tokens inválidos y perfiles inactivos o sin vínculo. En modo OIDC, Keycloak gestiona las credenciales y las sesiones.
+
+Elige una sola fuente de claves. Usa JWKS HTTPS cuando ECS tenga conectividad. Si las tareas privadas no pueden alcanzar el issuer, fija para la prueba de QA la clave pública obtenida por HTTPS de la distribución de confianza. En ese caso, actualiza la clave y vuelve a desplegar si Keycloak rota la clave de firma. El Dockerfile admite como argumentos estos valores públicos de configuración para usar la definición ECS existente. Por ejemplo, desde la raíz:
+
+```powershell
+docker build -f backend/identity-service/Dockerfile -t reboot/identity-service:qa-oidc `
+  --build-arg IDENTITY_OIDC_ENABLED=true `
+  --build-arg "IDENTITY_OIDC_ISSUER=$issuer" `
+  --build-arg "IDENTITY_OIDC_PUBLIC_KEY=$signingCertificate" .
+```
+
+`$signingCertificate` es `x5c[0]` de la clave RSA activa con uso `sig`, obtenida del JWKS HTTPS del realm. Verifica el `kid` activo en Keycloak antes de seleccionarla. En QA, aplica Flyway y comprueba `GET /api/v1/identity/me` con un perfil vinculado y un access token del cliente. La respuesta debe contener el UUID existente. Organization mantiene su contrato actual hasta su propia migración.
+
+## Resiliencia de la notificación
+
+Identity envía el aviso a n8n mediante un POST asíncrono autenticado por `X-Reboot-Webhook-Key`. Usa `N8N_WEBHOOK_ENABLED`, `N8N_LOGIN_WEBHOOK_URL` y `N8N_LOGIN_WEBHOOK_KEY` de la configuración actual. En modo local, encola tras confirmar la transacción. En modo OIDC, la primera petición autenticada con un `sid` del emisor permite un intento de correo. La clave única en PostgreSQL evita duplicados entre réplicas.
+
+El envío tiene timeouts de conexión y lectura de 1 y 2 segundos, una cola acotada y un Circuit Breaker. El circuito abre si fallan al menos el 50 % de cinco llamadas y prueba la recuperación con una llamada tras 15 segundos. Los fallos de correo y el rechazo de la cola dejan disponible la autenticación. La entrega es de mejor esfuerzo y la cola de trabajo no es persistente. Kafka, RabbitMQ y DLQ se reservan para flujos que necesiten entrega independiente y reintentos.
 
 ## Variables de Terraform
 
@@ -70,8 +90,6 @@ docker run --rm -p 8081:8081 `
   -e JWT_SECRET="$env:JWT_SECRET" `
   reboot/identity-service:local
 ```
-
-Para AD con CA privada, monta el certificado de solo lectura y define `AD_CA_CERT_PATH` con su ruta dentro del contenedor. Por ejemplo, añade `-v "C:\secure\ad-ca.crt:/run/certs/ad-ca.crt:ro"` y `-e AD_CA_CERT_PATH=/run/certs/ad-ca.crt` al comando de ejecución. El entrypoint falla explícitamente si la ruta configurada no existe o no es legible.
 
 ## Publicar en Amazon ECR
 

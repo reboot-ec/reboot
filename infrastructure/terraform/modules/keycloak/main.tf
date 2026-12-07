@@ -1,3 +1,12 @@
+terraform {
+  required_providers {
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7"
+    }
+  }
+}
+
 variable "config" {
   type = object({
     name                        = string
@@ -28,6 +37,34 @@ variable "database_password" {
   sensitive = true
 }
 
+resource "random_password" "database" {
+  count   = var.database_password == null ? 1 : 0
+  length  = 32
+  special = false
+}
+
+resource "random_password" "bootstrap" {
+  count   = var.config.bootstrap_secret_arn == null ? 1 : 0
+  length  = 32
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "bootstrap" {
+  count                   = var.config.bootstrap_secret_arn == null ? 1 : 0
+  name                    = "${var.config.name}-bootstrap-admin"
+  recovery_window_in_days = var.config.disposable ? 0 : 7
+}
+
+resource "aws_secretsmanager_secret_version" "bootstrap" {
+  count         = length(aws_secretsmanager_secret.bootstrap)
+  secret_id     = aws_secretsmanager_secret.bootstrap[0].id
+  secret_string = random_password.bootstrap[0].result
+}
+
+locals {
+  bootstrap_secret_arn = var.config.bootstrap_secret_arn == null ? aws_secretsmanager_secret_version.bootstrap[0].secret_arn : var.config.bootstrap_secret_arn
+}
+
 data "aws_ecr_image" "keycloak" {
   count           = var.config.deploy_ecs ? 1 : 0
   repository_name = var.config.repository_name
@@ -45,7 +82,7 @@ module "database" {
   identifier      = var.config.name
   database_name   = "keycloak"
   master_username = "keycloak"
-  master_password = var.database_password
+  master_password = var.database_password == null ? random_password.database[0].result : var.database_password
   environment     = var.config.environment
   instance_class  = "db.t4g.small"
 
@@ -203,7 +240,7 @@ resource "aws_ecs_task_definition" "keycloak" {
     ]
     secrets = [
       { name = "KC_DB_PASSWORD", valueFrom = "${module.database.secret_arn}:password::" },
-      { name = "KC_BOOTSTRAP_ADMIN_PASSWORD", valueFrom = var.config.bootstrap_secret_arn },
+      { name = "KC_BOOTSTRAP_ADMIN_PASSWORD", valueFrom = local.bootstrap_secret_arn },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -255,4 +292,9 @@ resource "aws_ecs_service" "keycloak" {
 
 output "service_name" {
   value = one(aws_ecs_service.keycloak[*].name)
+}
+
+output "bootstrap_secret_arn" {
+  description = "ARN of the secret used to bootstrap the Keycloak administrator."
+  value       = local.bootstrap_secret_arn
 }
