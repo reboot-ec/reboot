@@ -166,6 +166,7 @@ module "ecs_services" {
 
   identity_image_tag     = var.identity_image_tag
   organization_image_tag = var.organization_image_tag
+  identity_oidc_issuer   = local.keycloak_issuer
 
   identity_datasource_url      = "jdbc:postgresql://${module.identity_database.endpoint}:${module.identity_database.port}/identity_db"
   identity_datasource_username = "identity_admin"

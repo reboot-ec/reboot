@@ -61,6 +61,12 @@ variable "task_role_arn" {
   default     = null
 }
 
+variable "identity_oidc_issuer" {
+  description = "Public HTTPS Keycloak issuer passed to the Identity task when configured."
+  type        = string
+  default     = null
+}
+
 variable "identity_image_tag" {
   description = "Explicit image tag to deploy for Identity (for example v1.2.3 or qa); no floating default is used."
   type        = string
