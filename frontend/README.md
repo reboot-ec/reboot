@@ -34,6 +34,17 @@ npm run build
 
 The build checks TypeScript across the application and shared packages and writes the output to `web/dist/`. You can also run `npm run typecheck` and `npm run lint` from the same directory.
 
+## Keycloak for Android and Electron
+
+In each environment, create a public OpenID Connect client named `reboot-native` in the `reboot` realm. Enable Standard Flow and require PKCE S256. Include the same `reboot-api` audience and profile/email claims required by the web client. Add these exact URLs to both **Valid Redirect URIs** and **Valid post logout redirect URIs**:
+
+- Android: `com.reboot.mobile://oauth/callback`
+- Electron: `http://localhost:3000/oauth/callback`
+
+Allow `http://localhost` and `http://localhost:3000` in the Keycloak client's **Web Origins** and in the environment's API CORS allowlist. Add `http://localhost:5173` to both allowlists when running Electron against Vite. The bundled Electron app needs local port 3000 available. The apps open registration, login, and logout in the system browser and validate the returned OAuth state before accepting the callback.
+
+For local packaging against QA, set `VITE_API_BASE_URL` and `VITE_IDENTITY_OIDC_ISSUER` from the QA Terraform outputs and set `VITE_IDENTITY_OIDC_CLIENT_ID=reboot-native` before running the build commands. The client artifact workflow derives the issuer from its configured QA or production API Gateway origin and bundles the native client ID.
+
 ## Desktop
 
 Run `npm run dev` from `frontend/`, then run `npm run start:desktop` in a second terminal. Electron opens `http://localhost:5173` by default. To override it, set `APP_URL` in the environment or in `desktop/.env` using [desktop/.env.example](desktop/.env.example).
