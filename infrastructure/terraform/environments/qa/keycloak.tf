@@ -1,15 +1,15 @@
+locals {
+  keycloak_issuer = var.enable_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
+}
+
 variable "enable_keycloak" {
   description = "Deploy a dedicated Keycloak instance for the reboot realm."
   type        = bool
   default     = false
 
   validation {
-    condition = !var.enable_keycloak || (
-      var.bastion_instance_profile_name != null &&
-      var.keycloak_bootstrap_secret_arn != null &&
-      try(length(var.keycloak_database_password) >= 16, false)
-    )
-    error_message = "Keycloak requires an SSM bastion profile, a bootstrap admin secret ARN and a database password of at least 16 characters."
+    condition     = !var.enable_keycloak || var.bastion_instance_profile_name != null
+    error_message = "Keycloak requires an SSM bastion profile."
   }
 }
 
@@ -23,6 +23,11 @@ variable "keycloak_database_password" {
   type      = string
   sensitive = true
   default   = null
+
+  validation {
+    condition     = var.keycloak_database_password == null || try(length(var.keycloak_database_password) >= 16, false)
+    error_message = "An existing Keycloak database password must have at least 16 characters."
+  }
 }
 
 variable "keycloak_image_tag" {
@@ -65,9 +70,14 @@ output "keycloak_ecr_repository_url" {
 }
 
 output "keycloak_issuer" {
-  value = var.enable_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
+  value = local.keycloak_issuer
 }
 
 output "keycloak_service_name" {
   value = one(module.keycloak[*].service_name)
+}
+
+output "keycloak_bootstrap_secret_arn" {
+  description = "Secrets Manager ARN for the initial Keycloak administrator password."
+  value       = one(module.keycloak[*].bootstrap_secret_arn)
 }
