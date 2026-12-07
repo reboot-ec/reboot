@@ -267,7 +267,16 @@ jobs:
             process.exit(1);
           }
           const { appendFileSync } = require('node:fs');
-          appendFileSync(process.env.GITHUB_ENV, `VITE_API_BASE_URL=${url.origin}\n`);
+          if (url.protocol !== 'https:') {
+            console.error('::error::Native Keycloak builds require an HTTPS API origin.');
+            process.exit(1);
+          }
+          appendFileSync(process.env.GITHUB_ENV, [
+            `VITE_API_BASE_URL=${url.origin}`,
+            `VITE_IDENTITY_OIDC_ISSUER=${url.origin}/realms/reboot`,
+            'VITE_IDENTITY_OIDC_CLIENT_ID=reboot-native',
+            '',
+          ].join('\n'));
           appendFileSync(process.env.GITHUB_OUTPUT, `url=${url.origin}\n`);
           NODE
       - name: Install dependencies
@@ -305,6 +314,7 @@ jobs:
             web="desktop/release/$platform/resources/web-dist"
             test -s "$web/index.html"
             grep -F -l -- "$VITE_API_BASE_URL" "$web"/assets/*.js
+            grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
           done
       - name: Upload Linux AppImage
         if: env.BUILD_CLIENT_ARTIFACTS == 'true'
@@ -348,6 +358,7 @@ jobs:
           "$build_tools/apksigner" verify "$apk"
           "$build_tools/aapt" dump badging "$apk" | grep -F "package: name='com.reboot.mobile'"
           unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_API_BASE_URL" > /dev/null
+          unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
       - name: Upload Android debug APK
         if: env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v4
@@ -623,6 +634,10 @@ jobs:
       - name: Build the website
         if: env.PUBLISH_WEB == 'true'
         working-directory: frontend
+        env:
+          VITE_IDENTITY_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
+          VITE_IDENTITY_OIDC_CLIENT_ID: ${{ vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
+          VITE_IDENTITY_OIDC_REDIRECT_URI: ${{ vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
         run: |
           npm ci
           npm run build --workspace=@reboot/web -- --mode s3
