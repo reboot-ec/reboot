@@ -39,7 +39,9 @@ Configura las variables en el task definition de ECS. Usa AWS Secrets Manager o 
 
 ## Keycloak y comunicación
 
-Configura en el realm existente un cliente público con Authorization Code y PKCE S256, URIs exactas y un mapper de audiencia `reboot-api` para el access token. Identity verifica firma, emisor, audiencia y vencimiento y resuelve el perfil por el par `(iss, sub)`. Vincula la cuenta Keycloak a un UUID existente en `oidc_user_links` después de comprobar su titularidad. Conserva el UUID y los roles de REBOOT y rechaza tokens inválidos y perfiles inactivos o sin vínculo. En modo OIDC, Keycloak gestiona las credenciales y las sesiones.
+Configura en el realm existente un cliente público con Authorization Code y PKCE S256, URIs exactas y un mapper de audiencia `reboot-api` para el access token. Para el registro web, activa **User registration** y **Verify email**, configura el SMTP del realm y conserva los scopes `profile` y `email`. El access token debe incluir `email_verified`, `email`, `name` y `preferred_username`.
+
+Identity verifica firma, emisor, audiencia y vencimiento y resuelve el perfil por `(iss, sub)`. En el primer acceso con correo verificado, crea el perfil y el vínculo en la misma transacción y asigna el rol básico cuando está configurado. Si el correo o nombre de usuario ya existe, un administrador debe comprobar la titularidad antes de vincular la cuenta al UUID existente. Los perfiles vinculados conservan sus roles y los perfiles inactivos siguen rechazándose. Keycloak gestiona las credenciales y las sesiones.
 
 Elige una sola fuente de claves. Usa JWKS HTTPS cuando ECS tenga conectividad. Si las tareas privadas no pueden alcanzar el issuer, fija para la prueba de QA la clave pública obtenida por HTTPS de la distribución de confianza. En ese caso, actualiza la clave y vuelve a desplegar si Keycloak rota la clave de firma. El Dockerfile admite como argumentos estos valores públicos de configuración para usar la definición ECS existente. Por ejemplo, desde la raíz:
 
