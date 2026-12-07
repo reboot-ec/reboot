@@ -12,22 +12,25 @@ RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locke
 
 FROM eclipse-temurin:17-jre-alpine
 
+ARG IDENTITY_OIDC_ENABLED=false
+ARG IDENTITY_OIDC_ISSUER=
+ARG IDENTITY_OIDC_JWK_SET_URI=
+ARG IDENTITY_OIDC_PUBLIC_KEY=
+ENV IDENTITY_OIDC_ENABLED=${IDENTITY_OIDC_ENABLED} \
+    IDENTITY_OIDC_ISSUER=${IDENTITY_OIDC_ISSUER} \
+    IDENTITY_OIDC_JWK_SET_URI=${IDENTITY_OIDC_JWK_SET_URI} \
+    IDENTITY_OIDC_PUBLIC_KEY=${IDENTITY_OIDC_PUBLIC_KEY}
+
 RUN addgroup -S appgroup \
-    && adduser -S -G appgroup -h /app appuser \
-    && chown appuser:appgroup "$JAVA_HOME/lib/security/cacerts"
+    && adduser -S -G appgroup -h /app appuser
 
 WORKDIR /app
 
 COPY --from=build --chown=appuser:appgroup \
     /workspace/backend/identity-service/target/identity-service-1.0.0-SNAPSHOT.jar \
     /app/app.jar
-COPY --chown=appuser:appgroup backend/identity-service/entrypoint.sh /app/entrypoint.sh
-
-RUN sed -i 's/\r$//' /app/entrypoint.sh \
-    && chmod 0555 /app/entrypoint.sh
-
 USER appuser
 
 EXPOSE 8081
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

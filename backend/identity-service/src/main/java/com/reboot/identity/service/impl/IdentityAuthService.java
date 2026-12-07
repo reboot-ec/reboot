@@ -1,5 +1,7 @@
 package com.reboot.identity.service.impl;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+
 import com.reboot.identity.dto.AuthResponseDto;
 import com.reboot.identity.dto.LoginRequestDto;
 import com.reboot.identity.dto.RegisterRequestDto;
@@ -16,7 +18,6 @@ import com.reboot.identity.repository.PasswordResetTokenRepository;
 import com.reboot.identity.repository.RefreshSessionRepository;
 import com.reboot.identity.repository.RoleRepository;
 import com.reboot.identity.repository.UserRepository;
-import com.reboot.identity.service.DirectoryAuthenticator;
 import com.reboot.identity.service.JwtService;
 import com.reboot.identity.service.LoginEmailNotifier;
 import lombok.extern.slf4j.Slf4j;
@@ -24,7 +25,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,11 +35,11 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 @Slf4j
 @Service
+@ConditionalOnProperty(name = "identity.oidc.enabled", havingValue = "false", matchIfMissing = true)
 public class IdentityAuthService {
 
     private final UserRepository userRepository;
@@ -47,15 +47,11 @@ public class IdentityAuthService {
     private final RefreshSessionRepository refreshSessionRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final JwtService jwtService;
-    private final DirectoryAuthenticator directoryAuthenticator;
     private final PasswordEncoder passwordEncoder;
     private final IdentityUserMapper userMapper;
     private final JavaMailSender mailSender;
     private final LoginEmailNotifier loginEmailNotifier;
     private final SecureRandom secureRandom = new SecureRandom();
-
-    @Value("${ad.enabled:false}")
-    private boolean adEnabled;
 
     @Value("${jwt.access-expiration-ms:900000}")
     private long accessTokenExpirationMs;
@@ -77,7 +73,6 @@ public class IdentityAuthService {
                                RefreshSessionRepository refreshSessionRepository,
                                PasswordResetTokenRepository passwordResetTokenRepository,
                                JwtService jwtService,
-                               DirectoryAuthenticator directoryAuthenticator,
                                PasswordEncoder passwordEncoder,
                                IdentityUserMapper userMapper,
                                JavaMailSender mailSender,
@@ -87,7 +82,6 @@ public class IdentityAuthService {
         this.refreshSessionRepository = refreshSessionRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.jwtService = jwtService;
-        this.directoryAuthenticator = directoryAuthenticator;
         this.passwordEncoder = passwordEncoder;
         this.userMapper = userMapper;
         this.mailSender = mailSender;
@@ -121,34 +115,12 @@ public class IdentityAuthService {
     @Transactional
     public AuthResponseDto login(LoginRequestDto request) {
         String identifier = request.getUsernameOrEmail().trim();
-        Optional<User> storedUser = userRepository.findByUsername(identifier)
-                .or(() -> userRepository.findByEmail(identifier.toLowerCase()));
-        boolean localAccount = storedUser.filter(account -> account.getAuthProvider() == AuthProvider.LOCAL).isPresent();
-        AuthProvider requestedProvider = request.getAuthProvider();
-
-        User user;
-        if (requestedProvider == AuthProvider.LOCAL || (requestedProvider == null && localAccount)) {
-            if (!localAccount) {
-                rejectCredentials();
-            }
-            user = storedUser.orElseThrow();
-            if (user.getPasswordHash() == null
-                    || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-                rejectCredentials();
-            }
-        } else if (adEnabled && !localAccount) {
-            try {
-                user = directoryAuthenticator.authenticateAndSynchronize(identifier, request.getPassword());
-            } catch (BadCredentialsException exception) {
-                rejectCredentials();
-                throw exception;
-            }
-        } else {
-            rejectCredentials();
-            throw new IllegalStateException("Unreachable authentication state.");
-        }
-
-        if (user.getStatus() != UserStatus.ACTIVE) {
+        User user = userRepository.findByUsername(identifier)
+                .or(() -> userRepository.findByEmail(identifier.toLowerCase())).orElse(null);
+        if (request.getAuthProvider() == AuthProvider.ACTIVE_DIRECTORY || user == null
+                || user.getAuthProvider() != AuthProvider.LOCAL || user.getStatus() != UserStatus.ACTIVE
+                || user.getPasswordHash() == null
+                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             rejectCredentials();
         }
 
