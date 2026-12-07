@@ -40,7 +40,9 @@ Para OrganizationDB usa `organization_database_endpoint` y el puerto local `1543
 
 ## Keycloak opcional
 
-Define `bastion_instance_profile_name`, `keycloak_bootstrap_secret_arn` y `TF_VAR_keycloak_database_password`. El secreto de bootstrap contiene la contraseña de administración en texto plano dentro de Secrets Manager. Define `$keycloakImage` con el digest aprobado para la imagen oficial en formato `quay.io/keycloak/keycloak@sha256:<digest>`. La imagen construida importa el realm `reboot`.
+Define `bastion_instance_profile_name` y ejecuta `terraform init` con la configuración del backend para instalar el proveedor de contraseñas. Terraform genera y guarda en Secrets Manager las credenciales de PostgreSQL y del administrador inicial. Después del apply, `terraform output -raw keycloak_bootstrap_secret_arn` identifica el secreto de `bootstrap-admin`. Si ya usas credenciales existentes, conserva sus valores mediante `keycloak_bootstrap_secret_arn` y `TF_VAR_keycloak_database_password`. El estado y los planes requieren acceso restringido porque contienen valores sensibles.
+
+Define `$keycloakImage` con el digest aprobado para la imagen oficial en formato `quay.io/keycloak/keycloak@sha256:<digest>`. La imagen construida importa el realm `reboot`.
 
 ```powershell
 .\infrastructure\terraform\deploy.ps1 -Environment qa -StateBucket $stateBucket -ReleaseId v1.0.0 -WithKeycloak -KeycloakSource $keycloakImage -Apply
