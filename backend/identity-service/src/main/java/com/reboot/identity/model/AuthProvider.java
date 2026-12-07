@@ -2,5 +2,6 @@ package com.reboot.identity.model;
 
 public enum AuthProvider {
     LOCAL,
-    ACTIVE_DIRECTORY
+    ACTIVE_DIRECTORY,
+    OIDC
 }

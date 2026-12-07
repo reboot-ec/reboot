@@ -170,9 +170,10 @@ module "ecs_services" {
     s3_route_table_ids = [module.networking.private_route_table_id]
   }
 
-  identity_image_tag     = var.identity_image_tag
-  organization_image_tag = var.organization_image_tag
-  identity_oidc_issuer   = local.keycloak_issuer
+  identity_image_tag       = var.identity_image_tag
+  organization_image_tag   = var.organization_image_tag
+  identity_oidc_issuer     = local.keycloak_issuer
+  identity_oidc_public_key = var.identity_oidc_public_key
 
   identity_datasource_url      = "jdbc:postgresql://${module.identity_database.endpoint}:${module.identity_database.port}/identity_db"
   identity_datasource_username = "identity_admin"

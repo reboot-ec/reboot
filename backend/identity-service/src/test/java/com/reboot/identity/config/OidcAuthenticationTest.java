@@ -11,6 +11,7 @@ import com.reboot.identity.model.User;
 import com.reboot.identity.model.UserStatus;
 import com.reboot.identity.repository.UserRepository;
 import com.reboot.identity.service.LoginEmailNotifier;
+import com.reboot.identity.service.OidcProfiles;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.web.client.RestTemplateBuilder;
@@ -42,6 +43,7 @@ class OidcAuthenticationTest {
 
     private final UserRepository users = mock(UserRepository.class);
     private final LoginEmailNotifier notifications = mock(LoginEmailNotifier.class);
+    private final OidcProfiles profiles = mock(OidcProfiles.class);
 
     @BeforeAll
     static void generateKey() throws Exception {
@@ -80,9 +82,10 @@ class OidcAuthenticationTest {
     }
 
     @Test
-    void rejectsUnlinkedAndInactiveProfiles() throws Exception {
+    void rejectsWhenProvisioningFailsAndWhenExistingProfileIsInactive() throws Exception {
         var oidc = usingPinnedKey();
         var jwt = oidc.decoder().decode(token(signingKey, ISSUER, AUDIENCE, Instant.now().plusSeconds(300)));
+        when(profiles.provision(jwt, ISSUER, SUBJECT)).thenThrow(new OAuth2AuthenticationException("invalid_token"));
         assertThrows(OAuth2AuthenticationException.class, () -> oidc.convert(jwt));
 
         var profile = new User();
@@ -96,12 +99,12 @@ class OidcAuthenticationTest {
                 MockRestServiceServer.bindTo(template).build().expect(requestTo(JWKS))
                         .andRespond(withSuccess("{\"keys\":[" + signingKey.toPublicJWK() + "]}",
                                 MediaType.APPLICATION_JSON)));
-        return new OidcAuthentication(users, notifications, http, ISSUER, JWKS, "", AUDIENCE);
+        return new OidcAuthentication(users, notifications, profiles, http, ISSUER, JWKS, "", AUDIENCE);
     }
 
     private OidcAuthentication usingPinnedKey() throws Exception {
         String key = Base64.getEncoder().encodeToString(signingKey.toRSAPublicKey().getEncoded());
-        return new OidcAuthentication(users, notifications, new RestTemplateBuilder(), ISSUER, "", key, AUDIENCE);
+        return new OidcAuthentication(users, notifications, profiles, new RestTemplateBuilder(), ISSUER, "", key, AUDIENCE);
     }
 
     private String token(RSAKey key, String issuer, String audience, Instant expiration) throws Exception {

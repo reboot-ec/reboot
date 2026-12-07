@@ -3,6 +3,7 @@ package com.reboot.identity.config;
 import com.reboot.identity.model.UserStatus;
 import com.reboot.identity.repository.UserRepository;
 import com.reboot.identity.service.LoginEmailNotifier;
+import com.reboot.identity.service.OidcProfiles;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.client.RestTemplateBuilder;
@@ -39,9 +40,10 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
 
     private final UserRepository users;
     private final LoginEmailNotifier notifications;
+    private final OidcProfiles profiles;
     private final JwtDecoder decoder;
 
-    public OidcAuthentication(UserRepository users, LoginEmailNotifier notifications, RestTemplateBuilder http,
+    public OidcAuthentication(UserRepository users, LoginEmailNotifier notifications, OidcProfiles profiles, RestTemplateBuilder http,
                               @Value("${identity.oidc.issuer}") String issuer,
                               @Value("${identity.oidc.jwk-set-uri}") String jwksUri,
                               @Value("${identity.oidc.public-key}") String publicKey,
@@ -52,6 +54,7 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
                 "Configure exactly one OIDC key source: jwk-set-uri or public-key");
         this.users = users;
         this.notifications = notifications;
+        this.profiles = profiles;
 
         NimbusJwtDecoder jwtDecoder;
         if (StringUtils.hasText(jwksUri)) {
@@ -84,8 +87,10 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
         }
 
         var user = users.findByOidcIdentity(issuer, subject)
-                .filter(profile -> profile.getStatus() == UserStatus.ACTIVE)
-                .orElseThrow(() -> new OAuth2AuthenticationException("invalid_token"));
+                .orElseGet(() -> profiles.provision(jwt, issuer, subject));
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            throw new OAuth2AuthenticationException("invalid_token");
+        }
         var authorities = new HashSet<SimpleGrantedAuthority>();
         user.getRoles().forEach(role -> {
             String name = role.getName();

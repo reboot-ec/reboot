@@ -1,6 +1,6 @@
 # REBOOT Web
 
-`@reboot/web` provides local and Active Directory sign-in, user registration, and protected routes for viewing and managing organizations and memberships. It uses the contracts from [@reboot/shared-types](../packages/shared-types) and services from [@reboot/api-client](../packages/api-client).
+`@reboot/web` provides Keycloak sign-in and profile management for Identity. The existing local sign-in, registration, and organization routes remain available in builds without OIDC configuration. It uses the contracts from [@reboot/shared-types](../packages/shared-types) and services from [@reboot/api-client](../packages/api-client).
 
 `src/context/api.ts` configures the HTTP client from Vite's environment variables. `AuthContext` restores the tab session using `/me`, and `useOrganizations` connects organization operations to the active session. Future [desktop](../desktop) and [mobile](../mobile) clients can use the same packages and reuse compatible React components and CSS tokens. See the [frontend architecture](../README.md).
 
@@ -35,8 +35,19 @@ Copy [`.env.example`](.env.example) to `.env` in `frontend/web/`.
 | `VITE_API_BASE_URL` | In QA, use Terraform output `api_base_url`. The client appends the `/api/v1/...` paths. |
 | `VITE_IDENTITY_API_URL` | For local testing, use `http://localhost:8081` or the URL of your running Identity service. |
 | `VITE_ORGANIZATION_API_URL` | For local testing, use `http://localhost:8082` or the URL of your running Organization service. |
+| `VITE_IDENTITY_OIDC_ISSUER` | HTTPS issuer of the Keycloak realm, for example the environment's `keycloak_issuer` output. |
+| `VITE_IDENTITY_OIDC_CLIENT_ID` | Public Keycloak client ID for the web application. |
+| `VITE_IDENTITY_OIDC_REDIRECT_URI` | Optional same-origin callback. Defaults to `/auth/callback` in Vite and the site root in S3 build mode. |
 
 When `VITE_API_BASE_URL` is blank, each request uses its service's local URL. To test locally, start [Identity](../../backend/identity-service/README.md) and [Organization](../../backend/organization-service/README.md). Restart Vite in development or rebuild for production to apply configuration changes. Use `VITE_*` variables only for public values.
+
+## Identity with Keycloak
+
+Set the issuer and client ID together to enable the Identity experience for web builds. Add the exact callback URL, the web origin and the post-logout URL ending in `/?signed-out=1` to the public Keycloak client. Use Standard Flow and require PKCE S256. The access token needs audience `reboot-api`. Enable user registration and email verification in the realm and configure SMTP. The **Create account** action opens Keycloak registration. Identity creates the REBOOT profile on the first authenticated request with a verified email when the email and username are available.
+
+The web application signs in through Keycloak, loads the profile from `GET /api/v1/identity/me`, saves full-name updates through `PATCH /api/v1/identity/me`, renews expiring access tokens with the Keycloak session and signs out at Keycloak. The browser session uses per-tab storage. An OIDC-enabled web build exposes the Identity experience while Organization still uses its existing local JWT contract.
+
+For a QA or production web deployment, set the OIDC variables on the corresponding GitHub Environment. Use an HTTPS web URL for hosted OIDC. The current HTTP S3 website can still serve the legacy build, and the local exception allows testing OIDC at `http://localhost:5173`. Before enabling OIDC in a hosted environment, register its HTTPS origin and callback in Keycloak and allow its origin through API Gateway.
 
 ## Commands
 

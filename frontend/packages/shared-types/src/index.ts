@@ -5,7 +5,7 @@ export interface User {
   email: string;
   username: string;
   fullName: string;
-  authProvider: AuthProvider;
+  authProvider: AuthProvider | 'OIDC';
   status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
   roles: string[];
   createdAt: string;
