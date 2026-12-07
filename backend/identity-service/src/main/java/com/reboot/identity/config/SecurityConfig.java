@@ -1,5 +1,8 @@
 package com.reboot.identity.config;
 
+import com.reboot.identity.repository.UserRepository;
+import com.reboot.identity.service.JwtService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -25,32 +28,36 @@ import java.util.List;
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final CustomSecurityHandlers customSecurityHandlers;
 
     @Value("${cors.allowed-origins:http://localhost:3000,http://localhost:5173}")
     private String allowedOrigins;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter,
-                          CustomSecurityHandlers customSecurityHandlers) {
-        this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+    public SecurityConfig(CustomSecurityHandlers customSecurityHandlers) {
         this.customSecurityHandlers = customSecurityHandlers;
     }
 
     private static final String[] PUBLIC_ENDPOINTS = {
-            "/api/v1/identity/register",
-            "/api/v1/identity/login",
-            "/api/v1/identity/refresh",
-            "/api/v1/identity/password-reset-requests",
-            "/api/v1/identity/password-reset-confirmations",
             "/actuator/health",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html"
     };
 
+    private static final String[] LEGACY_PUBLIC_ENDPOINTS = {
+            "/api/v1/identity/register",
+            "/api/v1/identity/login",
+            "/api/v1/identity/refresh",
+            "/api/v1/identity/password-reset-requests",
+            "/api/v1/identity/password-reset-confirmations"
+    };
+
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                  ObjectProvider<OidcAuthentication> oidcProvider,
+                                                  ObjectProvider<JwtService> jwtService,
+                                                  UserRepository users) throws Exception {
+        OidcAuthentication oidc = oidcProvider.getIfAvailable();
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -59,11 +66,25 @@ public class SecurityConfig {
                         .authenticationEntryPoint(customSecurityHandlers)
                         .accessDeniedHandler(customSecurityHandlers)
                 )
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
-                        .anyRequest().authenticated()
-                )
-                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(PUBLIC_ENDPOINTS).permitAll();
+                    if (oidc == null) {
+                        auth.requestMatchers(LEGACY_PUBLIC_ENDPOINTS).permitAll();
+                    } else {
+                        auth.requestMatchers(LEGACY_PUBLIC_ENDPOINTS).denyAll()
+                                .requestMatchers("/api/v1/identity/logout", "/api/v1/identity/me/password").denyAll();
+                    }
+                    auth.anyRequest().authenticated();
+                });
+
+        if (oidc == null) {
+            http.addFilterBefore(new JwtAuthenticationFilter(jwtService.getObject(), users),
+                    UsernamePasswordAuthenticationFilter.class);
+        } else {
+            http.oauth2ResourceServer(server -> server.authenticationEntryPoint(customSecurityHandlers)
+                    .accessDeniedHandler(customSecurityHandlers)
+                    .jwt(jwt -> jwt.decoder(oidc.decoder()).jwtAuthenticationConverter(oidc)));
+        }
 
         return http.build();
     }
