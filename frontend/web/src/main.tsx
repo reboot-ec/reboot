@@ -11,12 +11,8 @@ import { LandingPage } from './pages/LandingPage';
 import { IdentityPage } from './pages/IdentityPage';
 import { identityOidcConfigured } from './context/identityOidc';
 import { RegisterPage } from './pages/RegisterPage';
-import { OrganizationsPage } from './pages/OrganizationsPage';
-import { OrganizationDetailPage } from './pages/OrganizationDetailPage';
-import { CreateOrganizationPage } from './pages/CreateOrganizationPage';
-import { MyOrganizationsPage } from './pages/MyOrganizationsPage';
+import { organizationRoutes } from './pages/OidcOrganizationArea';
 import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
-import { OrganizationDashboardPage } from './pages/OrganizationDashboardPage';
 import './styles/global.css';
 
 const isWebClient = detectClientType() === 'WEB';
@@ -38,12 +34,8 @@ createRoot(document.getElementById('root')!).render(
           <Route element={<DashboardLayout />}>
             <Route element={<ProtectedRoute />}>
               <Route path="/dashboard" element={<CitizenDashboardPage />} />
-              <Route path="/org-dashboard" element={<OrganizationDashboardPage />} />
-              <Route path="/organizations" element={<OrganizationsPage />} />
-              <Route path="/organizations/new" element={<CreateOrganizationPage />} />
-              <Route path="/organizations/mine" element={<MyOrganizationsPage />} />
+              {organizationRoutes}
             </Route>
-            <Route path="/organizations/:id" element={<OrganizationDetailPage />} />
           </Route>
           <Route path="*" element={<main className="container dashboard"><h1>Page not found</h1><Link to="/">Back to home</Link></main>} />
         </Routes>

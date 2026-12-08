@@ -4,8 +4,10 @@ import type { Organization, User } from '@reboot/shared-types';
 import { useOrganizations } from '../../context/useOrganizations';
 import { useApiQuery } from '../../hooks/useApiQuery';
 import { ErrorBanner } from '../molecules/ErrorBanner';
+import { Badge } from '../atoms/Badge';
 import { EditOrganizationForm } from './EditOrganizationForm';
 import { MemberTable } from './MemberTable';
+import { roleLabels } from '../molecules/organizationOptions';
 
 export function OrganizationManagement({ organization, user, onSaved }: {
   organization: Organization;
@@ -26,8 +28,11 @@ export function OrganizationManagement({ organization, user, onSaved }: {
   return (
     <>
       {(managerRole || systemAdmin) && <EditOrganizationForm organization={organization} onSaved={onSaved} />}
-      <section className="card">
-        <h2>Members</h2>
+      <section className="card organization-team">
+        <header className="directory-header">
+          <h2>Team members</h2>
+          {role && <Badge tone="positive">Your role: {roleLabels[role]}</Badge>}
+        </header>
         <MemberTable organizationId={id} members={members.data} managerRole={managerRole}
           onSaved={saved => {
             if (saved.userId === user.id && saved.status !== 'ACTIVE' && !systemAdmin) {

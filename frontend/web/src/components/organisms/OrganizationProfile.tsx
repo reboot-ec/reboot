@@ -10,23 +10,28 @@ export function OrganizationProfile({ organization }: { organization: Organizati
     : phone ? `tel:${phone}` : undefined;
 
   return (
-    <section className="card">
-      <h1>{name}</h1>
-      <div className="badges">
-        <Badge>{organizationTypeLabels[organizationType]}</Badge>
-        <Badge tone={status === 'ACTIVE' ? 'positive' : 'muted'}>{statusLabels[status]}</Badge>
-      </div>
-      {description && <p>{description}</p>}
-      {(email || contactPhone || address) && (
+    <section className="organization-public-profile">
+      <header className="organization-hero">
+        <div className="organization-hub-heading">
+          <h1>{name}</h1>
+          <div className="badges">
+            <Badge>{organizationTypeLabels[organizationType]}</Badge>
+            <Badge tone={status === 'ACTIVE' ? 'positive' : 'muted'}>{statusLabels[status]}</Badge>
+          </div>
+        </div>
+        {contactUrl && <a className="organization-primary-link" href={contactUrl}>Contact organization</a>}
+      </header>
+      {description && <section className="card"><h2>About</h2><p>{description}</p></section>}
+      <section className="card">
+        <h2>Contact details</h2>
+        {(email || contactPhone || address) ? (
         <dl className="organization-info">
-          {email && <><dt>Contact email</dt><dd>{email}</dd></>}
-          {contactPhone && <><dt>Contact phone</dt><dd>{contactPhone}</dd></>}
-          {address && <><dt>Address</dt><dd>{address}</dd></>}
+          {email && <div><dt>Email</dt><dd>{email}</dd></div>}
+          {contactPhone && <div><dt>Phone</dt><dd>{contactPhone}</dd></div>}
+          {address && <div><dt>Address</dt><dd>{address}</dd></div>}
         </dl>
-      )}
-      {contactUrl
-        ? <div><a className="secondary-action" href={contactUrl}>Contact Organization</a></div>
-        : <p>No contact information is listed.</p>}
+        ) : <p>No contact information is listed.</p>}
+      </section>
     </section>
   );
 }

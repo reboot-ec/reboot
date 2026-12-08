@@ -25,7 +25,11 @@ The overlay builds both services and publishes their HTTP ports on loopback. It 
 | `ORGANIZATION_BASE_URL` | `http://127.0.0.1:8082` | Organization base URL, before `/api/v1` |
 | `E2E_READY_TIMEOUT_SECONDS` | `120` | Health polling window per service, in seconds |
 
-To use an existing test deployment, set the base URL variables and run the same Python command. The suite creates synthetic users and an organization with UUID-based identifiers. Those records persist, so run against a local or dedicated test environment.
+The default suite creates synthetic users and an organization with UUID-based identifiers. Those records persist, so use a local or dedicated test environment that enables local authentication.
+
+For a QA deployment with Keycloak, set `IDENTITY_BASE_URL` and `ORGANIZATION_BASE_URL` to the API Gateway origin, set `OIDC_ISSUER` to the realm HTTPS URL, and run `python tests/e2e/run.py --behind-alb --oidc`. This required CI check validates discovery, the public directory, and rejection of missing or invalid tokens. For a manual test, also supply a fresh `QA_OIDC_ACCESS_TOKEN` for a verified QA test account to check the protected profile and organization list. The workflow runs without a stored access token. The local Compose suite still validates registration, login, organization creation and update.
+
+The deployed web smoke test uses the HTTPS S3 object URL when Keycloak is enabled. Its CORS probes include the web origin, Android's `http://localhost`, and Electron's `http://localhost:3000`.
 
 Stop the local stack when needed. This preserves the PostgreSQL volumes.
 

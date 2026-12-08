@@ -12,9 +12,9 @@ export function CreateOrganizationPage() {
   if (organizationId) return <Navigate replace to={`/organizations/${organizationId}`} />;
 
   return (
-    <section className="card">
+    <section className="card organization-form-panel">
       <header className="directory-header">
-        <h1>Register Organization</h1>
+        <div><h1>Register organization</h1><p>Set up the public profile for your organization.</p></div>
         <Link className="secondary-action" to="/organizations">Cancel</Link>
       </header>
       <CreateOrganizationForm />

@@ -11,7 +11,13 @@ export const identityOidcConfigured = Boolean(issuer || clientId);
 const profileApi = createApiClient({
   VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
   VITE_IDENTITY_API_URL: import.meta.env.VITE_IDENTITY_API_URL,
+  VITE_ORGANIZATION_API_URL: import.meta.env.VITE_ORGANIZATION_API_URL,
 });
+
+export function oidcRequest<T>(user: User, ...[path, options]: Parameters<typeof profileApi.request>) {
+  profileApi.setTokens({ accessToken: user.access_token, refreshToken: '', expiresIn: user.expires_in ?? 0 });
+  return profileApi.request<T>(path, { ...options, retryUnauthorized: false });
+}
 
 export function createIdentitySession() {
   if (!issuer || !clientId || !window.isSecureContext) {
@@ -26,6 +32,9 @@ export function createIdentitySession() {
   const type = detectClientType();
   const native = type === 'WEB' ? null : nativeIdentity(type);
   const home = new URL(import.meta.env.BASE_URL, window.location.origin);
+  if (import.meta.env.MODE === 's3' && window.location.pathname === '/index.html') {
+    home.pathname = '/index.html';
+  }
   const callback = new URL(import.meta.env.VITE_IDENTITY_OIDC_REDIRECT_URI || (
     import.meta.env.MODE === 's3' ? home.href : new URL('auth/callback', home).href
   ));
@@ -134,14 +143,8 @@ export async function identityProfile(user: User, options: {
   signal?: AbortSignal;
   fullName?: string;
 } = {}) {
-  profileApi.setTokens({
-    accessToken: user.access_token,
-    refreshToken: '',
-    expiresIn: user.expires_in ?? 0,
-  });
-  const response = await profileApi.request<Profile>('/api/v1/identity/me', {
+  const response = await oidcRequest<Profile>(user, '/api/v1/identity/me', {
     signal: options.signal,
-    retryUnauthorized: false,
     ...(options.fullName === undefined ? {} : { method: 'PATCH', json: { fullName: options.fullName } }),
   });
   if (!response?.data) throw new Error('Identity did not return a profile.');

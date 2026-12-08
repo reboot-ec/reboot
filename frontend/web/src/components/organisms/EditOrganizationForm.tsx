@@ -6,8 +6,8 @@ export function EditOrganizationForm({ organization, onSaved }: { organization: 
   const service = useOrganizations();
 
   return (
-    <details className="card">
-      <summary>Edit Organization Settings</summary>
+    <details className="card organization-form-panel">
+      <summary>Edit organization profile</summary>
       <OrganizationForm organization={organization} onSave={async input => {
         const changes = Object.fromEntries(
           (Object.keys(input) as (keyof typeof input)[]).flatMap(field => {

@@ -57,7 +57,7 @@ export function MemberTable({ organizationId, members, managerRole, onSaved }: P
   return (
     <>
       {managerRole && (
-        <form className="management-form" onSubmit={event => void save(event)}>
+        <form className="management-form member-invite" onSubmit={event => void save(event)}>
           <fieldset disabled={pending}>
             <legend>Add member</legend>
             <FormField label="User ID" name="userId" required pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -71,7 +71,7 @@ export function MemberTable({ organizationId, members, managerRole, onSaved }: P
         </form>
       )}
       {!members.length ? <p>No members to display.</p> : (
-        <div className="table-scroll">
+        <div className="table-scroll member-table" tabIndex={0} role="region" aria-label="Scrollable organization members">
           <table aria-label="Organization members">
             <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Status</th>{managerRole && <th scope="col">Actions</th>}</tr></thead>
             <tbody>{members.map(member => (

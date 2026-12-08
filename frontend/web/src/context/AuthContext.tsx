@@ -12,6 +12,7 @@ interface AuthContextValue {
   sessionError: unknown;
   login: (credentials: LoginCredentials, registration?: { userId: string; intent: ProfileIntent }) => Promise<void>;
   profileType: ProfileType | null;
+  profilePath?: string;
   organizationId: string | null;
   organizationStatus: Organization['status'] | null;
   organizationPending: boolean;
@@ -20,6 +21,8 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   request: typeof api.request;
 }
+
+type AccountSession = Pick<AuthContextValue, 'user' | 'loading' | 'sessionError' | 'login' | 'logout' | 'request' | 'profileType' | 'profilePath'>;
 
 interface StoredSession {
   tokens: AuthTokens;
@@ -56,8 +59,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState(initialSession);
   const [user, setUser] = useState<User | null>(null);
   const [profileType, setProfileType] = useState<ProfileType | null>(null);
-  const [organizationVersion, setOrganizationVersion] = useState(0);
-  const [organization, setOrganization] = useState<{ userId: string; version: number; data?: Organization; error?: unknown }>();
   const [loading, setLoading] = useState(Boolean(initialSession));
   const [sessionError, setSessionError] = useState<unknown>(null);
 
@@ -132,7 +133,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api.setTokens(tokens);
     setSessionError(null);
     syncSession();
-    setOrganization(undefined);
     setUser(profile);
     setProfileType(getProfileType(profile.id, registration));
   }
@@ -148,25 +148,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [syncSession]);
 
-  const representativeId = profileType === 'ORG_REPRESENTATIVE' ? user?.id : undefined;
-  useEffect(() => {
-    if (!representativeId) return;
-    const controller = new AbortController();
-    const service = organizationService({ request });
-    service.listMine(0, 1, controller.signal).then(
-      result => {
-        if (!controller.signal.aborted) setOrganization({ userId: representativeId, version: organizationVersion, data: result.items[0] });
-      },
-      error => {
-        if (!controller.signal.aborted) setOrganization({ userId: representativeId, version: organizationVersion, error });
-      },
-    );
-    return () => controller.abort();
-  }, [representativeId, organizationVersion, request]);
-
-  const currentOrganization = representativeId && organization?.userId === representativeId &&
-    organization.version === organizationVersion ? organization : undefined;
-
   async function logout() {
     try {
       await identity.logout();
@@ -177,11 +158,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  return <AccountProvider session={{ user, loading, sessionError, login, logout, request, profileType }}>
+    {children}
+  </AccountProvider>;
+}
+
+export function AccountProvider({ session, children, discoverMembership = false }: {
+  session: AccountSession;
+  children: ReactNode;
+  discoverMembership?: boolean;
+}) {
+  const { profileType, user, request } = session;
+  const [organizationVersion, setOrganizationVersion] = useState(0);
+  const [organization, setOrganization] = useState<{ userId: string; version: number; data?: Organization; error?: unknown }>();
+  const membershipUserId = discoverMembership || profileType === 'ORG_REPRESENTATIVE' ? user?.id : undefined;
+  useEffect(() => {
+    if (!membershipUserId) return;
+    const controller = new AbortController();
+    const service = organizationService({ request });
+    service.listMine(0, 1, controller.signal).then(
+      result => {
+        if (!controller.signal.aborted) setOrganization({ userId: membershipUserId, version: organizationVersion, data: result.items[0] });
+      },
+      error => {
+        if (!controller.signal.aborted) setOrganization({ userId: membershipUserId, version: organizationVersion, error });
+      },
+    );
+    return () => controller.abort();
+  }, [membershipUserId, organizationVersion, request]);
+
+  const currentOrganization = membershipUserId && organization?.userId === membershipUserId &&
+    organization.version === organizationVersion ? organization : undefined;
+
   return <AuthContext.Provider value={{
-    user, loading, sessionError, login, logout, request, profileType,
+    ...session,
+    profileType: discoverMembership && currentOrganization?.data ? 'ORG_REPRESENTATIVE' : profileType,
     organizationId: currentOrganization?.data?.id ?? null,
     organizationStatus: currentOrganization?.data?.status ?? null,
-    organizationPending: Boolean(representativeId && !currentOrganization),
+    organizationPending: Boolean(membershipUserId && !currentOrganization),
     organizationError: currentOrganization?.error,
     refreshOrganization: () => setOrganizationVersion(version => version + 1),
   }}>{children}</AuthContext.Provider>;

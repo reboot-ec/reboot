@@ -14,3 +14,11 @@ export function IdentityFrame({ children }: { children: ReactNode }) {
     </div>
   </main>;
 }
+
+export function IdentityProgress({ message }: { message: string }) {
+  return <IdentityFrame>
+    <section className="card auth-card identity-progress" aria-busy="true">
+      <p className="spinner" role="status">{message}</p>
+    </section>
+  </IdentityFrame>;
+}

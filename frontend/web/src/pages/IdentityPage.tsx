@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { User as Profile } from '@reboot/shared-types';
 import type { User } from 'oidc-client-ts';
 import { ErrorResponse } from 'oidc-client-ts';
 import { Button } from '../components/atoms/Button';
-import { Spinner } from '../components/atoms/Spinner';
 import { ErrorBanner } from '../components/molecules/ErrorBanner';
 import { FormField } from '../components/molecules/FormField';
-import { IdentityFrame } from '../components/templates/IdentityFrame';
+import { IdentityFrame, IdentityProgress } from '../components/templates/IdentityFrame';
 import { createIdentitySession, identityProfile } from '../context/identityOidc';
+import { useAuth } from '../context/AuthContext';
 import { NativeBrowserError } from '../context/nativeIdentity';
 import { LandingPage } from './LandingPage';
+import { OidcOrganizationArea } from './OidcOrganizationArea';
 
 type IdentitySession = ReturnType<typeof createIdentitySession>;
 
@@ -43,6 +44,8 @@ function IdentityAccount({ session }: { session: IdentitySession }) {
   const [user, setUser] = useState<User | null>(null);
   const [starting, setStarting] = useState(true);
   const [redirecting, setRedirecting] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signOutPending = useRef(false);
   const [sessionError, setSessionError] = useState<string>();
 
   useEffect(() => {
@@ -53,8 +56,11 @@ function IdentityAccount({ session }: { session: IdentitySession }) {
     const { manager } = session;
     let active = true;
     const unsubscribe = manager.events.addUserLoaded(setUser);
-    const unloaded = manager.events.addUserUnloaded(() => setUser(null));
+    const unloaded = manager.events.addUserUnloaded(() => {
+      if (!signOutPending.current) setUser(null);
+    });
     const expired = manager.events.addAccessTokenExpired(() => {
+      if (signOutPending.current) return;
       setUser(null);
       setSessionError('Your session expired. Sign in again to continue.');
       void manager.removeUser();
@@ -104,69 +110,68 @@ function IdentityAccount({ session }: { session: IdentitySession }) {
     }
   }
 
+  async function signOut() {
+    if (!user || signOutPending.current) return;
+    signOutPending.current = true;
+    setSigningOut(true);
+    setSessionError(undefined);
+    try {
+      await session.signOut(user);
+      if (session.isNative) navigate('/', { replace: true });
+    } catch {
+      setSessionError('Keycloak could not confirm sign-out. Sign in again to continue.');
+    } finally {
+      setUser(null);
+      signOutPending.current = false;
+      setSigningOut(false);
+    }
+  }
+
   if (pathname === '/' && (!starting || !returnPath)) return <LandingPage />;
-  if (starting) return <IdentityFrame><Spinner /></IdentityFrame>;
+  if (starting) return <IdentityProgress message={returnPath === '/' ? 'Finishing sign-out…' : 'Preparing your workspace…'} />;
 
   if (!user) {
-    return <IdentityFrame><section className="card auth-card">
+    return <IdentityFrame><section className="card auth-card identity-access-card">
       <h1>Sign in to REBOOT</h1>
+      <p>Access your profile and organizations with your REBOOT account.</p>
       {sessionError && <p role="alert">{sessionError}</p>}
-      <Button disabled={redirecting} onClick={() => void changeSession(
-        session.signIn, 'Could not open Keycloak. Try again.'
-      )}>{redirecting ? 'Opening Keycloak…' : 'Sign in with Keycloak'}</Button>
-      <footer>
+      <div className="identity-actions" aria-busy={redirecting}>
         <Button disabled={redirecting} onClick={() => void changeSession(
+          session.signIn, 'Could not open Keycloak. Try again.'
+        )}>Sign in with Keycloak</Button>
+        <Button className="quiet-button" disabled={redirecting} onClick={() => void changeSession(
           session.register, 'Could not open registration. Try again.'
         )}>Create account</Button>
-      </footer>
+      </div>
+      <p className="identity-action-status" role="status">{redirecting ? 'Continue in Keycloak…' : ''}</p>
     </section></IdentityFrame>;
   }
 
-  return <IdentityFrame><section className="card auth-card">
+  return <>
+  <div {...{ inert: signingOut ? '' : undefined }}>
+  <OidcOrganizationArea key={user.profile.sub} manager={session.manager} signOut={signOut}
+    renderProfile={(profile, onSaved) => <IdentityFrame><section className="card auth-card">
     <div className="card-header">
       <h1>My profile</h1>
-      <Button disabled={redirecting} onClick={() => void changeSession(
-        async () => {
-          await session.signOut(user);
-          if (session.isNative) navigate('/', { replace: true });
-        }, 'Keycloak could not confirm sign-out. Close the browser if using a shared device.'
-      )}>Sign out</Button>
+      <Button className="quiet-button" disabled={signingOut} onClick={() => void signOut()}>Sign out</Button>
     </div>
     {sessionError && <p role="alert">{sessionError}</p>}
-    <IdentityProfile user={user} />
-  </section></IdentityFrame>;
+    <IdentityProfile user={user} profile={profile} onSaved={onSaved} />
+  </section></IdentityFrame>} />
+  </div>
+  {signingOut && <div className="session-overlay"><p className="spinner" role="status">Signing out…</p></div>}
+  </>;
 }
 
-function IdentityProfile({ user }: { user: User }) {
-  const currentUser = useRef(user);
-  const subject = user.profile.sub;
-  const [profile, setProfile] = useState<Profile>();
+function IdentityProfile({ user, profile, onSaved }: {
+  user: User;
+  profile: Profile;
+  onSaved: (profile: Profile) => void;
+}) {
+  const { profileType, organizationId, organizationPending, organizationError } = useAuth();
   const [error, setError] = useState<unknown>();
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    currentUser.current = user;
-  }, [user]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(undefined);
-    identityProfile(currentUser.current, { signal: controller.signal }).then(profile => {
-      if (!controller.signal.aborted) setProfile(profile);
-    }).catch(error => {
-      if (!controller.signal.aborted) {
-        setProfile(undefined);
-        setError(error);
-      }
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return () => controller.abort();
-  }, [subject, attempt]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -176,7 +181,7 @@ function IdentityProfile({ user }: { user: User }) {
     setSaved(false);
     setError(undefined);
     try {
-      setProfile(await identityProfile(user, { fullName }));
+      onSaved(await identityProfile(user, { fullName }));
       setSaved(true);
     } catch (error) {
       setError(error);
@@ -185,17 +190,14 @@ function IdentityProfile({ user }: { user: User }) {
     }
   }
 
-  if (loading) return <Spinner />;
-  if (!profile) return <>
-    <ErrorBanner error={error} />
-    <Button onClick={() => setAttempt(attempt + 1)}>Retry profile</Button>
-  </>;
-
   return <>
     <dl className="identity-profile">
       <div><dt>Email</dt><dd>{profile.email}</dd></div>
       <div><dt>REBOOT ID</dt><dd>{profile.id}</dd></div>
-      <div><dt>Roles</dt><dd>{profile.roles.join(', ') || 'None assigned'}</dd></div>
+      {!organizationPending && !organizationError && profileType && (
+        <div><dt>Account type</dt><dd>{profileType === 'CITIZEN' ? 'Individual' : 'Organization representative'}</dd></div>
+      )}
+      {profile.roles.length > 0 && <div><dt>System roles</dt><dd>{profile.roles.join(', ')}</dd></div>}
     </dl>
     <ErrorBanner error={error} />
     <form onSubmit={save}>
@@ -206,5 +208,9 @@ function IdentityProfile({ user }: { user: User }) {
       </fieldset>
     </form>
     {saved && <p role="status">Profile saved.</p>}
+    <footer className="actions">
+      <Link to="/login">Go to my dashboard</Link>
+      {!organizationId && !organizationPending && !organizationError && <Link to="/choose-profile">Choose how to use REBOOT</Link>}
+    </footer>
   </>;
 }

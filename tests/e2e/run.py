@@ -29,6 +29,7 @@ HTTP = build_opener(NoRedirect())
 
 class RebootE2E(unittest.TestCase):
     behind_alb = False
+    oidc = False
 
     def request(self, base, method, path, expected, *, body=None, token=None):
         headers = {"Accept": "application/json"}
@@ -98,6 +99,8 @@ class RebootE2E(unittest.TestCase):
                         time.sleep(1)
 
     def test_identity_registration_login_and_profile(self):
+        if self.oidc:
+            self.skipTest("Local registration/login are covered by the Compose run")
         registered, auth = self.register_and_login()
         token = auth["accessToken"]
         parts = token.split(".")
@@ -127,6 +130,8 @@ class RebootE2E(unittest.TestCase):
                     self.assert_error(base, "GET", path, 401, "UNAUTHORIZED", token=token)
 
     def test_organization_creation_retrieval_and_patch(self):
+        if self.oidc:
+            self.skipTest("Creation and authorization mutations are covered by the Compose and OIDC integration suites")
         owner, owner_auth = self.register_and_login()
         _, outsider_auth = self.register_and_login()
         token = owner_auth["accessToken"]
@@ -171,10 +176,40 @@ class RebootE2E(unittest.TestCase):
                 )
         self.assertEqual(self.request(ORGANIZATION, "GET", path, 200)["data"], persisted)
 
+    def test_oidc_discovery_and_directory(self):
+        if not self.oidc:
+            self.skipTest("Keycloak is not enabled in the local JWT suite")
+        issuer = os.environ.get("OIDC_ISSUER", "").rstrip("/")
+        self.assertTrue(issuer.startswith("https://"), "Set OIDC_ISSUER to the QA HTTPS issuer")
+        metadata = self.request(issuer, "GET", "/.well-known/openid-configuration", 200)
+        self.assertEqual(metadata["issuer"], issuer)
+        for name, path in (
+            ("authorization_endpoint", "auth"),
+            ("token_endpoint", "token"),
+            ("jwks_uri", "certs"),
+        ):
+            self.assertEqual(metadata[name], f"{issuer}/protocol/openid-connect/{path}")
+        directory = self.request(ORGANIZATION, "GET", f"{ORGS}?pageSize=1", 200)["data"]
+        self.assertIsInstance(directory["items"], list)
+
+    def test_oidc_authenticated_profile_and_memberships(self):
+        if not self.oidc:
+            self.skipTest("Keycloak is not enabled in the local JWT suite")
+        token = os.getenv("QA_OIDC_ACCESS_TOKEN")
+        if not token:
+            self.skipTest("No fresh QA OIDC test token supplied for the protected read checks")
+        profile = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+        UUID(profile["id"])
+        self.assertEqual(profile["status"], "ACTIVE")
+        memberships = self.request(ORGANIZATION, "GET", f"{ORGS}/mine", 200, token=token)["data"]
+        self.assertIsInstance(memberships["items"], list)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--behind-alb", action="store_true")
+    parser.add_argument("--oidc", action="store_true")
     options, unittest_args = parser.parse_known_args()
     RebootE2E.behind_alb = options.behind_alb
+    RebootE2E.oidc = options.oidc
     unittest.main(argv=[sys.argv[0], *unittest_args], verbosity=2)

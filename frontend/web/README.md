@@ -43,11 +43,15 @@ When `VITE_API_BASE_URL` is blank, each request uses its service's local URL. To
 
 ## Identity with Keycloak
 
+After Keycloak sign-in, REBOOT checks the account's organizations. A user with an active organization opens its dashboard. An account without a membership or a saved preference chooses between the individual dashboard and organization registration. The preference is stored on the device. Organization membership and roles come from Organization Service and apply across devices. The user's name in the dashboard navigation opens the editable profile.
+
 Set the issuer and client ID together to enable the Identity experience for web builds. Add the exact callback URL, the web origin and the post-logout URL ending in `/?signed-out=1` to the public Keycloak client. Use Standard Flow and require PKCE S256. The access token needs audience `reboot-api`. Enable user registration and email verification in the realm and configure SMTP. The **Create account** action opens Keycloak registration. Identity creates the REBOOT profile on the first authenticated request with a verified email when the email and username are available.
 
 The web application signs in through Keycloak, loads the profile from `GET /api/v1/identity/me`, saves full-name updates through `PATCH /api/v1/identity/me`, renews expiring access tokens with the Keycloak session and signs out at Keycloak. The browser session uses per-tab storage. An OIDC-enabled web build exposes the Identity experience while Organization still uses its existing local JWT contract.
 
 For a QA or production web deployment, set the OIDC variables on the corresponding GitHub Environment. Use an HTTPS web URL for hosted OIDC. The current HTTP S3 website can still serve the legacy build, and the local exception allows testing OIDC at `http://localhost:5173`. Before enabling OIDC in a hosted environment, register its HTTPS origin and callback in Keycloak and allow its origin through API Gateway.
+
+If CloudFront is unavailable and the static objects already allow public reads, open `https://<bucket>.s3.<region>.amazonaws.com/index.html` through the S3 HTTPS object endpoint. Use the `s3` build with hash routing and leave `VITE_IDENTITY_OIDC_REDIRECT_URI` blank, or set it to that exact URL. On the web client in Keycloak, add the exact `/index.html` URL under **Valid Redirect URIs** and the same URL with `?signed-out=1` under **Valid post logout redirect URIs**. Add the origin without the path to Keycloak **Web Origins** and Terraform `cors_allowed_origins`. Upload `index.html` with content type `text/html` and keep its assets in `assets/`. Use the explicit `/index.html` URL to open the app.
 
 ## Commands
 
