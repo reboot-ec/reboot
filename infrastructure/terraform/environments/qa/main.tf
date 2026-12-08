@@ -58,7 +58,7 @@ module "api_gateway" {
   alb_security_group_id      = module.alb.alb_security_group_id
   alb_listener_arn           = module.alb.http_listener_arn
   enable_keycloak            = var.enable_keycloak
-  allow_origins              = distinct(concat(var.cors_allowed_origins, [local.web_url]))
+  allow_origins              = local.web_cors_origins
 }
 
 module "alb" {
@@ -168,6 +168,11 @@ module "ecs_services" {
   organization_image_tag   = var.organization_image_tag
   identity_oidc_issuer     = local.keycloak_issuer
   identity_oidc_public_key = var.identity_oidc_public_key
+  organization_oidc = var.enable_organization_oidc ? {
+    issuer            = local.keycloak_issuer
+    public_key        = var.identity_oidc_public_key
+    identity_base_url = "http://${module.alb.alb_dns_name}"
+  } : null
 
   identity_datasource_url      = "jdbc:postgresql://${module.identity_database.endpoint}:${module.identity_database.port}/identity_db"
   identity_datasource_username = "identity_admin"
@@ -184,7 +189,7 @@ module "ecs_services" {
     secret_arn        = var.n8n_webhook_key_secret_arn
     security_group_id = module.n8n[0].security_group_id
   } : null
-  cors_allowed_origins = distinct(concat(var.cors_allowed_origins, [local.web_url]))
+  cors_allowed_origins = local.web_cors_origins
 }
 
 moved {

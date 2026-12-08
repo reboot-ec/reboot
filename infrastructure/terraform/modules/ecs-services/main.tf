@@ -169,6 +169,31 @@ resource "aws_vpc_security_group_ingress_rule" "identity_from_alb" {
   description                  = "Allow Identity traffic from the ALB only."
 }
 
+resource "aws_security_group" "organization_identity" {
+  count       = var.organization_oidc == null ? 0 : 1
+  name        = "${var.project_name}-${var.environment}-organization-identity-sg"
+  description = "Allow Organization to resolve Identity profiles through the internal ALB."
+  vpc_id      = var.vpc_id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_from_organization" {
+  count                        = var.organization_oidc == null ? 0 : 1
+  security_group_id            = var.alb_security_group_id
+  referenced_security_group_id = aws_security_group.organization_identity[0].id
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "organization_to_alb" {
+  count                        = var.organization_oidc == null ? 0 : 1
+  security_group_id            = aws_security_group.organization_identity[0].id
+  referenced_security_group_id = var.alb_security_group_id
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
+}
+
 resource "aws_vpc_security_group_ingress_rule" "organization_from_alb" {
   security_group_id            = aws_security_group.tasks.id
   referenced_security_group_id = var.alb_security_group_id
@@ -333,12 +358,17 @@ resource "aws_ecs_task_definition" "organization" {
           protocol      = "tcp"
         }
       ]
-      environment = [
+      environment = concat([
         { name = "SERVER_PORT", value = "8082" },
         { name = "SPRING_DATASOURCE_URL", value = var.organization_datasource_url },
         { name = "SPRING_DATASOURCE_USERNAME", value = var.organization_datasource_username },
         { name = "CORS_ALLOWED_ORIGINS", value = join(",", var.cors_allowed_origins) }
-      ]
+        ], var.organization_oidc == null ? [] : [
+        { name = "ORGANIZATION_OIDC_ENABLED", value = "true" },
+        { name = "ORGANIZATION_OIDC_ISSUER", value = var.organization_oidc.issuer },
+        { name = "ORGANIZATION_OIDC_PUBLIC_KEY", value = var.organization_oidc.public_key },
+        { name = "ORGANIZATION_IDENTITY_BASE_URL", value = var.organization_oidc.identity_base_url }
+      ])
       secrets = [
         {
           name      = "SPRING_DATASOURCE_PASSWORD"
@@ -437,11 +467,13 @@ resource "aws_ecs_service" "organization" {
     aws_vpc_security_group_ingress_rule.identity_from_alb,
     aws_vpc_security_group_ingress_rule.organization_from_alb,
     aws_vpc_security_group_egress_rule.to_postgresql,
+    aws_vpc_security_group_ingress_rule.alb_from_organization,
+    aws_vpc_security_group_egress_rule.organization_to_alb,
   ]
 
   network_configuration {
     subnets          = var.private_subnet_ids
-    security_groups  = [aws_security_group.tasks.id]
+    security_groups  = concat([aws_security_group.tasks.id], aws_security_group.organization_identity[*].id)
     assign_public_ip = false
   }
 

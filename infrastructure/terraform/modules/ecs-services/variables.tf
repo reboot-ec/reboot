@@ -73,6 +73,21 @@ variable "identity_oidc_public_key" {
   default     = null
 }
 
+variable "organization_oidc" {
+  description = "Keycloak settings and private Identity origin for Organization."
+  type = object({
+    issuer            = string
+    public_key        = string
+    identity_base_url = string
+  })
+  default = null
+
+  validation {
+    condition     = var.organization_oidc == null || try(startswith(var.organization_oidc.issuer, "https://") && trimspace(var.organization_oidc.public_key) != "", false)
+    error_message = "Organization OIDC requires Keycloak and a pinned public signing certificate."
+  }
+}
+
 variable "identity_image_tag" {
   description = "Explicit image tag to deploy for Identity (for example v1.2.3 or qa); no floating default is used."
   type        = string

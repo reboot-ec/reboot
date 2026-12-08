@@ -4,6 +4,12 @@ variable "identity_oidc_public_key" {
   default     = null
 }
 
+variable "enable_organization_oidc" {
+  description = "Enable Keycloak authentication for Organization after its OIDC-capable image is published."
+  type        = bool
+  default     = false
+}
+
 locals {
   keycloak_issuer = var.enable_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
 }
