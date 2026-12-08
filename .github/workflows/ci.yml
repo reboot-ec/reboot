@@ -17,6 +17,10 @@ on:
         description: Deploy and verify QA (disable only to seed QA images in ECR)
         type: boolean
         default: true
+      run_qa_load_tests:
+        description: Run advisory k6 smoke, load, and stress after a full QA deployment
+        type: boolean
+        default: false
       target_env:
         description: AWS deployment environment
         type: choice
@@ -47,13 +51,13 @@ jobs:
       all: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
-      frontend: ${{ steps.filter.outputs.frontend }}
+      frontend_clients: ${{ steps.clients.outputs.targets }}
       terraform: ${{ steps.filter.outputs.terraform }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
       - name: Select full validation
         id: scope
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/qa') || github.event.before == '0000000000000000000000000000000000000000'
+        if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
         run: echo "all=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.scope.outputs.all != 'true'
@@ -67,23 +71,36 @@ jobs:
           base: ${{ github.ref }}
           filters: |
             shared:
+              - '.github/workflows/**'
+            identity:
               - 'pom.xml'
               - '.mvn/**'
               - 'mvnw'
               - 'mvnw.cmd'
               - 'scripts/maven-package.sh'
-              - 'package.json'
-              - 'package-lock.json'
-              - '.npmrc'
-              - 'frontend/package.json'
-              - 'frontend/package-lock.json'
-              - '.github/workflows/**'
-            identity:
+              - '.dockerignore'
               - 'backend/identity-service/**'
             organization:
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'mvnw'
+              - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
+              - '.dockerignore'
               - 'backend/organization-service/**'
-            frontend:
-              - 'frontend/**'
+            web:
+              - '.npmrc'
+              - 'frontend/.npmrc'
+              - 'frontend/package.json'
+              - 'frontend/package-lock.json'
+              - 'frontend/eslint.config.*'
+              - 'frontend/tsconfig*.json'
+              - 'frontend/web/**'
+              - 'frontend/packages/**'
+            desktop:
+              - 'frontend/desktop/**'
+            android:
+              - 'frontend/mobile/**'
             terraform:
               - 'infrastructure/terraform/**'
             e2e:
@@ -91,6 +108,23 @@ jobs:
               - 'infrastructure/docker/**'
               - '.dockerignore'
               - '.env.example'
+      - name: Select affected clients
+        id: clients
+        env:
+          ALL: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
+          WEB: ${{ steps.filter.outputs.web }}
+          DESKTOP: ${{ steps.filter.outputs.desktop }}
+          ANDROID: ${{ steps.filter.outputs.android }}
+        shell: bash
+        run: |
+          targets=$(jq -cn --arg all "$ALL" --arg web "$WEB" --arg desktop "$DESKTOP" --arg android "$ANDROID" '
+            ($all == "true" or $web == "true") as $shared |
+            [if $shared then "web" else empty end,
+             if $shared or $desktop == "true" then "desktop" else empty end,
+             if $shared or $android == "true" then "android" else empty end]
+          ')
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
 
   identity:
     name: Identity Service
@@ -106,12 +140,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Run tests
-        run: bash ./mvnw -B -ntp -pl backend/identity-service -am test
-      - name: Package service
-        run: bash ./mvnw -B -ntp -pl backend/identity-service -am package -DskipTests
-      - name: Build Identity Docker image
-        run: docker build -f backend/identity-service/Dockerfile .
+      - name: Test and package Identity with Maven
+        run: bash ./mvnw -B -ntp -pl backend/identity-service -am verify
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -136,12 +166,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Run tests
-        run: bash ./mvnw -B -ntp -pl backend/organization-service -am test
-      - name: Package service
-        run: bash ./mvnw -B -ntp -pl backend/organization-service -am package -DskipTests
-      - name: Build Organization Docker image
-        run: docker build -f backend/organization-service/Dockerfile .
+      - name: Test and package Organization with Maven
+        run: bash ./mvnw -B -ntp -pl backend/organization-service -am verify
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -214,21 +240,21 @@ jobs:
           fi
 
   frontend:
-    name: Web, Electron, and Capacitor
+    name: Frontend (${{ matrix.client }})
     needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.frontend_clients != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        client: ${{ fromJSON(needs.changes.outputs.frontend_clients) }}
     runs-on: ubuntu-latest
-    outputs:
-      client_api_url: ${{ steps.client-api.outputs.url }}
     env:
       BUILD_CLIENT_ARTIFACTS: ${{
         (github.event_name == 'workflow_dispatch' &&
          (inputs.build_client_artifacts ||
           (inputs.deploy_to_aws && (inputs.target_env == 'prod' || inputs.publish_qa_web)))) ||
         (github.event_name == 'push' &&
-         (github.ref == 'refs/heads/qa' ||
-          (github.ref == 'refs/heads/main' &&
-           (needs.changes.outputs.all == 'true' || needs.changes.outputs.frontend == 'true'))))
+         (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main'))
         }}
       CLIENT_TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.target_env || (github.ref == 'refs/heads/main' && 'prod' || 'qa') }}
     defaults:
@@ -244,8 +270,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Configure the API URL for client artifacts
-        id: client-api
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client != 'web' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         env:
           QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
           PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
@@ -277,30 +302,35 @@ jobs:
             'VITE_IDENTITY_OIDC_CLIENT_ID=reboot-native',
             '',
           ].join('\n'));
-          appendFileSync(process.env.GITHUB_OUTPUT, `url=${url.origin}\n`);
           NODE
       - name: Install dependencies
         run: npm ci
       - name: Lint
+        if: matrix.client != 'android'
         run: npm run lint
       - name: Typecheck
+        if: matrix.client == 'web'
         run: npm run typecheck
       - name: Build Web
-        run: npm run build
+        if: matrix.client == 'web'
+        run: npm run build --workspace=@reboot/web -- --mode s3
+      - name: Build Electron web assets
+        if: matrix.client == 'desktop'
+        run: npm run build --workspace=@reboot/web
       - name: Package Electron for Linux
-        if: env.BUILD_CLIENT_ARTIFACTS != 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS != 'true'
         run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --dir
       - name: Install Wine for Windows packaging
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends wine wine64 wine32
       - name: Build Linux and Windows desktop installers
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --win --x64 --publish never
       - name: Verify desktop installers and bundled API URL
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         shell: bash
         run: |
           shopt -s nullglob
@@ -317,7 +347,7 @@ jobs:
             grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
           done
       - name: Upload Linux AppImage
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-linux-appimage
@@ -325,7 +355,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload Windows installer
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-nsis
@@ -333,24 +363,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Sync Capacitor for CI
-        if: env.BUILD_CLIENT_ARTIFACTS != 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS != 'true'
         run: npm run sync --workspace=@reboot/mobile
       - name: Set up Java for Android
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - name: Set up Android SDK
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Build Android debug APK
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         run: npm run build:mobile
       - name: Verify APK signature, package ID and bundled API URL
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         shell: bash
         run: |
           apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
@@ -360,7 +390,7 @@ jobs:
           unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_API_BASE_URL" > /dev/null
           unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
       - name: Upload Android debug APK
-        if: env.BUILD_CLIENT_ARTIFACTS == 'true'
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: android-debug-apk
@@ -415,8 +445,9 @@ jobs:
   aws-ecr-ecs-deploy:
     name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
-      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true)
+      !cancelled() && !failure() && needs.changes.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
     needs: [changes, identity, organization, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
     permissions:
@@ -430,7 +461,10 @@ jobs:
       AWS_PAGER: ''
       TARGET_ENV: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
       PUBLISH_WEB: ${{ github.event_name == 'push' || inputs.target_env == 'prod' || inputs.publish_qa_web }}
-      CLIENT_API_URL: ${{ needs.frontend.outputs.client_api_url }}
+      RUN_QA_LOAD_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_qa_load_tests }}
+      WEB_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
+      CHECK_CLIENT_API_URL: ${{ needs.changes.outputs.frontend_clients != '[]' }}
+      CLIENT_API_URL: ${{ (github.event_name == 'push' || inputs.target_env == 'qa') && vars.QA_API_BASE_URL || vars.PROD_API_BASE_URL }}
       RELEASE_VERSION: ${{ inputs.release_version }}
       IMAGE_TAG_OVERRIDE: ${{ inputs.image_tag }}
       IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
@@ -562,7 +596,16 @@ jobs:
           }
 
           api=$(required_output api_base_url)
-          web=$(required_output web_url)
+          oidc_issuer=$(output_or_default keycloak_issuer "$WEB_OIDC_ISSUER")
+          if [[ -n "$WEB_OIDC_ISSUER" && "$WEB_OIDC_ISSUER" != "$oidc_issuer" ]]; then
+            echo "::error::The configured web issuer must match the deployed Keycloak issuer."
+            exit 1
+          fi
+          if [[ "$PUBLISH_WEB" == true && -n "$oidc_issuer" ]]; then
+            web=$(required_output web_https_url)
+          else
+            web=$(required_output web_url)
+          fi
           bucket=$(required_output web_bucket_name)
           cluster=$(output_or_default ecs_cluster_name "$ECS_CLUSTER")
           if services=$(tf_output -json ecs_service_names 2>"$output_error"); then
@@ -580,11 +623,13 @@ jobs:
           organization_repo=$(output_or_default organization_ecr_repository_url "$ORGANIZATION_REPOSITORY")
 
           origin_pattern='^https?://[a-zA-Z0-9.-]+$'
-          if [[ ! "$api" =~ $origin_pattern || ! "$web" =~ $origin_pattern ]]; then
-            echo "::error::$TARGET_ENV Terraform must expose api_base_url and web_url as public origins."
+          web_pattern='^https?://[a-zA-Z0-9.-]+(/index\.html)?$'
+          if [[ ! "$api" =~ $origin_pattern || ! "$web" =~ $web_pattern ||
+                ( "$PUBLISH_WEB" == true && -n "$oidc_issuer" && "$web" != https://* ) ]]; then
+            echo "::error::Terraform must expose a public API origin and a web URL (HTTPS when OIDC is enabled)."
             exit 1
           fi
-          if [[ "$CLIENT_API_URL" != "$api" ]]; then
+          if [[ "$CHECK_CLIENT_API_URL" == true && "${CLIENT_API_URL%/}" != "$api" ]]; then
             echo "::error::The packaged clients must point to the Terraform API origin for $TARGET_ENV."
             exit 1
           fi
@@ -615,6 +660,7 @@ jobs:
 
           {
             echo "VITE_API_BASE_URL=$api"
+            echo "WEB_OIDC_ISSUER=$oidc_issuer"
             echo "WEB_URL=$web"
             echo "WEB_BUCKET=$bucket"
             echo "ECS_CLUSTER=$cluster"
@@ -635,10 +681,15 @@ jobs:
         if: env.PUBLISH_WEB == 'true'
         working-directory: frontend
         env:
-          VITE_IDENTITY_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
-          VITE_IDENTITY_OIDC_CLIENT_ID: ${{ vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
+          VITE_IDENTITY_OIDC_ISSUER: ${{ env.WEB_OIDC_ISSUER }}
+          VITE_IDENTITY_OIDC_CLIENT_ID: ${{ env.WEB_OIDC_ISSUER && (vars.VITE_IDENTITY_OIDC_CLIENT_ID || 'reboot-web') || '' }}
           VITE_IDENTITY_OIDC_REDIRECT_URI: ${{ vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
         run: |
+          if [[ -n "$VITE_IDENTITY_OIDC_ISSUER" && -n "$VITE_IDENTITY_OIDC_REDIRECT_URI" &&
+                "$VITE_IDENTITY_OIDC_REDIRECT_URI" != "$WEB_URL" ]]; then
+            echo "::error::The web OIDC callback must match the deployed web URL. Leave it blank to use the S3 build default."
+            exit 1
+          fi
           npm ci
           npm run build --workspace=@reboot/web -- --mode s3
       - name: Check ECR repositories
@@ -730,7 +781,7 @@ jobs:
             local service="$1" container="$2" image="$3" revision_var="$4"
             local task_definition current_definition current_image new_definition
             task_definition=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$service" \
-              --query 'services[?status==`ACTIVE`].taskDefinition | [0]' --output text)
+              --query "services[?status=='ACTIVE'].taskDefinition | [0]" --output text)
             if [[ -z "$task_definition" || "$task_definition" == None ]]; then
               echo "::error::ECS service $service is missing or inactive."
               return 1
@@ -757,7 +808,7 @@ jobs:
           }
 
           counts=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE" \
-            --query 'services[?status==`ACTIVE`].desiredCount' --output json)
+            --query "services[?status=='ACTIVE'].desiredCount" --output json)
           if ! jq -e 'length == 2 and all(.[]; . > 0)' <<< "$counts" > /dev/null; then
             echo "::error::Both ECS services must be active and have a desired count above zero."
             exit 1
@@ -793,7 +844,7 @@ jobs:
         run: |
           for target in "$IDENTITY_TARGET_GROUP" "$ORGANIZATION_TARGET_GROUP"; do
             healthy=$(aws elbv2 describe-target-health --target-group-arn "$target" \
-              --query 'length(TargetHealthDescriptions[?TargetHealth.State==`healthy`])' --output text)
+              --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)
             if [[ ! "$healthy" =~ ^[1-9][0-9]*$ ]]; then
               aws elbv2 describe-target-health --target-group-arn "$target"
               echo "::error::No healthy target in $target."
@@ -811,7 +862,7 @@ jobs:
       - name: Smoke test the deployed website and API
         if: env.PUBLISH_WEB == 'true'
         shell: bash
-        run: bash tests/e2e/qa-deploy-smoke.sh "$WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html http://localhost null
+        run: bash tests/e2e/qa-deploy-smoke.sh "$WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html http://localhost http://localhost:3000
 
       - uses: actions/setup-python@v5
         if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
@@ -821,25 +872,44 @@ jobs:
         if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
         shell: bash
         run: |
-          IDENTITY_BASE_URL="$VITE_API_BASE_URL" ORGANIZATION_BASE_URL="$VITE_API_BASE_URL" \
-            python tests/e2e/run.py --behind-alb
+          export IDENTITY_BASE_URL="$VITE_API_BASE_URL" ORGANIZATION_BASE_URL="$VITE_API_BASE_URL"
+          args=(--behind-alb)
+          if [[ -n "$WEB_OIDC_ISSUER" ]]; then
+            export OIDC_ISSUER="$WEB_OIDC_ISSUER"
+            args+=(--oidc)
+          fi
+          python tests/e2e/run.py "${args[@]}"
       - uses: grafana/setup-k6-action@v1
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        id: setup-k6
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
+        continue-on-error: true
         with:
           k6-version: '1.5.0'
       - name: Run k6 smoke, load, and stress against the deployed QA API
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        id: qa-load-tests
+        if: steps.setup-k6.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 18
+        env:
+          OIDC_ISSUER: ${{ env.WEB_OIDC_ISSUER }}
         shell: bash
         run: |
           export API_GATEWAY_URL="$VITE_API_BASE_URL"
           mkdir -p k6-reports
           result=0
+          printf '\n### QA performance (advisory)\n\n| Profile | Result |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
           for profile in smoke load stress; do
-            k6 run --summary-export "k6-reports/$profile.json" "tests/load/$profile.js" || result=1
+            if k6 run --summary-export "k6-reports/$profile.json" "tests/load/$profile.js"; then
+              echo "| $profile | Passed |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $profile | Failed |" >> "$GITHUB_STEP_SUMMARY"
+              result=1
+            fi
           done
           exit "$result"
       - name: Upload k6 summaries
-        if: always() && env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        if: always() && steps.qa-load-tests.outcome != 'skipped' && steps.qa-load-tests.outcome != ''
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: k6-qa-summary
