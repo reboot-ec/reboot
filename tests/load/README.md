@@ -1,6 +1,6 @@
 # REBOOT k6 load tests
 
-Each virtual user registers a synthetic account, logs in, checks its profile with the issued JWT, lists organizations, creates an organization, and reads it back. REBOOT allows one organization per creator, so each iteration uses a fresh account and organization name. Think time varies between steps and between iterations.
+The local JWT scenario registers a synthetic account, checks its profile, creates an organization, and reads it back. With `OIDC_ISSUER` set, each virtual user reads Keycloak discovery and the public organization directory. The QA Keycloak scenario uses read-only requests.
 
 ## Run against deployed QA
 
@@ -11,6 +11,7 @@ $qaBaseUrl = terraform -chdir=infrastructure/terraform/environments/qa output -r
 if ($LASTEXITCODE -ne 0 -or -not $qaBaseUrl) { throw 'Could not read the QA gateway URL.' }
 Remove-Item Env:IDENTITY_BASE_URL, Env:ORGANIZATION_BASE_URL -ErrorAction SilentlyContinue
 $env:API_GATEWAY_URL = $qaBaseUrl
+$env:OIDC_ISSUER = terraform -chdir=infrastructure/terraform/environments/qa output -raw keycloak_issuer
 k6 run tests/load/smoke.js
 if ($LASTEXITCODE -ne 0) { throw 'QA smoke test failed.' }
 k6 run tests/load/load.js
@@ -22,17 +23,18 @@ Run stress in a QA window reserved for load testing.
 k6 run tests/load/stress.js
 ```
 
-The suite writes persistent synthetic users, sessions, and organizations. Use a test environment where those records can be retained or removed through its normal data lifecycle.
+The local JWT scenario writes persistent synthetic users, sessions, and organizations. Use a dedicated test database for that scenario.
 
 ## Run in GitHub Actions
 
-After QA is deployed, set `QA_API_BASE_URL` or both `QA_IDENTITY_BASE_URL` and `QA_ORGANIZATION_BASE_URL` as variables or secrets in the GitHub `qa` environment. Dispatch the **CI** workflow with **Run k6 smoke and load against already-deployed QA** enabled. Keep the deployment input off when testing an existing rollout. CI runs smoke followed by load and publishes available JSON summaries in the `k6-qa-summary` artifact.
+Dispatch **CI** from the `qa` branch with `target_env=qa`, `deploy_to_aws=true`, `publish_qa_web=true`, and `run_qa_load_tests=true`. CI runs smoke, load and stress, reports the outcome of each profile and uploads available JSON summaries to `k6-qa-summary`. Performance is advisory for promotion. The functional QA checks must pass before the workflow records the image manifest for production. To measure an already deployed build without redeploying it, use the local commands above.
 
 | Variable | Behavior |
 | --- | --- |
 | `IDENTITY_BASE_URL` | Direct Identity base URL. Defaults to `API_GATEWAY_URL` when set, otherwise `http://127.0.0.1:8081`. |
 | `ORGANIZATION_BASE_URL` | Direct Organization base URL. Defaults to `API_GATEWAY_URL` when set, otherwise `http://127.0.0.1:8082`. |
 | `API_GATEWAY_URL` | Shared base URL, typically the Terraform QA output above. Each explicit service URL overrides it for that service. |
+| `OIDC_ISSUER` | Keycloak realm URL. Enables the read-only QA scenario and applies the read p95 target to discovery and directory queries. |
 
 Use base URLs before `/api/v1`. For local Compose with no URL overrides, use the same `k6 run` commands after starting the services as described in the [E2E guide](../e2e/README.md).
 
@@ -42,4 +44,4 @@ Use base URLs before `/api/v1`. For local Compose with no URL overrides, use the
 | `load.js` | 1m ramp to 10, 3m steady, 1m ramp down | < 1% | < 1,200 ms | < 750 ms | < 1,500 ms |
 | `stress.js` | Ramp to 30, spike to 60, then recover at 10 and ramp down | < 5% | < 2,500 ms | < 1,500 ms | < 3,000 ms |
 
-Read and write thresholds apply to each operation individually. The complete journey must succeed in more than 99% of smoke and load iterations and more than 95% of stress iterations, including response contract checks. A threshold breach produces a nonzero exit code. These are starting test targets for QA. Compare per-operation p95 and failure rate across profiles to see how performance changes with concurrency.
+Read and write thresholds apply to each operation individually. The complete journey must succeed in more than 99% of smoke and load iterations and more than 95% of stress iterations, including response contract checks. A threshold breach produces a nonzero k6 exit code and remains visible in the CI summary.

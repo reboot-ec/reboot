@@ -4,6 +4,7 @@ import http from 'k6/http';
 import { Rate } from 'k6/metrics';
 
 const gatewayUrl = __ENV.API_GATEWAY_URL;
+const oidcIssuer = (__ENV.OIDC_ISSUER || '').replace(/\/+$/, '');
 const identityUrl = (__ENV.IDENTITY_BASE_URL || gatewayUrl || 'http://127.0.0.1:8081')
   .replace(/\/+$/, '');
 const organizationUrl = (__ENV.ORGANIZATION_BASE_URL || gatewayUrl || 'http://127.0.0.1:8082')
@@ -20,20 +21,26 @@ export function setup() {
 }
 
 export function thresholds({ errorRate, loginMs, readMs, writeMs }) {
-  return {
+  const common = {
     iterations: ['count>0'],
     http_req_failed: [`rate<${errorRate}`],
     reboot_flow_success: [`rate>${1 - errorRate}`],
+    'http_req_duration{operation:organization_list}': [`p(95)<${readMs}`],
+  };
+  if (oidcIssuer) {
+    return { ...common, 'http_req_duration{operation:oidc_discovery}': [`p(95)<${readMs}`] };
+  }
+  return {
+    ...common,
     'http_req_duration{operation:login}': [`p(95)<${loginMs}`],
     'http_req_duration{operation:profile}': [`p(95)<${readMs}`],
-    'http_req_duration{operation:organization_list}': [`p(95)<${readMs}`],
     'http_req_duration{operation:organization_detail}': [`p(95)<${readMs}`],
     'http_req_duration{operation:organization_create}': [`p(95)<${writeMs}`],
     'http_req_duration{operation:register}': [`p(95)<${writeMs}`],
   };
 }
 
-function request({ method, url, name, operation, expected, body, token, verify }) {
+function request({ method, url, name, operation, expected, body, token, verify, wrapped = true }) {
   const headers = { Accept: 'application/json' };
   if (body) {
     headers['Content-Type'] = 'application/json';
@@ -51,7 +58,7 @@ function request({ method, url, name, operation, expected, body, token, verify }
   let data;
   if (response.status === expected) {
     try {
-      data = response.json('data');
+      data = wrapped ? response.json('data') : response.json();
     } catch (_) {
       // The contract check below records malformed JSON as a failed step.
     }
@@ -121,6 +128,21 @@ function journey(nonce) {
 }
 
 export default function run({ nonce }) {
-  success.add(journey(nonce));
+  success.add(oidcIssuer ? oidcReadJourney() : journey(nonce));
   sleep(1 + Math.random() * 2);
+}
+
+function oidcReadJourney() {
+  const metadata = request({
+    method: 'GET', url: `${oidcIssuer}/.well-known/openid-configuration`,
+    name: 'GET OIDC discovery', operation: 'oidc_discovery', expected: 200, wrapped: false,
+    verify: (data) => data.issuer === oidcIssuer &&
+      data.token_endpoint === `${oidcIssuer}/protocol/openid-connect/token`,
+  });
+  if (!metadata) return false;
+  return Boolean(request({
+    method: 'GET', url: `${organizations}?page=0&pageSize=10`,
+    name: 'GET /api/v1/organizations', operation: 'organization_list', expected: 200,
+    verify: (data) => Array.isArray(data.items),
+  }));
 }
