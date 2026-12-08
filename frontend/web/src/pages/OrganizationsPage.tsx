@@ -29,8 +29,9 @@ export function OrganizationsPage() {
 
   return (
     <>
-      <header className="directory-header">
-        <h1>{representative ? 'Explore Network' : 'Explore Centers'}</h1>
+      <header className="directory-header directory-intro">
+        <div><h1>{representative ? 'Explore the network' : 'Explore centers'}</h1>
+          <p>Find organizations by name or by the services they provide.</p></div>
         {representative && !organizationPending && !organizationError && (
           organizationId
             ? <Link className="secondary-action" to={`/organizations/${organizationId}`}>My Organization</Link>
@@ -52,7 +53,7 @@ export function OrganizationsPage() {
             <div className="card-grid">{data.items.map(organization =>
               <OrganizationCard key={organization.id} organization={organization} />
             )}</div>
-          ) : <p>No organizations found.</p>}
+          ) : <p className="card directory-empty">No organizations match these filters.</p>}
           <Pagination page={data.page} totalPages={data.totalPages}
             onPage={page => {
               const next = new URLSearchParams(params);

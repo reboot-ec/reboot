@@ -84,6 +84,29 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: v
   padding: clamp(1.25rem, 6vw, 5rem);
 }
 .identity-frame-content .auth-card { width: min(100%, 32rem); padding: clamp(1.1rem, 3vw, 2.25rem); border-radius: 1.15rem; }
+.identity-frame-content .identity-access-card,
+.identity-frame-content .identity-progress { min-height: 15rem; align-content: center; }
+.identity-access-card > p { color: var(--muted); }
+.identity-access-card [role="alert"] { color: var(--danger); }
+.identity-actions { display: grid; gap: .65rem; }
+.identity-actions > button { width: 100%; min-height: 3rem; font-weight: 650; }
+.identity-action-status { min-height: 1.25em; font-size: .875rem; }
+.quiet-button { background: var(--surface); color: var(--accent); }
+.quiet-button:hover:not(:disabled) { background: #edf5ef; border-color: var(--accent); }
+.session-overlay {
+  position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 1rem;
+  background: #14281c72; backdrop-filter: blur(3px);
+}
+.session-overlay .spinner {
+  background: var(--surface); color: var(--ink); border-radius: var(--radius);
+  padding: .9rem 1.4rem; box-shadow: 0 .5rem 2rem #152e2030;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .identity-frame-content .card, .workspace-main, .session-overlay {
+    animation: reveal-view .2s ease-out both;
+  }
+}
+@keyframes reveal-view { from { opacity: 0; } to { opacity: 1; } }
 .identity-home-link { font-size: .95rem; font-weight: 650; text-underline-offset: .22rem; }
 @media (max-width: 42rem) {
   .identity-frame { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
