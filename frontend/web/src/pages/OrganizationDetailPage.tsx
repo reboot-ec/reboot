@@ -17,7 +17,7 @@ function OrganizationDetail({ id }: { id: string }) {
 
   return (
     <>
-      <Link to="/organizations">Back to organizations</Link>
+      <Link className="organization-back" to="/organizations">← Back to directory</Link>
       {organization.pending && <Spinner />}
       <ErrorBanner error={organization.error} />
       {data && <OrganizationProfile organization={data} />}

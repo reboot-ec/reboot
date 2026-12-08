@@ -39,7 +39,7 @@ export function organizationService({ request }: Pick<ReturnType<typeof createAp
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (name?.trim()) params.set('name', name.trim());
       for (const value of types ?? (type ? [type] : [])) params.append('type', value);
-      return data(request<OrganizationPage>(`${base}?${params}`, { signal }));
+      return data(request<OrganizationPage>(`${base}?${params}`, { signal, authenticated: false }));
     },
     create(json: OrganizationInput) {
       return data(request<Organization>(base, { method: 'POST', json }));

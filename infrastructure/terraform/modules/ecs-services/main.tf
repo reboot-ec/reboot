@@ -11,8 +11,13 @@ terraform {
 
 resource "aws_ecr_repository" "identity" {
   name                 = "${var.project_name}-${var.environment}-identity-service"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "MUTABLE_WITH_EXCLUSION"
   force_delete         = var.force_delete_ecr
+
+  image_tag_mutability_exclusion_filter {
+    filter      = "${var.environment}-*"
+    filter_type = "WILDCARD"
+  }
 
   image_scanning_configuration {
     scan_on_push = true
@@ -61,8 +66,13 @@ resource "aws_ecr_lifecycle_policy" "identity" {
 
 resource "aws_ecr_repository" "organization" {
   name                 = "${var.project_name}-${var.environment}-organization-service"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "MUTABLE_WITH_EXCLUSION"
   force_delete         = var.force_delete_ecr
+
+  image_tag_mutability_exclusion_filter {
+    filter      = "${var.environment}-*"
+    filter_type = "WILDCARD"
+  }
 
   image_scanning_configuration {
     scan_on_push = true
@@ -110,7 +120,10 @@ resource "aws_ecr_lifecycle_policy" "organization" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "${var.project_name}-${var.environment}-cluster"
+  count = var.deploy_ecs ? 1 : 0
+
+  depends_on = [data.aws_ecr_image.identity, data.aws_ecr_image.organization]
+  name       = "${var.project_name}-${var.environment}-cluster"
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-cluster"
@@ -154,6 +167,31 @@ resource "aws_vpc_security_group_ingress_rule" "identity_from_alb" {
   to_port                      = 8081
   ip_protocol                  = "tcp"
   description                  = "Allow Identity traffic from the ALB only."
+}
+
+resource "aws_security_group" "organization_identity" {
+  count       = var.organization_oidc == null ? 0 : 1
+  name        = "${var.project_name}-${var.environment}-organization-identity-sg"
+  description = "Allow Organization to resolve Identity profiles through the internal ALB."
+  vpc_id      = var.vpc_id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_from_organization" {
+  count                        = var.organization_oidc == null ? 0 : 1
+  security_group_id            = var.alb_security_group_id
+  referenced_security_group_id = aws_security_group.organization_identity[0].id
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "organization_to_alb" {
+  count                        = var.organization_oidc == null ? 0 : 1
+  security_group_id            = aws_security_group.organization_identity[0].id
+  referenced_security_group_id = var.alb_security_group_id
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
 }
 
 resource "aws_vpc_security_group_ingress_rule" "organization_from_alb" {
@@ -215,6 +253,7 @@ resource "aws_vpc_security_group_egress_rule" "to_login_webhook" {
 }
 
 resource "aws_ecs_task_definition" "identity" {
+  count                    = var.deploy_ecs ? 1 : 0
   family                   = "${var.project_name}-${var.environment}-identity-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -226,7 +265,7 @@ resource "aws_ecs_task_definition" "identity" {
   container_definitions = jsonencode([
     {
       name      = "identity-service"
-      image     = "${aws_ecr_repository.identity.repository_url}:${var.identity_image_tag}"
+      image     = "${aws_ecr_repository.identity.repository_url}@${data.aws_ecr_image.identity[0].image_digest}"
       essential = true
       portMappings = [
         {
@@ -245,6 +284,17 @@ resource "aws_ecs_task_definition" "identity" {
         { name = "AD_BASE_DN", value = var.ad_base_dn },
         { name = "AD_BIND_DN", value = var.ad_bind_dn },
         { name = "CORS_ALLOWED_ORIGINS", value = join(",", var.cors_allowed_origins) }
+        ], var.identity_oidc_issuer == null ? [] : [
+        { name = "IDENTITY_OIDC_ENABLED", value = "true" },
+        { name = "IDENTITY_OIDC_ISSUER", value = var.identity_oidc_issuer },
+        {
+          name  = "IDENTITY_OIDC_JWK_SET_URI"
+          value = var.identity_oidc_public_key == null ? format("%s/protocol/openid-connect/certs", trimsuffix(var.identity_oidc_issuer, "/")) : ""
+        },
+        {
+          name  = "IDENTITY_OIDC_PUBLIC_KEY"
+          value = var.identity_oidc_public_key == null ? "" : var.identity_oidc_public_key
+        }
         ], var.login_notification_webhook == null ? [] : [
         { name = "N8N_WEBHOOK_ENABLED", value = "true" },
         { name = "N8N_LOGIN_WEBHOOK_URL", value = var.login_notification_webhook.url }
@@ -287,6 +337,7 @@ resource "aws_ecs_task_definition" "identity" {
 }
 
 resource "aws_ecs_task_definition" "organization" {
+  count                    = var.deploy_ecs ? 1 : 0
   family                   = "${var.project_name}-${var.environment}-organization-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -298,7 +349,7 @@ resource "aws_ecs_task_definition" "organization" {
   container_definitions = jsonencode([
     {
       name      = "organization-service"
-      image     = "${aws_ecr_repository.organization.repository_url}:${var.organization_image_tag}"
+      image     = "${aws_ecr_repository.organization.repository_url}@${data.aws_ecr_image.organization[0].image_digest}"
       essential = true
       portMappings = [
         {
@@ -307,12 +358,17 @@ resource "aws_ecs_task_definition" "organization" {
           protocol      = "tcp"
         }
       ]
-      environment = [
+      environment = concat([
         { name = "SERVER_PORT", value = "8082" },
         { name = "SPRING_DATASOURCE_URL", value = var.organization_datasource_url },
         { name = "SPRING_DATASOURCE_USERNAME", value = var.organization_datasource_username },
         { name = "CORS_ALLOWED_ORIGINS", value = join(",", var.cors_allowed_origins) }
-      ]
+        ], var.organization_oidc == null ? [] : [
+        { name = "ORGANIZATION_OIDC_ENABLED", value = "true" },
+        { name = "ORGANIZATION_OIDC_ISSUER", value = var.organization_oidc.issuer },
+        { name = "ORGANIZATION_OIDC_PUBLIC_KEY", value = var.organization_oidc.public_key },
+        { name = "ORGANIZATION_IDENTITY_BASE_URL", value = var.organization_oidc.identity_base_url }
+      ])
       secrets = [
         {
           name      = "SPRING_DATASOURCE_PASSWORD"
@@ -341,9 +397,10 @@ resource "aws_ecs_task_definition" "organization" {
 }
 
 resource "aws_ecs_service" "identity" {
+  count                             = var.deploy_ecs ? 1 : 0
   name                              = "${var.project_name}-${var.environment}-identity-service"
-  cluster                           = aws_ecs_cluster.main.id
-  task_definition                   = aws_ecs_task_definition.identity.arn
+  cluster                           = aws_ecs_cluster.main[0].id
+  task_definition                   = aws_ecs_task_definition.identity[0].arn
   launch_type                       = "FARGATE"
   desired_count                     = var.desired_count
   platform_version                  = "1.4.0"
@@ -386,9 +443,10 @@ resource "aws_ecs_service" "identity" {
 }
 
 resource "aws_ecs_service" "organization" {
+  count                             = var.deploy_ecs ? 1 : 0
   name                              = "${var.project_name}-${var.environment}-organization-service"
-  cluster                           = aws_ecs_cluster.main.id
-  task_definition                   = aws_ecs_task_definition.organization.arn
+  cluster                           = aws_ecs_cluster.main[0].id
+  task_definition                   = aws_ecs_task_definition.organization[0].arn
   launch_type                       = "FARGATE"
   desired_count                     = var.desired_count
   platform_version                  = "1.4.0"
@@ -409,11 +467,13 @@ resource "aws_ecs_service" "organization" {
     aws_vpc_security_group_ingress_rule.identity_from_alb,
     aws_vpc_security_group_ingress_rule.organization_from_alb,
     aws_vpc_security_group_egress_rule.to_postgresql,
+    aws_vpc_security_group_ingress_rule.alb_from_organization,
+    aws_vpc_security_group_egress_rule.organization_to_alb,
   ]
 
   network_configuration {
     subnets          = var.private_subnet_ids
-    security_groups  = [aws_security_group.tasks.id]
+    security_groups  = concat([aws_security_group.tasks.id], aws_security_group.organization_identity[*].id)
     assign_public_ip = false
   }
 

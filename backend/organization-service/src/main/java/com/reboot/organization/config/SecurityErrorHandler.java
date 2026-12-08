@@ -9,6 +9,7 @@ import org.slf4j.MDC;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.stereotype.Component;
@@ -34,6 +35,13 @@ public class SecurityErrorHandler implements AuthenticationEntryPoint, AccessDen
                          HttpServletResponse response,
                          AuthenticationException exception) throws IOException {
         String requestId = requestId(response);
+        if (exception instanceof OAuth2AuthenticationException oauth
+                && "identity_unavailable".equals(oauth.getError().getErrorCode())) {
+            log.warn("Identity unavailable: path={}, requestId={}", request.getRequestURI(), requestId);
+            writeError(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, "IDENTITY_UNAVAILABLE",
+                    "The identity service is temporarily unavailable. Try again shortly.", requestId);
+            return;
+        }
         log.warn("Unauthorized access attempt: path={}, requestId={}", request.getRequestURI(), requestId);
         writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "UNAUTHORIZED",
                 "Authentication is required or invalid.", requestId);

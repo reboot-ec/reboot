@@ -1,8 +1,7 @@
 import { useCallback } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { Spinner } from '../components/atoms/Spinner';
 import { ErrorBanner } from '../components/molecules/ErrorBanner';
-import { OperationalActionCard } from '../components/molecules/OperationalActionCard';
 import { OrganizationDashboardHeader } from '../components/organisms/OrganizationDashboardHeader';
 import { OrganizationOperationalMetrics } from '../components/organisms/OrganizationOperationalMetrics';
 import { useAuth } from '../context/AuthContext';
@@ -21,15 +20,18 @@ function OrganizationDashboard({ id }: { id: string }) {
   return (
     <>
       <OrganizationDashboardHeader organization={data} />
-      <section className="card-grid" aria-label="Organization operations">
-        <OperationalActionCard title="Incoming Device Drop-offs / Donations"
-          description="Review and receive electronics donated or sent for recycling by citizens" status="0 pending" />
-        <OperationalActionCard title="Corporate Bulk Donation"
-          description="Publish batches of retired or refurbished company electronics for NGOs and institutions" />
-        <OperationalActionCard title="Recovery & Recycling Log"
-          description="Track processed devices, recovered components, and reported e-waste weight" />
-      </section>
       <OrganizationOperationalMetrics organizationId={data.id} />
+      <section className="organization-section" aria-label="Organization navigation">
+        <h2>Workspace</h2>
+        <div className="card-grid">
+          <Link className="card organization-shortcut" to="/organizations/mine">
+            <strong>My organizations</strong><span>Open organizations linked to your account.</span>
+          </Link>
+          <Link className="card organization-shortcut" to="/organizations">
+            <strong>Organization directory</strong><span>Find repair shops, recyclers and other organizations.</span>
+          </Link>
+        </div>
+      </section>
     </>
   );
 }

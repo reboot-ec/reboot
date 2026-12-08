@@ -33,6 +33,14 @@ cors:
 jwt:
   secret: ${JWT_SECRET}
 
+organization:
+  oidc:
+    enabled: ${ORGANIZATION_OIDC_ENABLED:false}
+    issuer: ${ORGANIZATION_OIDC_ISSUER:}
+    audience: ${ORGANIZATION_OIDC_AUDIENCE:reboot-api}
+    public-key: ${ORGANIZATION_OIDC_PUBLIC_KEY:}
+    identity-base-url: ${ORGANIZATION_IDENTITY_BASE_URL:}
+
 management:
   endpoints:
     web:

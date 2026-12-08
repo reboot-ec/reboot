@@ -15,6 +15,21 @@ Servicio REST para administrar organizaciones y sus membresías. Usa Java 17, Sp
 
 La aplicación valida el esquema existente con Hibernate y aplica las migraciones de Flyway al iniciar. Asegúrate de que PostgreSQL esté disponible y que la base de datos exista. No guardes secretos en el repositorio ni en imágenes Docker.
 
+## Keycloak y QA
+
+Organization valida firma, emisor, vencimiento y audiencia `reboot-api` del access token de Keycloak. Usa REST con JSON para consultar `GET /api/v1/identity/me` y resolver el UUID de REBOOT. Reenvía el token y conserva el mismo `X-Request-Id` en los reintentos. La autorización y las membresías siguen en OrganizationDB.
+
+- **Timeout:** 1 segundo para conectar y 2 segundos para esperar la respuesta de cada intento.
+- **Retry:** Hasta dos reintentos de la consulta GET ante fallos de conexión o estados `500`, `502`, `503` y `504`, con esperas de 100 y 200 ms. Las escrituras de Organization no se reintentan.
+- **Circuit breaker:** Evalúa hasta 10 llamadas lógicas, con un mínimo de 5. Abre durante 20 segundos si falla al menos el 50 % y permite dos consultas de prueba para recuperar el acceso. Las respuestas `4xx` quedan fuera del conteo.
+- **Respuesta al cliente:** Un token rechazado recibe `401`. Identity indisponible o un circuito abierto devuelve `503 IDENTITY_UNAVAILABLE`. El directorio público puede consultarse sin resolver la identidad.
+
+Configura `ORGANIZATION_OIDC_ENABLED=true`, `ORGANIZATION_OIDC_ISSUER`, `ORGANIZATION_OIDC_PUBLIC_KEY` y `ORGANIZATION_IDENTITY_BASE_URL` para ejecutar ese modo localmente. La audiencia es configurable mediante `ORGANIZATION_OIDC_AUDIENCE`. El modo local anterior usa `JWT_SECRET` con OIDC deshabilitado.
+
+En AWS, publica la imagen de Organization con estos cambios, selecciona su etiqueta y activa `enable_organization_oidc = true` en el ambiente después de configurar Keycloak e `identity_oidc_public_key`. Terraform usa el ALB privado como destino de Identity y limita el acceso desde el grupo de seguridad de las tareas de Organization. Revisa el plan antes de aplicar.
+
+Para validar, entra desde el perfil a **My organizations**, registra una organización y comprueba que la primera cuenta figura como `OWNER`. Comprueba que una segunda cuenta obtiene `403` al intentar editar esa organización. Repite la prueba con las apps que se vayan a publicar.
+
 ## Maven
 
 Ejecuta estos comandos desde la raíz del repositorio:

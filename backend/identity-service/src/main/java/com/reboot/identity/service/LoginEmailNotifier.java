@@ -4,15 +4,24 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestTemplate;
 
 @Component
@@ -24,9 +33,15 @@ public class LoginEmailNotifier {
     private final boolean enabled;
     private final String webhookUrl;
     private final String webhookKey;
+    private final Executor executor;
+    private final CircuitBreaker circuitBreaker;
+    private final JdbcTemplate jdbc;
 
     public LoginEmailNotifier(
             RestTemplateBuilder builder,
+            @Qualifier("loginNotificationExecutor") Executor executor,
+            @Qualifier("loginWebhookCircuitBreaker") CircuitBreaker circuitBreaker,
+            JdbcTemplate jdbc,
             @Value("${n8n.login-webhook.enabled}") boolean enabled,
             @Value("${n8n.login-webhook.url}") String webhookUrl,
             @Value("${n8n.login-webhook.key}") String webhookKey) {
@@ -37,6 +52,11 @@ public class LoginEmailNotifier {
         this.enabled = enabled;
         this.webhookUrl = webhookUrl;
         this.webhookKey = webhookKey;
+        this.executor = executor;
+        this.circuitBreaker = circuitBreaker;
+        this.jdbc = jdbc;
+        circuitBreaker.getEventPublisher().onStateTransition(event ->
+                log.info("Login email webhook circuit: {}", event.getStateTransition()));
     }
 
     public void notifyLogin(String email, String fullName, String clientType) {
@@ -44,7 +64,55 @@ public class LoginEmailNotifier {
             return;
         }
 
+        Runnable notification = () -> submit(() -> send(email, fullName, clientType));
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    notification.run();
+                }
+            });
+        } else {
+            notification.run();
+        }
+    }
+
+    public void notifyOidcSession(String issuer, String sessionId, String email, String fullName) {
+        if (!enabled || !StringUtils.hasText(sessionId)) {
+            return;
+        }
+
+        submit(() -> {
+            int inserted = jdbc.update("""
+                    INSERT INTO oidc_login_notifications (issuer, session_id)
+                    VALUES (?, ?)
+                    ON CONFLICT (issuer, session_id) DO NOTHING
+                    """, issuer, sessionId);
+            if (inserted == 1) {
+                send(email, fullName, "No indicado");
+            }
+        });
+    }
+
+    private void submit(Runnable delivery) {
         try {
+            executor.execute(() -> {
+                try {
+                    delivery.run();
+                } catch (CallNotPermittedException ex) {
+                    log.debug("Login email webhook skipped because the circuit is open");
+                } catch (RuntimeException ex) {
+                    log.warn("Login email notification failed ({})", ex.getClass().getSimpleName());
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            log.warn("Login email notification skipped because the delivery queue is full");
+        }
+    }
+
+    private void send(String email, String fullName, String clientType) {
+        circuitBreaker.executeRunnable(() -> {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
             if (!webhookKey.isBlank()) {
@@ -59,10 +127,8 @@ public class LoginEmailNotifier {
 
             var response = restTemplate.postForEntity(webhookUrl, new HttpEntity<>(payload, headers), Void.class);
             if (!response.getStatusCode().is2xxSuccessful()) {
-                log.warn("Login email webhook returned HTTP {}", response.getStatusCode().value());
+                throw new IllegalStateException("Login email webhook did not return a successful status");
             }
-        } catch (RuntimeException ex) {
-            log.warn("Login email webhook failed ({})", ex.getClass().getSimpleName());
-        }
+        });
     }
 }

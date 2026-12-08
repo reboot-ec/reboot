@@ -14,11 +14,12 @@ export function saveProfileIntent(userId: string, intent: ProfileIntent) {
   }
 }
 
-export function getProfileIntent(userId: string): ProfileIntent {
+export function getProfileIntent(userId: string): ProfileIntent | null {
   try {
-    if (localStorage.getItem(`reboot.profileIntent.${userId}`) === 'representative') return 'representative';
+    const intent = localStorage.getItem(`reboot.profileIntent.${userId}`);
+    if (intent === 'citizen' || intent === 'representative') return intent;
   } catch {
-    // Default to the directory when storage is unavailable.
+    // The current session can continue with an in-memory preference.
   }
-  return 'citizen';
+  return null;
 }

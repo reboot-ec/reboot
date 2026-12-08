@@ -36,7 +36,8 @@ resource "aws_apigatewayv2_api" "http" {
   protocol_type = "HTTP"
 
   cors_configuration {
-    allow_origins = var.allow_origins
+    # API Gateway rejects the opaque Origin sent by file:// clients.
+    allow_origins = [for origin in var.allow_origins : origin if origin != "null"]
     allow_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
     allow_headers = [
       "Authorization",
@@ -61,6 +62,32 @@ resource "aws_apigatewayv2_integration" "alb" {
   connection_type        = "VPC_LINK"
   connection_id          = aws_apigatewayv2_vpc_link.main.id
   payload_format_version = "1.0"
+  request_parameters = {
+    "overwrite:path" = "$request.path"
+  }
+}
+
+resource "aws_apigatewayv2_route" "identity" {
+  api_id    = aws_apigatewayv2_api.http.id
+  route_key = "ANY /api/v1/identity"
+  target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
+}
+
+variable "enable_keycloak" {
+  type    = bool
+  default = false
+}
+
+resource "aws_apigatewayv2_route" "keycloak" {
+  for_each = toset(var.enable_keycloak ? [
+    "GET /realms/reboot",
+    "ANY /realms/reboot/{proxy+}",
+    "GET /resources/{proxy+}",
+  ] : [])
+
+  api_id    = aws_apigatewayv2_api.http.id
+  route_key = each.key
+  target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
 }
 
 resource "aws_apigatewayv2_route" "identity_proxy" {
@@ -97,6 +124,7 @@ resource "aws_apigatewayv2_stage" "default" {
   auto_deploy = true
 
   depends_on = [
+    aws_apigatewayv2_route.identity,
     aws_apigatewayv2_route.identity_proxy,
     aws_apigatewayv2_route.organizations,
     aws_apigatewayv2_route.organizations_proxy

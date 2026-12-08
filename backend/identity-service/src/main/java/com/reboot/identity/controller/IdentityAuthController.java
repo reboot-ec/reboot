@@ -1,5 +1,7 @@
 package com.reboot.identity.controller;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+
 import com.reboot.identity.dto.ApiMetaDto;
 import com.reboot.identity.dto.ApiResponseDto;
 import com.reboot.identity.dto.AuthResponseDto;
@@ -30,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@ConditionalOnProperty(name = "identity.oidc.enabled", havingValue = "false", matchIfMissing = true)
 @RequestMapping("/api/v1/identity")
 @Tag(name = "Identity authentication", description = "Registration, sign-in and session lifecycle")
 public class IdentityAuthController {

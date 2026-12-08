@@ -1,6 +1,14 @@
 output "ecs_cluster_name" {
   description = "Name of the ECS cluster."
-  value       = aws_ecs_cluster.main.name
+  value       = one(aws_ecs_cluster.main[*].name)
+}
+
+output "endpoint_security_group_id" {
+  value = one(aws_security_group.endpoints[*].id)
+}
+
+output "s3_prefix_list_id" {
+  value = one(aws_vpc_endpoint.s3[*].prefix_list_id)
 }
 
 output "identity_ecr_repository_url" {
@@ -20,18 +28,18 @@ output "ecs_tasks_security_group_id" {
 
 output "identity_service_name" {
   description = "Name of the Identity ECS service."
-  value       = aws_ecs_service.identity.name
+  value       = one(aws_ecs_service.identity[*].name)
 }
 
 output "organization_service_name" {
   description = "Name of the Organization ECS service."
-  value       = aws_ecs_service.organization.name
+  value       = one(aws_ecs_service.organization[*].name)
 }
 
 output "ecs_service_names" {
   description = "Names of the ECS services."
-  value = {
-    identity     = aws_ecs_service.identity.name
-    organization = aws_ecs_service.organization.name
-  }
+  value = var.deploy_ecs ? {
+    identity     = aws_ecs_service.identity[0].name
+    organization = aws_ecs_service.organization[0].name
+  } : null
 }

@@ -48,14 +48,32 @@ moved {
   to   = module.alb.aws_lb_listener_rule.organizations
 }
 
+resource "aws_security_group" "vpc_link" {
+  name   = "${var.project_name}-${var.environment}-vpc-link-sg"
+  vpc_id = module.networking.vpc_id
+}
+
+module "api_gateway" {
+  source                     = "../../modules/api-gateway"
+  project_name               = var.project_name
+  environment                = var.environment
+  private_subnet_ids         = module.networking.private_subnet_ids
+  vpc_link_security_group_id = aws_security_group.vpc_link.id
+  alb_security_group_id      = module.alb.alb_security_group_id
+  alb_listener_arn           = module.alb.http_listener_arn
+  enable_keycloak            = var.enable_keycloak
+  allow_origins              = local.web_cors_origins
+}
+
 module "alb" {
   source = "../../modules/alb"
 
-  project_name      = var.project_name
-  environment       = var.environment
-  vpc_id            = module.networking.vpc_id
-  vpc_cidr          = module.networking.vpc_cidr
-  public_subnet_ids = module.networking.public_subnet_ids
+  project_name               = var.project_name
+  environment                = var.environment
+  vpc_id                     = module.networking.vpc_id
+  vpc_cidr                   = module.networking.vpc_cidr
+  private_subnet_ids         = module.networking.private_subnet_ids
+  vpc_link_security_group_id = aws_security_group.vpc_link.id
 }
 
 module "identity_database" {
@@ -80,9 +98,10 @@ module "identity_database" {
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 
-  allowed_security_group_ids = [
-    module.ecs_services.ecs_tasks_security_group_id
-  ]
+  allowed_security_group_ids = concat(
+    [module.ecs_services.ecs_tasks_security_group_id],
+    var.bastion_instance_profile_name == null ? [] : [module.bastion.security_group_id]
+  )
 }
 
 # ORGANIZATION DATABASE
@@ -109,9 +128,10 @@ module "organization_database" {
   vpc_id     = module.networking.vpc_id
   subnet_ids = module.networking.private_subnet_ids
 
-  allowed_security_group_ids = [
-    module.ecs_services.ecs_tasks_security_group_id
-  ]
+  allowed_security_group_ids = concat(
+    [module.ecs_services.ecs_tasks_security_group_id],
+    var.bastion_instance_profile_name == null ? [] : [module.bastion.security_group_id]
+  )
 }
 
 resource "aws_secretsmanager_secret" "jwt" {
@@ -145,12 +165,20 @@ module "ecs_services" {
   task_execution_role_arn = var.task_execution_role_arn
   force_delete_ecr        = var.disposable_environment
   desired_count           = var.ecs_desired_count
+  deploy_ecs              = var.deploy_ecs
   private_aws_endpoints = {
     s3_route_table_ids = [module.networking.private_route_table_id]
   }
 
-  identity_image_tag     = var.identity_image_tag
-  organization_image_tag = var.organization_image_tag
+  identity_image_tag       = var.identity_image_tag
+  organization_image_tag   = var.organization_image_tag
+  identity_oidc_issuer     = local.keycloak_issuer
+  identity_oidc_public_key = var.identity_oidc_public_key
+  organization_oidc = var.enable_organization_oidc ? {
+    issuer            = local.keycloak_issuer
+    public_key        = var.identity_oidc_public_key
+    identity_base_url = "http://${module.alb.alb_dns_name}"
+  } : null
 
   identity_datasource_url      = "jdbc:postgresql://${module.identity_database.endpoint}:${module.identity_database.port}/identity_db"
   identity_datasource_username = "identity_admin"
@@ -167,7 +195,7 @@ module "ecs_services" {
     secret_arn        = var.n8n_webhook_key_secret_arn
     security_group_id = module.n8n[0].security_group_id
   } : null
-  cors_allowed_origins = distinct(concat(var.cors_allowed_origins, [local.web_url]))
+  cors_allowed_origins = local.web_cors_origins
 }
 
 moved {
@@ -179,13 +207,15 @@ module "n8n" {
   count  = var.enable_n8n ? 1 : 0
   source = "../../modules/n8n"
 
-  vpc_id                = module.networking.vpc_id
-  public_subnet_id      = module.networking.public_subnet_ids[0]
-  allowed_ssh_cidr      = var.n8n_admin_cidr
-  key_name              = var.n8n_key_name
-  instance_profile_name = var.n8n_instance_profile_name
-  allocate_elastic_ip   = true
-  allow_direct_editor   = var.n8n_allow_direct_editor
+  vpc_id                    = module.networking.vpc_id
+  public_subnet_id          = module.networking.public_subnet_ids[0]
+  allowed_ssh_cidr          = var.n8n_admin_cidr
+  key_name                  = var.n8n_key_name
+  instance_profile_name     = var.n8n_instance_profile_name
+  allocate_elastic_ip       = true
+  allow_direct_editor       = var.n8n_allow_direct_editor
+  bastion_security_group_id = var.bastion_instance_profile_name == null ? null : module.bastion.security_group_id
+  use_bastion               = var.bastion_instance_profile_name != null
   webhook_access = {
     security_group_id = module.ecs_services.ecs_tasks_security_group_id
   }

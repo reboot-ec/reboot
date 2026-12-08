@@ -1,5 +1,7 @@
 package com.reboot.identity.service.impl;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+
 import com.reboot.identity.model.Permission;
 import com.reboot.identity.model.Role;
 import com.reboot.identity.model.User;
@@ -24,6 +26,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Service
+@ConditionalOnProperty(name = "identity.oidc.enabled", havingValue = "false", matchIfMissing = true)
 public class JwtServiceImpl implements JwtService {
 
     private static final Logger log = LoggerFactory.getLogger(JwtServiceImpl.class);
