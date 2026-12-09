@@ -155,6 +155,7 @@ resource "aws_security_group" "tasks" {
   name        = each.key == "identity" ? "${var.project_name}-${var.environment}-ecs-tasks-sg" : "${var.project_name}-${var.environment}-${each.key}-tasks-sg"
   description = "Security group for the ${each.key} ECS service."
   vpc_id      = var.vpc_id
+  egress      = []
 
   tags = {
     Name        = each.key == "identity" ? "${var.project_name}-${var.environment}-ecs-tasks-sg" : "${var.project_name}-${var.environment}-${each.key}-tasks-sg"
