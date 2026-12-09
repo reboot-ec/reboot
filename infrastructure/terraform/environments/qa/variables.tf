@@ -187,10 +187,24 @@ variable "ecs_desired_count" {
   }
 }
 
+variable "ecs_log_retention_days" {
+  description = "CloudWatch retention period for ECS service logs in QA."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365], var.ecs_log_retention_days)
+    error_message = "Use a CloudWatch Logs retention period supported by AWS."
+  }
+}
+
 variable "service_overrides" {
   description = "Per-service overrides and additional service definitions. New keys are matched to additional database configuration."
   type = map(object({
     enabled           = optional(bool)
+    image_ready       = optional(bool)
+    start_stopped     = optional(bool)
+    routes_enabled    = optional(bool)
     container_name    = optional(string)
     port              = optional(number)
     cpu               = optional(number)
@@ -214,6 +228,16 @@ variable "service_overrides" {
       ) &&
       (
         contains(["identity", "organization"], name) ||
+        !try(service.routes_enabled == true, false) ||
+        (
+          try(service.enabled != false, true) &&
+          try(service.image_ready == true, false) &&
+          try(service.start_stopped == false, false) &&
+          try(service.desired_count > 0, false)
+        )
+      ) &&
+      (
+        contains(["identity", "organization"], name) ||
         (
           try(
             service.port > 0 &&
@@ -231,7 +255,7 @@ variable "service_overrides" {
         )
       )
     ])
-    error_message = "Keep Identity and Organization enabled, reserve listener priority 60 for Keycloak, and provide valid configuration for new services."
+    error_message = "Keep Identity and Organization enabled, reserve listener priority 60 for Keycloak, and require a ready, running service with positive desired count before enabling its API route."
   }
 }
 
@@ -240,6 +264,7 @@ variable "additional_database_configs" {
   type = map(object({
     database_name           = string
     master_username         = string
+    application_username    = string
     instance_class          = optional(string)
     allocated_storage       = optional(number)
     max_allocated_storage   = optional(number)
@@ -252,10 +277,12 @@ variable "additional_database_configs" {
     condition = alltrue([for name, database in var.additional_database_configs :
       can(regex("^[a-z0-9][a-z0-9-]*$", name)) &&
       !contains(["identity", "organization", "keycloak"], name) &&
-      trimspace(database.database_name) != "" &&
-      trimspace(database.master_username) != ""
+      can(regex("^[a-z][a-z0-9_]{0,62}$", database.database_name)) &&
+      can(regex("^[A-Za-z][A-Za-z0-9_]{0,15}$", database.master_username)) &&
+      can(regex("^[A-Za-z][A-Za-z0-9_]{0,15}$", database.application_username)) &&
+      database.master_username != database.application_username
     ])
-    error_message = "Each additional database must use a new service key, database name, and username."
+    error_message = "Each additional database must match a service key and use valid, distinct administrator and application usernames."
   }
 }
 
@@ -273,5 +300,25 @@ variable "additional_database_passwords" {
       ])
     )
     error_message = "Provide exactly one additional database password for each additional database configuration."
+  }
+}
+
+variable "additional_database_application_passwords" {
+  description = "Sensitive application database passwords keyed to additional_database_configs."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = (
+      length(nonsensitive(keys(var.additional_database_application_passwords))) == length(var.additional_database_configs) &&
+      alltrue([for name in nonsensitive(keys(var.additional_database_application_passwords)) :
+        contains(keys(var.additional_database_configs), name)
+      ]) &&
+      alltrue([for password in nonsensitive(values(var.additional_database_application_passwords)) :
+        length(password) >= 32 && length(password) <= 128
+      ])
+    )
+    error_message = "Provide one 32-128 character application password for each additional database configuration."
   }
 }

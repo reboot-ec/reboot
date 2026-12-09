@@ -11,7 +11,7 @@ terraform {
 
 locals {
   deployable_services = var.deploy_ecs ? {
-    for name, service in var.services : name => service if service.enabled
+    for name, service in var.services : name => service if service.enabled && service.image_ready
   } : {}
 
   service_environments = {
@@ -142,7 +142,7 @@ resource "aws_cloudwatch_log_group" "service" {
   for_each = var.services
 
   name              = "/ecs/${var.project_name}-${var.environment}-${each.key}-service"
-  retention_in_days = 7
+  retention_in_days = var.log_retention_days
 
   tags = {
     Environment = var.environment
@@ -326,7 +326,7 @@ resource "aws_ecs_service" "service" {
   cluster                           = aws_ecs_cluster.main[0].id
   task_definition                   = aws_ecs_task_definition.service[each.key].arn
   launch_type                       = "FARGATE"
-  desired_count                     = each.value.desired_count
+  desired_count                     = each.value.start_stopped ? 0 : each.value.desired_count
   platform_version                  = "1.4.0"
   health_check_grace_period_seconds = 90
 

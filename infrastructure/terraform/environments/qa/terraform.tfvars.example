@@ -1,6 +1,6 @@
 project_name = "reboot"
 environment  = "qa"
-deploy_ecs   = false # Set to true after publishing and selecting the ECS release images.
+deploy_ecs   = true # Keep existing Identity and Organization services managed; new services remain image-gated.
 
 aws_region = "us-east-1"
 
@@ -21,15 +21,62 @@ availability_zones = [
   "us-east-1b"
 ]
 
-db_instance_class       = "db.t4g.small"
-db_allocated_storage    = 30
+db_instance_class        = "db.t4g.small"
+db_allocated_storage     = 30
 db_max_allocated_storage = 60
 
 backup_retention_period = 7
 
 multi_az = false
 
-ecs_desired_count = 1
+ecs_desired_count      = 1
+ecs_log_retention_days = 7
+
+service_overrides = {
+  device = {
+    enabled           = true
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "device-service"
+    port              = 8083
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 1
+    image_tag         = "qa"
+    path_prefix       = "/api/v1/devices"
+    priority          = 30
+    health_check_path = "/actuator/health"
+  }
+  publication = {
+    enabled           = true
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "publication-service"
+    port              = 8084
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 1
+    image_tag         = "qa"
+    path_prefix       = "/api/v1/publications"
+    priority          = 40
+    health_check_path = "/actuator/health"
+  }
+}
+
+additional_database_configs = {
+  device = {
+    database_name        = "device_db"
+    master_username      = "device_admin"
+    application_username = "device_user"
+  }
+  publication = {
+    database_name        = "publication_db"
+    master_username      = "pub_admin"
+    application_username = "publication_user"
+  }
+}
 
 # Existing EC2 instance profile with AmazonSSMManagedInstanceCore.
 # bastion_instance_profile_name = "LabInstanceProfile"
@@ -60,4 +107,8 @@ cors_allowed_origins = [
 # enable_n8n_login_notifications = false
 # n8n_webhook_key_secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example"
 
-# Set TF_VAR_identity_db_password, TF_VAR_organization_db_password and TF_VAR_jwt_secret in the shell.
+# Provide database and application passwords through the approved secret store as
+# TF_VAR_additional_database_passwords and
+# TF_VAR_additional_database_application_passwords. Never place their values here.
+# Also set TF_VAR_identity_db_password, TF_VAR_organization_db_password and
+# TF_VAR_jwt_secret in the shell.

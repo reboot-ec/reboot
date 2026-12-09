@@ -3,6 +3,27 @@ output "ecs_cluster_name" {
   value       = one(aws_ecs_cluster.main[*].name)
 }
 
+output "configured_ecs_cluster_name" {
+  description = "Stable name assigned to the cluster when deploy_ecs is enabled."
+  value       = "${var.project_name}-${var.environment}-cluster"
+}
+
+output "service_names" {
+  description = "Configured service names keyed by service, whether or not ECS resources have been activated."
+  value = {
+    for name, service in var.services : name => "${var.project_name}-${var.environment}-${name}-service"
+    if service.enabled
+  }
+}
+
+output "task_definition_families" {
+  description = "Configured task definition family names keyed by enabled service."
+  value = {
+    for name, service in var.services : name => "${var.project_name}-${var.environment}-${name}-service"
+    if service.enabled
+  }
+}
+
 output "endpoint_security_group_id" {
   value = one(aws_security_group.endpoints[*].id)
 }
@@ -14,6 +35,21 @@ output "s3_prefix_list_id" {
 output "ecr_repository_urls" {
   description = "ECR repository URLs keyed by microservice name."
   value       = { for name, repository in aws_ecr_repository.service : name => repository.repository_url }
+}
+
+output "log_group_names" {
+  description = "CloudWatch log group names keyed by microservice name."
+  value       = { for name, log_group in aws_cloudwatch_log_group.service : name => log_group.name }
+}
+
+output "task_definition_arns" {
+  description = "Task definition ARNs keyed by service when images are marked ready and ECS is enabled."
+  value       = { for name, task_definition in aws_ecs_task_definition.service : name => task_definition.arn }
+}
+
+output "service_target_desired_counts" {
+  description = "Configured active task counts keyed by microservice name, before any start-stopped override."
+  value       = { for name, service in var.services : name => service.desired_count }
 }
 
 output "identity_ecr_repository_url" {
