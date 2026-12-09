@@ -21,7 +21,7 @@ variable "vpc_id" {
 }
 
 variable "vpc_cidr" {
-  description = "VPC CIDR used to restrict task egress to data and directory services."
+  description = "VPC CIDR used to restrict optional directory-service egress."
   type        = string
 }
 
@@ -40,14 +40,64 @@ variable "alb_security_group_id" {
   type        = string
 }
 
-variable "identity_target_group_arn" {
-  description = "ARN of the Identity service target group."
-  type        = string
+variable "target_group_arns" {
+  description = "ALB target group ARNs keyed by microservice name."
+  type        = map(string)
 }
 
-variable "organization_target_group_arn" {
-  description = "ARN of the Organization service target group."
-  type        = string
+variable "database_security_group_ids" {
+  description = "Database security group IDs keyed by microservice name."
+  type        = map(string)
+}
+
+variable "service_network" {
+  description = "Network-facing configuration keyed by microservice name, independent of container runtime settings."
+  type = map(object({
+    port = number
+  }))
+
+  validation {
+    condition     = alltrue([for service in values(var.service_network) : service.port > 0])
+    error_message = "Each service network entry must use a positive application port."
+  }
+}
+
+variable "services" {
+  description = "Independent ECS, ECR and container configuration keyed by microservice name."
+  type = map(object({
+    enabled           = bool
+    container_name    = string
+    port              = number
+    cpu               = number
+    memory            = number
+    desired_count     = number
+    image_tag         = string
+    path_prefix       = string
+    priority          = number
+    health_check_path = string
+    environment       = map(string)
+    secrets           = map(string)
+  }))
+
+  validation {
+    condition = (
+      length(distinct([for service in values(var.services) : service.priority])) == length(var.services) &&
+      alltrue([for name, service in var.services :
+        can(regex("^[a-z0-9][a-z0-9-]*$", name)) &&
+        service.port > 0 &&
+        service.cpu > 0 &&
+        service.memory > 0 &&
+        service.desired_count >= 0 &&
+        floor(service.desired_count) == service.desired_count &&
+        can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", service.image_tag)) &&
+        startswith(service.path_prefix, "/api/v1/") &&
+        !endswith(service.path_prefix, "/") &&
+        service.priority > 0 &&
+        startswith(service.health_check_path, "/")
+      ])
+    )
+    error_message = "Services need valid names, ports, task sizes, image tags, unique priorities, versioned paths, and absolute health-check paths."
+  }
 }
 
 variable "task_execution_role_arn" {
@@ -59,53 +109,6 @@ variable "task_role_arn" {
   description = "Existing ECS task role ARN, such as the AWS Academy LabRole."
   type        = string
   default     = null
-}
-
-variable "identity_oidc_issuer" {
-  description = "Public HTTPS Keycloak issuer passed to the Identity task when configured."
-  type        = string
-  default     = null
-}
-
-variable "identity_oidc_public_key" {
-  description = "Base64 RSA public key or X.509 certificate used when Identity cannot reach the public JWKS endpoint."
-  type        = string
-  default     = null
-}
-
-variable "organization_oidc" {
-  description = "Keycloak settings and private Identity origin for Organization."
-  type = object({
-    issuer            = string
-    public_key        = string
-    identity_base_url = string
-  })
-  default = null
-
-  validation {
-    condition     = var.organization_oidc == null || try(startswith(var.organization_oidc.issuer, "https://") && trimspace(var.organization_oidc.public_key) != "", false)
-    error_message = "Organization OIDC requires Keycloak and a pinned public signing certificate."
-  }
-}
-
-variable "identity_image_tag" {
-  description = "Explicit image tag to deploy for Identity (for example v1.2.3 or qa); no floating default is used."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", var.identity_image_tag))
-    error_message = "identity_image_tag must be a valid Docker image tag of at most 128 characters."
-  }
-}
-
-variable "organization_image_tag" {
-  description = "Explicit image tag to deploy for Organization (for example v1.2.3 or qa); no floating default is used."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", var.organization_image_tag))
-    error_message = "organization_image_tag must be a valid Docker image tag of at most 128 characters."
-  }
 }
 
 variable "identity_datasource_url" {
@@ -141,6 +144,33 @@ variable "organization_db_secret_arn" {
 variable "jwt_secret_arn" {
   description = "Secrets Manager ARN containing the JWT secret value."
   type        = string
+}
+
+variable "identity_oidc_issuer" {
+  description = "Public HTTPS Keycloak issuer passed to the Identity task when configured."
+  type        = string
+  default     = null
+}
+
+variable "identity_oidc_public_key" {
+  description = "Base64 RSA public key or X.509 certificate used when Identity cannot reach the public JWKS endpoint."
+  type        = string
+  default     = null
+}
+
+variable "organization_oidc" {
+  description = "Keycloak settings and private Identity origin for Organization."
+  type = object({
+    issuer            = string
+    public_key        = string
+    identity_base_url = string
+  })
+  default = null
+
+  validation {
+    condition     = var.organization_oidc == null || try(startswith(var.organization_oidc.issuer, "https://") && trimspace(var.organization_oidc.public_key) != "", false)
+    error_message = "Organization OIDC requires Keycloak and a pinned public signing certificate."
+  }
 }
 
 variable "ad_bind_password_secret_arn" {
@@ -189,10 +219,10 @@ variable "force_delete_ecr" {
   default     = false
 }
 
-variable "desired_count" {
-  description = "Number of running tasks per ECS service."
-  type        = number
-  default     = 1
+variable "deploy_ecs" {
+  description = "Create the ECS cluster and deploy services enabled in the service map."
+  type        = bool
+  default     = false
 }
 
 variable "identity_mail_health_enabled" {

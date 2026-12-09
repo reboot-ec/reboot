@@ -67,12 +67,6 @@ resource "aws_apigatewayv2_integration" "alb" {
   }
 }
 
-resource "aws_apigatewayv2_route" "identity" {
-  api_id    = aws_apigatewayv2_api.http.id
-  route_key = "ANY /api/v1/identity"
-  target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
-}
-
 variable "enable_keycloak" {
   type    = bool
   default = false
@@ -90,22 +84,40 @@ resource "aws_apigatewayv2_route" "keycloak" {
   target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
 }
 
-resource "aws_apigatewayv2_route" "identity_proxy" {
+resource "aws_apigatewayv2_route" "service_root" {
+  for_each = var.service_routes
+
   api_id    = aws_apigatewayv2_api.http.id
-  route_key = "ANY /api/v1/identity/{proxy+}"
+  route_key = "ANY ${each.value}"
   target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
 }
 
-resource "aws_apigatewayv2_route" "organizations" {
+resource "aws_apigatewayv2_route" "service_proxy" {
+  for_each = var.service_routes
+
   api_id    = aws_apigatewayv2_api.http.id
-  route_key = "ANY /api/v1/organizations"
+  route_key = "ANY ${trimsuffix(each.value, "/")}/{proxy+}"
   target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
 }
 
-resource "aws_apigatewayv2_route" "organizations_proxy" {
-  api_id    = aws_apigatewayv2_api.http.id
-  route_key = "ANY /api/v1/organizations/{proxy+}"
-  target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
+moved {
+  from = aws_apigatewayv2_route.identity
+  to   = aws_apigatewayv2_route.service_root["identity"]
+}
+
+moved {
+  from = aws_apigatewayv2_route.identity_proxy
+  to   = aws_apigatewayv2_route.service_proxy["identity"]
+}
+
+moved {
+  from = aws_apigatewayv2_route.organizations
+  to   = aws_apigatewayv2_route.service_root["organization"]
+}
+
+moved {
+  from = aws_apigatewayv2_route.organizations_proxy
+  to   = aws_apigatewayv2_route.service_proxy["organization"]
 }
 
 resource "aws_cloudwatch_log_group" "api_access" {
@@ -124,10 +136,9 @@ resource "aws_apigatewayv2_stage" "default" {
   auto_deploy = true
 
   depends_on = [
-    aws_apigatewayv2_route.identity,
-    aws_apigatewayv2_route.identity_proxy,
-    aws_apigatewayv2_route.organizations,
-    aws_apigatewayv2_route.organizations_proxy
+    aws_apigatewayv2_route.service_root,
+    aws_apigatewayv2_route.service_proxy,
+    aws_apigatewayv2_route.keycloak
   ]
 
   access_log_settings {

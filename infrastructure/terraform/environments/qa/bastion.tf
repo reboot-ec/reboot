@@ -12,12 +12,12 @@ module "bastion" {
   instance_profile_name = var.bastion_instance_profile_name
   private_routes = merge({
     identity = {
-      security_group_id = module.identity_database.security_group_id
-      port              = module.identity_database.port
+      security_group_id = module.databases["identity"].security_group_id
+      port              = module.databases["identity"].port
     }
     organization = {
-      security_group_id = module.organization_database.security_group_id
-      port              = module.organization_database.port
+      security_group_id = module.databases["organization"].security_group_id
+      port              = module.databases["organization"].port
     }
     }, var.enable_n8n ? {
     n8n = {

@@ -25,12 +25,18 @@ output "http_listener_arn" {
 
 output "identity_target_group_arn" {
   description = "ARN of the Identity service target group."
-  value       = aws_lb_target_group.identity.arn
-  depends_on  = [aws_lb_listener_rule.identity]
+  value       = aws_lb_target_group.service["identity"].arn
+  depends_on  = [aws_lb_listener_rule.service]
 }
 
 output "organization_target_group_arn" {
   description = "ARN of the Organization service target group."
-  value       = aws_lb_target_group.organization.arn
-  depends_on  = [aws_lb_listener_rule.organizations]
+  value       = aws_lb_target_group.service["organization"].arn
+  depends_on  = [aws_lb_listener_rule.service]
+}
+
+output "target_group_arns" {
+  description = "Target group ARNs keyed by microservice name."
+  value       = { for name, target_group in aws_lb_target_group.service : name => target_group.arn }
+  depends_on  = [aws_lb_listener_rule.service]
 }

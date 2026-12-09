@@ -30,26 +30,6 @@ resource "aws_vpc_security_group_ingress_rule" "from_vpc_link" {
   description                  = var.public_subnet_ids == null ? "Allow HTTP traffic from the API Gateway VPC Link." : "Allow public HTTP traffic."
 }
 
-resource "aws_vpc_security_group_egress_rule" "to_identity" {
-  count             = var.public_subnet_ids == null ? 1 : 0
-  security_group_id = aws_security_group.internal_alb.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 8081
-  to_port           = 8081
-  ip_protocol       = "tcp"
-  description       = "Allow HTTP traffic to the Identity service."
-}
-
-resource "aws_vpc_security_group_egress_rule" "to_organization" {
-  count             = var.public_subnet_ids == null ? 1 : 0
-  security_group_id = aws_security_group.internal_alb.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 8082
-  to_port           = 8082
-  ip_protocol       = "tcp"
-  description       = "Allow HTTP traffic to the Organization service."
-}
-
 locals {
   alb_name = substr("${var.project_name}-${var.environment}-${var.public_subnet_ids == null ? "internal" : "public"}-alb", 0, 32)
 }
@@ -67,16 +47,18 @@ resource "aws_lb" "internal" {
   }
 }
 
-resource "aws_lb_target_group" "identity" {
-  name        = substr("${var.project_name}-${var.environment}-identity-tg", 0, 32)
-  port        = 8081
+resource "aws_lb_target_group" "service" {
+  for_each = var.services
+
+  name        = substr("${var.project_name}-${var.environment}-${each.key}-tg", 0, 32)
+  port        = each.value.port
   protocol    = "HTTP"
   vpc_id      = var.vpc_id
   target_type = "ip"
 
   health_check {
     enabled             = true
-    path                = "/actuator/health"
+    path                = each.value.health_check_path
     protocol            = "HTTP"
     interval            = 15
     timeout             = 5
@@ -86,31 +68,7 @@ resource "aws_lb_target_group" "identity" {
   }
 
   tags = {
-    Name        = "${var.project_name}-${var.environment}-identity-tg"
-    Environment = var.environment
-  }
-}
-
-resource "aws_lb_target_group" "organization" {
-  name        = substr("${var.project_name}-${var.environment}-organization-tg", 0, 32)
-  port        = 8082
-  protocol    = "HTTP"
-  vpc_id      = var.vpc_id
-  target_type = "ip"
-
-  health_check {
-    enabled             = true
-    path                = "/actuator/health"
-    protocol            = "HTTP"
-    interval            = 15
-    timeout             = 5
-    healthy_threshold   = 2
-    unhealthy_threshold = 3
-    matcher             = "200"
-  }
-
-  tags = {
-    Name        = "${var.project_name}-${var.environment}-organization-tg"
+    Name        = "${var.project_name}-${var.environment}-${each.key}-tg"
     Environment = var.environment
   }
 }
@@ -136,55 +94,45 @@ resource "aws_lb_listener" "http" {
   }
 }
 
-resource "aws_lb_listener_rule" "identity" {
+resource "aws_lb_listener_rule" "service" {
+  for_each = var.services
+
   listener_arn = aws_lb_listener.http.arn
-  priority     = 10
+  priority     = each.value.priority
 
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.identity.arn
+    target_group_arn = aws_lb_target_group.service[each.key].arn
   }
 
   condition {
     path_pattern {
-      values = ["/api/v1/identity", "/api/v1/identity/*"]
+      values = [each.value.path_prefix, "${trimsuffix(each.value.path_prefix, "/")}/*"]
     }
   }
 
   tags = {
-    Name        = "${var.project_name}-${var.environment}-identity-route"
+    Name        = "${var.project_name}-${var.environment}-${each.key}-route"
     Environment = var.environment
   }
 }
 
-resource "aws_lb_listener_rule" "organizations" {
-  listener_arn = aws_lb_listener.http.arn
-  priority     = 20
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.organization.arn
-  }
-
-  condition {
-    path_pattern {
-      values = ["/api/v1/organizations", "/api/v1/organizations/*"]
-    }
-  }
-
-  tags = {
-    Name        = "${var.project_name}-${var.environment}-organizations-route"
-    Environment = var.environment
-  }
-}
-
-
 moved {
-  from = aws_vpc_security_group_egress_rule.to_identity
-  to   = aws_vpc_security_group_egress_rule.to_identity[0]
+  from = aws_lb_target_group.identity
+  to   = aws_lb_target_group.service["identity"]
 }
 
 moved {
-  from = aws_vpc_security_group_egress_rule.to_organization
-  to   = aws_vpc_security_group_egress_rule.to_organization[0]
+  from = aws_lb_target_group.organization
+  to   = aws_lb_target_group.service["organization"]
+}
+
+moved {
+  from = aws_lb_listener_rule.identity
+  to   = aws_lb_listener_rule.service["identity"]
+}
+
+moved {
+  from = aws_lb_listener_rule.organizations
+  to   = aws_lb_listener_rule.service["organization"]
 }

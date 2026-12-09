@@ -43,3 +43,22 @@ variable "allow_origins" {
     error_message = "Configure at least one CORS origin supported by API Gateway."
   }
 }
+
+variable "service_routes" {
+  description = "Explicit API path prefixes keyed by microservice name."
+  type        = map(string)
+
+  validation {
+    condition = (
+      length(distinct(values(var.service_routes))) == length(var.service_routes) &&
+      alltrue([for path in values(var.service_routes) :
+        startswith(path, "/api/v1/") &&
+        !endswith(path, "/") &&
+        alltrue([for other_path in values(var.service_routes) :
+          path == other_path || !startswith(other_path, "${path}/")
+        ])
+      ])
+    )
+    error_message = "Service API routes must be unique, versioned absolute paths without a trailing slash."
+  }
+}

@@ -15,12 +15,12 @@ output "private_subnet_ids" {
 
 output "identity_database_endpoint" {
   description = "Identity PostgreSQL endpoint."
-  value       = module.identity_database.endpoint
+  value       = module.databases["identity"].endpoint
 }
 
 output "organization_database_endpoint" {
   description = "Organization PostgreSQL endpoint."
-  value       = module.organization_database.endpoint
+  value       = module.databases["organization"].endpoint
 }
 output "alb_dns_name" {
   description = "Private DNS name of the internal application load balancer."
@@ -36,6 +36,10 @@ output "organization_target_group_arn" {
   description = "ARN of the Organization service target group for container registration."
   value       = module.alb.organization_target_group_arn
 }
+output "service_target_group_arns" {
+  description = "ALB target group ARNs keyed by microservice name."
+  value       = module.alb.target_group_arns
+}
 
 output "ecs_cluster_name" {
   description = "Name of the ECS cluster."
@@ -50,6 +54,20 @@ output "identity_ecr_repository_url" {
 output "organization_ecr_repository_url" {
   description = "URL of the Organization ECR repository."
   value       = module.ecs_services.organization_ecr_repository_url
+}
+output "service_ecr_repository_urls" {
+  description = "ECR repository URLs keyed by microservice name."
+  value       = module.ecs_services.ecr_repository_urls
+}
+
+output "service_security_group_ids" {
+  description = "ECS task security group IDs keyed by microservice name."
+  value       = module.ecs_services.service_security_group_ids
+}
+
+output "database_endpoints" {
+  description = "Private PostgreSQL endpoints keyed by microservice name."
+  value       = { for name, database in module.databases : name => database.endpoint }
 }
 
 output "n8n_url" {
