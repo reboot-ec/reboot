@@ -172,13 +172,102 @@ variable "enable_n8n" {
 }
 
 variable "ecs_desired_count" {
-  description = "Task count per service. Set to zero for initial provisioning before pushing images."
+  description = "Base task count per service. Set to zero for initial provisioning before pushing images."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
     condition     = var.ecs_desired_count >= 0 && floor(var.ecs_desired_count) == var.ecs_desired_count
     error_message = "The task count must be a non-negative integer."
+  }
+}
+
+variable "service_overrides" {
+  description = "Per-service overrides and additional service definitions. New keys are matched to additional database configuration."
+  type = map(object({
+    enabled           = optional(bool)
+    container_name    = optional(string)
+    port              = optional(number)
+    cpu               = optional(number)
+    memory            = optional(number)
+    desired_count     = optional(number)
+    image_tag         = optional(string)
+    path_prefix       = optional(string)
+    priority          = optional(number)
+    health_check_path = optional(string)
+    environment       = optional(map(string), {})
+    secrets           = optional(map(string), {})
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([for name, service in var.service_overrides :
+      (
+        (contains(["identity", "organization"], name) || try(service.port != null, false)) &&
+        (!contains(["identity", "organization"], name) || try(service.enabled != false, true)) &&
+        try(service.priority == null || service.priority != 60, true)
+      ) &&
+      (
+        contains(["identity", "organization"], name) ||
+        (
+          try(
+            service.port > 0 &&
+            service.cpu > 0 &&
+            service.memory > 0 &&
+            service.desired_count >= 0 &&
+            floor(service.desired_count) == service.desired_count &&
+            can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", service.image_tag)) &&
+            startswith(service.path_prefix, "/api/v1/") &&
+            !endswith(service.path_prefix, "/") &&
+            service.priority > 0 &&
+            startswith(service.health_check_path, "/"),
+            false
+          )
+        )
+      )
+    ])
+    error_message = "Keep Identity and Organization enabled, reserve listener priority 60 for Keycloak, and provide valid configuration for new services."
+  }
+}
+
+variable "additional_database_configs" {
+  description = "Independent PostgreSQL configuration for services beyond Identity and Organization."
+  type = map(object({
+    database_name           = string
+    master_username         = string
+    instance_class          = optional(string)
+    allocated_storage       = optional(number)
+    max_allocated_storage   = optional(number)
+    backup_retention_period = optional(number)
+    multi_az                = optional(bool)
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([for name, database in var.additional_database_configs :
+      can(regex("^[a-z0-9][a-z0-9-]*$", name)) &&
+      !contains(["identity", "organization", "keycloak"], name) &&
+      trimspace(database.database_name) != "" &&
+      trimspace(database.master_username) != ""
+    ])
+    error_message = "Each additional database must use a new service key, database name, and username."
+  }
+}
+
+variable "additional_database_passwords" {
+  description = "Sensitive database passwords keyed to additional_database_configs."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = (
+      length(nonsensitive(keys(var.additional_database_passwords))) == length(var.additional_database_configs) &&
+      alltrue([for name in nonsensitive(keys(var.additional_database_passwords)) :
+        contains(keys(var.additional_database_configs), name)
+      ])
+    )
+    error_message = "Provide exactly one additional database password for each additional database configuration."
   }
 }
 

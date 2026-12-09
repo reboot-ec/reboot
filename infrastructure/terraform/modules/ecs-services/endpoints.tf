@@ -6,11 +6,11 @@ resource "aws_security_group" "endpoints" {
   vpc_id      = var.vpc_id
 }
 
-resource "aws_vpc_security_group_ingress_rule" "endpoints_from_tasks" {
-  count = length(aws_security_group.endpoints)
+resource "aws_vpc_security_group_ingress_rule" "endpoints_from_services" {
+  for_each = var.private_aws_endpoints == null ? {} : var.service_network
 
-  security_group_id            = aws_security_group.endpoints[count.index].id
-  referenced_security_group_id = aws_security_group.tasks.id
+  security_group_id            = aws_security_group.endpoints[0].id
+  referenced_security_group_id = aws_security_group.tasks[each.key].id
   ip_protocol                  = "tcp"
   from_port                    = 443
   to_port                      = 443
@@ -40,32 +40,37 @@ resource "aws_vpc_endpoint" "s3" {
   route_table_ids   = var.private_aws_endpoints.s3_route_table_ids
 }
 
-resource "aws_vpc_security_group_egress_rule" "tasks_to_endpoints" {
-  count = length(aws_security_group.endpoints)
+resource "aws_vpc_security_group_egress_rule" "services_to_endpoints" {
+  for_each = var.private_aws_endpoints == null ? {} : var.service_network
 
-  security_group_id            = aws_security_group.tasks.id
-  referenced_security_group_id = aws_security_group.endpoints[count.index].id
+  security_group_id            = aws_security_group.tasks[each.key].id
+  referenced_security_group_id = aws_security_group.endpoints[0].id
   ip_protocol                  = "tcp"
   from_port                    = 443
   to_port                      = 443
 }
 
-resource "aws_vpc_security_group_egress_rule" "tasks_to_s3" {
-  count = length(aws_vpc_endpoint.s3)
+resource "aws_vpc_security_group_egress_rule" "services_to_s3" {
+  for_each = var.private_aws_endpoints == null ? {} : var.service_network
 
-  security_group_id = aws_security_group.tasks.id
-  prefix_list_id    = aws_vpc_endpoint.s3[count.index].prefix_list_id
+  security_group_id = aws_security_group.tasks[each.key].id
+  prefix_list_id    = aws_vpc_endpoint.s3[0].prefix_list_id
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
 }
 
-resource "aws_vpc_security_group_egress_rule" "alb_to_tasks" {
-  for_each = toset(var.private_aws_endpoints == null ? [] : ["8081", "8082"])
+moved {
+  from = aws_vpc_security_group_ingress_rule.endpoints_from_tasks[0]
+  to   = aws_vpc_security_group_ingress_rule.endpoints_from_services["identity"]
+}
 
-  security_group_id            = var.alb_security_group_id
-  referenced_security_group_id = aws_security_group.tasks.id
-  ip_protocol                  = "tcp"
-  from_port                    = tonumber(each.key)
-  to_port                      = tonumber(each.key)
+moved {
+  from = aws_vpc_security_group_egress_rule.tasks_to_endpoints[0]
+  to   = aws_vpc_security_group_egress_rule.services_to_endpoints["identity"]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.tasks_to_s3[0]
+  to   = aws_vpc_security_group_egress_rule.services_to_s3["identity"]
 }
