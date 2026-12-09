@@ -1,0 +1,18 @@
+# Prod
+
+Prod usa `prod/terraform.tfstate` y la red `10.40.0.0/16` con los valores de ejemplo. RDS protege contra borrado y exige snapshot final por defecto. Los secretos tienen siete días de recuperación.
+
+## Capacidad en AWS Academy
+
+| Recurso | QA | Prod académico |
+|---|---:|---:|
+| Tareas Fargate por microservicio después de publicar imágenes | 1 | 2 |
+| Almacenamiento inicial por instancia RDS de aplicación | 30 GiB | 40 GiB |
+| Tope de autoescalado de almacenamiento por instancia RDS | 60 GiB | 80 GiB |
+| Retención de backups automatizados | 7 días | 14 días |
+
+Ambos ambientes usan `db.t4g.small`, RDS Single-AZ y la misma arquitectura de red y servicios. Con `deploy_ecs = false` se aprovisiona la base sin tareas. Dos tareas permiten demostrar replicación en Prod, pero la configuración mantiene RDS Single-AZ y carece de redundancia regional.
+
+Antes del plan de Prod, revisa **AWS Academy Learner Lab → Launch AWS Academy Learner Lab** y consulta los créditos restantes, las restricciones de servicios y las cuotas de la cuenta activa en `us-east-1`. Cuenta también los recursos de QA si ambos ambientes estarán activos a la vez. Si la cuota o el saldo no permiten dos tareas por microservicio, ajusta `ecs_desired_count = 1` para esa sesión y conserva el perfil de almacenamiento y respaldo de Prod según el presupuesto disponible.
+
+Usa `-Environment prod` con el [flujo de despliegue](../../README.md). Proporciona un rol ECS y secretos propios de Prod. En una migración, revisa el cambio de ALB y que las bases se conserven en el plan.
