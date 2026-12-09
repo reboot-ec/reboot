@@ -24,6 +24,44 @@ Antes de aplicar, el script verifica el ambiente del estado S3 y vuelve a compro
 
 Este flujo actualiza ECS mediante Terraform. Si el workflow de GitHub Actions existente actualiza ECS directamente, concilia esa automatización antes de alternar ambos mecanismos sobre el mismo ambiente.
 
+## Catálogo de servicios
+
+Los ambientes conservan un ECS Cluster, API Gateway HTTP API, VPC Link y ALB
+compartidos. El mapa `service_overrides` permite configurar, por servicio,
+puerto, CPU, memoria, cantidad deseada, imagen, prefijo API, prioridad del
+listener, health check, variables y referencias a secretos. Los módulos
+generan repositorio ECR, log group, target group, reglas y recursos ECS por
+servicio. Los outputs nuevos `service_ecr_repository_urls`,
+`service_target_group_arns` y `service_security_group_ids` exponen mapas
+indexados por servicio; los outputs antiguos de Identity y Organization se
+mantienen para compatibilidad con los clientes y GitHub Actions actuales.
+QA usa 1 tarea como base y Prod 2; las entradas de servicios nuevos heredan
+ese valor y cada servicio puede sobrescribirlo de forma independiente.
+
+Cada servicio debe tener una base y contraseña independientes. Agrega el
+mismo identificador a `service_overrides` y `additional_database_configs` en
+el archivo local no versionado del ambiente. Inyecta su password con
+`TF_VAR_additional_database_passwords`; no lo escribas en tfvars, el código
+ni los outputs. Consulta los README de los módulos [ECS](modules/ecs-services/README.md),
+[ALB](modules/alb/README.md), [API Gateway](modules/api-gateway/README.md) y
+[Database](modules/database/README.md).
+
+La configuración versionada sigue declarando solo Identity y Organization.
+Los ejemplos para una nueva entrada están documentados, pero no se agregaron
+Device, Publication ni otro servicio a los ambientes. Antes de activar uno,
+publica su imagen, revisa cuotas/costos, configura las variables/secretos y
+actualiza el build y la evidencia de promoción de [GitHub Actions](../../.github/workflows/ci.yml)
+y de `deploy.ps1`; ambos flujos de imagen actuales todavía enumeran Identity
+y Organization.
+
+Los `moved` blocks convierten recursos fijos y módulos nombrados a instancias
+indexadas sin cambiar nombres físicos. Antes de aplicar en QA o Prod, revisa
+un plan con el backend y estado correctos. Los cambios intencionales de esta
+refactorización son la separación del security group de Organization y la
+limitación de la salida del ALB a grupos/puertos de servicio; investiga
+cualquier reemplazo, eliminación o cambio adicional de bases, repositorios,
+targets, API, integración o VPC Link.
+
 ## Bastion con Session Manager
 
 El bastion no tiene puertos de entrada. La instancia usa HTTPS para registrarse en SSM. Usa AWS CLI y el plugin de Session Manager con una identidad autorizada para iniciar sesiones. Las APIs de AWS se administran con IAM. El bastion da acceso de red a los servicios privados.
