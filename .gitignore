@@ -34,6 +34,7 @@ build/
 .mvn/wrapper/maven-wrapper.jar
 *.class
 *.jar
+!frontend/mobile/android/gradle/wrapper/gradle-wrapper.jar
 *.war
 *.ear
 hs_err_pid*
@@ -96,6 +97,8 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+tfplan
+*.tfvars
 
 # Keep Terraform dependency lock files under version control.
 
@@ -119,3 +122,6 @@ coverage/
 .cache/
 .parcel-cache/
 release/
+# Configuración local del backend de Terraform
+backend.hcl
+!backend.hcl.example

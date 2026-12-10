@@ -52,6 +52,7 @@ jobs:
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
       frontend_clients: ${{ steps.clients.outputs.targets }}
+      organization_available: ${{ steps.availability.outputs.organization }}
       terraform: ${{ steps.filter.outputs.terraform }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -60,10 +61,16 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
         run: echo "all=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.scope.outputs.all != 'true'
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ steps.scope.outputs.all == 'true' && '1' || '0' }}
           persist-credentials: false
+      - name: Check whether Organization Service exists
+        id: availability
+        shell: bash
+        run: |
+          if [[ -f backend/organization-service/pom.xml ]]; then
+            echo "organization=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dorny/paths-filter@v3
         id: filter
         if: steps.scope.outputs.all != 'true'
@@ -115,12 +122,19 @@ jobs:
           ANDROID: ${{ steps.filter.outputs.android }}
         shell: bash
         run: |
-          targets=$(jq -cn --arg all "$ALL" --arg web "$WEB" --arg desktop "$DESKTOP" --arg android "$ANDROID" '
-            ($all == "true" or $web == "true") as $shared |
-            [if $shared then "web" else empty end,
-             if $shared or $desktop == "true" then "desktop" else empty end,
-             if $shared or $android == "true" then "android" else empty end]
-          ')
+          clients=()
+          if [[ -f frontend/package.json && -f frontend/package-lock.json ]]; then
+            if [[ -f frontend/web/package.json && ( "$ALL" == true || "$WEB" == true ) ]]; then
+              clients+=(web)
+            fi
+            if [[ -f frontend/desktop/package.json && ( "$ALL" == true || "$WEB" == true || "$DESKTOP" == true ) ]]; then
+              clients+=(desktop)
+            fi
+            if [[ -f frontend/mobile/package.json && ( "$ALL" == true || "$WEB" == true || "$ANDROID" == true ) ]]; then
+              clients+=(android)
+            fi
+          fi
+          targets=$(jq -cn '$ARGS.positional' --args "${clients[@]}")
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
 
@@ -153,7 +167,9 @@ jobs:
   organization:
     name: Organization Service
     needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true'
+    if: >-
+      needs.changes.outputs.organization_available == 'true' &&
+      (needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
