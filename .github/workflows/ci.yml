@@ -1,0 +1,970 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_client_artifacts:
+        description: Build and upload the Android APK and desktop installers
+        type: boolean
+        default: true
+      deploy_to_aws:
+        description: Deploy to AWS after CI passes
+        type: boolean
+        default: false
+      publish_qa_web:
+        description: Deploy and verify QA (disable only to seed QA images in ECR)
+        type: boolean
+        default: true
+      run_qa_load_tests:
+        description: Run advisory k6 smoke, load, and stress after a full QA deployment
+        type: boolean
+        default: false
+      target_env:
+        description: AWS deployment environment
+        type: choice
+        options:
+          - qa
+          - prod
+        default: qa
+      release_version:
+        description: Optional release version (for example, v1.0.0)
+        type: string
+        required: false
+      image_tag:
+        description: Optional additional Docker tag and ECS rollout override
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      all: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
+      identity: ${{ steps.filter.outputs.identity }}
+      organization: ${{ steps.filter.outputs.organization }}
+      frontend_clients: ${{ steps.clients.outputs.targets }}
+      terraform: ${{ steps.filter.outputs.terraform }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - name: Select full validation
+        id: scope
+        if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
+        run: echo "all=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.scope.outputs.all != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: steps.scope.outputs.all != 'true'
+        with:
+          base: ${{ github.ref }}
+          filters: |
+            shared:
+              - '.github/workflows/**'
+            identity:
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'mvnw'
+              - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
+              - '.dockerignore'
+              - 'backend/identity-service/**'
+            organization:
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'mvnw'
+              - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
+              - '.dockerignore'
+              - 'backend/organization-service/**'
+            web:
+              - '.npmrc'
+              - 'frontend/.npmrc'
+              - 'frontend/package.json'
+              - 'frontend/package-lock.json'
+              - 'frontend/eslint.config.*'
+              - 'frontend/tsconfig*.json'
+              - 'frontend/web/**'
+              - 'frontend/packages/**'
+            desktop:
+              - 'frontend/desktop/**'
+            android:
+              - 'frontend/mobile/**'
+            terraform:
+              - 'infrastructure/terraform/**'
+            e2e:
+              - 'tests/e2e/**'
+              - 'infrastructure/docker/**'
+              - '.dockerignore'
+              - '.env.example'
+      - name: Select affected clients
+        id: clients
+        env:
+          ALL: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
+          WEB: ${{ steps.filter.outputs.web }}
+          DESKTOP: ${{ steps.filter.outputs.desktop }}
+          ANDROID: ${{ steps.filter.outputs.android }}
+        shell: bash
+        run: |
+          targets=$(jq -cn --arg all "$ALL" --arg web "$WEB" --arg desktop "$DESKTOP" --arg android "$ANDROID" '
+            ($all == "true" or $web == "true") as $shared |
+            [if $shared then "web" else empty end,
+             if $shared or $desktop == "true" then "desktop" else empty end,
+             if $shared or $android == "true" then "android" else empty end]
+          ')
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
+
+  identity:
+    name: Identity Service
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Test and package Identity with Maven
+        run: bash ./mvnw -B -ntp -pl backend/identity-service -am verify
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-test-reports
+          path: |
+            backend/identity-service/target/surefire-reports/
+            backend/identity-service/target/failsafe-reports/
+          if-no-files-found: warn
+
+  organization:
+    name: Organization Service
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Test and package Organization with Maven
+        run: bash ./mvnw -B -ntp -pl backend/organization-service -am verify
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: organization-test-reports
+          path: |
+            backend/organization-service/target/surefire-reports/
+            backend/organization-service/target/failsafe-reports/
+          if-no-files-found: warn
+
+  e2e-tests:
+    name: Backend end-to-end tests
+    needs: changes
+    if: >-
+      needs.changes.outputs.all == 'true' ||
+      needs.changes.outputs.identity == 'true' ||
+      needs.changes.outputs.organization == 'true' ||
+      needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure temporary Compose credentials
+        shell: bash
+        run: |
+          umask 077
+          identity_password=$(openssl rand -hex 32)
+          organization_password=$(openssl rand -hex 32)
+          jwt_secret=$(openssl rand -hex 32)
+          echo "::add-mask::$identity_password"
+          echo "::add-mask::$organization_password"
+          echo "::add-mask::$jwt_secret"
+          compose_env="$RUNNER_TEMP/reboot-e2e.env"
+          echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
+          cat > "$compose_env" <<EOF
+          IDENTITY_DB_NAME=identity_db
+          IDENTITY_DB_USER=identity_user
+          IDENTITY_DB_PASSWORD=$identity_password
+          ORGANIZATION_DB_NAME=organization_db
+          ORGANIZATION_DB_USER=organization_user
+          ORGANIZATION_DB_PASSWORD=$organization_password
+          JWT_SECRET=$jwt_secret
+          EOF
+      - name: Start PostgreSQL and Spring services
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Wait for both services to report healthy
+        shell: bash
+        run: |
+          for port in 8081 8082; do
+            curl --fail --silent --show-error --max-time 5 \
+              --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
+              "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
+          done
+      - name: Run E2E suite
+        run: python tests/e2e/run.py
+      - name: Tear down Compose stack
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$COMPOSE_ENV_FILES" ]]; then
+            trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
+            docker compose down --volumes --remove-orphans
+          fi
+
+  frontend:
+    name: Frontend (${{ matrix.client }})
+    needs: changes
+    if: needs.changes.outputs.frontend_clients != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        client: ${{ fromJSON(needs.changes.outputs.frontend_clients) }}
+    runs-on: ubuntu-latest
+    env:
+      BUILD_CLIENT_ARTIFACTS: ${{
+        (github.event_name == 'workflow_dispatch' &&
+         (inputs.build_client_artifacts ||
+          (inputs.deploy_to_aws && (inputs.target_env == 'prod' || inputs.publish_qa_web)))) ||
+        (github.event_name == 'push' &&
+         (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main'))
+        }}
+      CLIENT_TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.target_env || (github.ref == 'refs/heads/main' && 'prod' || 'qa') }}
+    defaults:
+      run:
+        working-directory: ./frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Configure the API URL for client artifacts
+        if: matrix.client != 'web' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        env:
+          QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
+          PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
+        shell: bash
+        run: |
+          if [[ "$CLIENT_TARGET_ENV" == "prod" ]]; then
+            variable=PROD_API_BASE_URL
+          else
+            variable=QA_API_BASE_URL
+          fi
+          node - "$variable" <<'NODE'
+          const variable = process.argv[2];
+          const value = process.env[variable]?.trim();
+          const url = value && URL.parse(value);
+          if (!url || !['http:', 'https:'].includes(url.protocol) ||
+              url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+              url.port || /[\r\n]/.test(value)) {
+            console.error(`::error::Set repository variable ${variable} to the public API origin from the Terraform api_base_url output.`);
+            process.exit(1);
+          }
+          const { appendFileSync } = require('node:fs');
+          if (url.protocol !== 'https:') {
+            console.error('::error::Native Keycloak builds require an HTTPS API origin.');
+            process.exit(1);
+          }
+          appendFileSync(process.env.GITHUB_ENV, [
+            `VITE_API_BASE_URL=${url.origin}`,
+            `VITE_IDENTITY_OIDC_ISSUER=${url.origin}/realms/reboot`,
+            'VITE_IDENTITY_OIDC_CLIENT_ID=reboot-native',
+            '',
+          ].join('\n'));
+          NODE
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        if: matrix.client != 'android'
+        run: npm run lint
+      - name: Typecheck
+        if: matrix.client == 'web'
+        run: npm run typecheck
+      - name: Build Web
+        if: matrix.client == 'web'
+        run: npm run build --workspace=@reboot/web -- --mode s3
+      - name: Build Electron web assets
+        if: matrix.client == 'desktop'
+        run: npm run build --workspace=@reboot/web
+      - name: Package Electron for Linux
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS != 'true'
+        run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --dir
+      - name: Install Wine for Windows packaging
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 wine32
+      - name: Build Linux and Windows desktop installers
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --win --x64 --publish never
+      - name: Verify desktop installers and bundled API URL
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          appimages=(desktop/release/*.AppImage)
+          installers=(desktop/release/*.exe)
+          [[ ${#appimages[@]} -eq 1 && ${#installers[@]} -eq 1 ]]
+          file -b "${appimages[0]}" | grep -F 'ELF 64-bit'
+          file -b "${installers[0]}" | grep -F 'Nullsoft Installer'
+          [[ "$(od -An -tx1 -j8 -N3 "${appimages[0]}" | tr -d ' \n')" == 414902 ]]
+          for platform in linux-unpacked win-unpacked; do
+            web="desktop/release/$platform/resources/web-dist"
+            test -s "$web/index.html"
+            grep -F -l -- "$VITE_API_BASE_URL" "$web"/assets/*.js
+            grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
+          done
+      - name: Upload Linux AppImage
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-appimage
+          path: frontend/desktop/release/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Windows installer
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-nsis
+          path: frontend/desktop/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Sync Capacitor for CI
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS != 'true'
+        run: npm run sync --workspace=@reboot/mobile
+      - name: Set up Java for Android
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Build Android debug APK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: npm run build:mobile
+      - name: Verify APK signature, package ID and bundled API URL
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        shell: bash
+        run: |
+          apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$build_tools/apksigner" verify "$apk"
+          "$build_tools/aapt" dump badging "$apk" | grep -F "package: name='com.reboot.mobile'"
+          unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_API_BASE_URL" > /dev/null
+          unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
+      - name: Upload Android debug APK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: frontend/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  terraform:
+    name: Terraform format and validation
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TF_IN_AUTOMATION: 'true'
+    defaults:
+      run:
+        working-directory: infrastructure/terraform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+      - name: Initialize and validate Terraform directories
+        if: success() || failure()
+        shell: bash
+        run: |
+          mapfile -d '' -t directories < <(
+            find . -type d -name '.*' ! -path . -prune -o \
+              -type f \( -name '*.tf' -o -name '*.tf.json' \) -printf '%h\0' |
+              sort -zu
+          )
+          if (( ${#directories[@]} == 0 )); then
+            echo "::notice::No Terraform configurations found."
+          fi
+
+          status=0
+          for directory in "${directories[@]}"; do
+            echo "::group::Terraform $directory"
+            if ! terraform -chdir="$directory" init -backend=false -input=false -no-color ||
+               ! terraform -chdir="$directory" validate -no-color; then
+              echo "::error::Terraform validation failed in $directory."
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+  aws-ecr-ecs-deploy:
+    name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+    if: >-
+      !cancelled() && !failure() && needs.changes.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
+    needs: [changes, identity, organization, frontend, terraform, e2e-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    environment: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+    concurrency:
+      group: aws-ecr-ecs-${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+      cancel-in-progress: false
+    env:
+      AWS_PAGER: ''
+      TARGET_ENV: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
+      PUBLISH_WEB: ${{ github.event_name == 'push' || inputs.target_env == 'prod' || inputs.publish_qa_web }}
+      RUN_QA_LOAD_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_qa_load_tests }}
+      WEB_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
+      CHECK_CLIENT_API_URL: ${{ needs.changes.outputs.frontend_clients != '[]' }}
+      CLIENT_API_URL: ${{ (github.event_name == 'push' || inputs.target_env == 'qa') && vars.QA_API_BASE_URL || vars.PROD_API_BASE_URL }}
+      RELEASE_VERSION: ${{ inputs.release_version }}
+      IMAGE_TAG_OVERRIDE: ${{ inputs.image_tag }}
+      IDENTITY_REPOSITORY: ${{ vars.ECR_IDENTITY_REPOSITORY || format('reboot-{0}-identity-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ORGANIZATION_REPOSITORY: ${{ vars.ECR_ORGANIZATION_REPOSITORY || format('reboot-{0}-organization-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER || format('reboot-{0}-cluster', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      IDENTITY_SERVICE: ${{ vars.ECS_IDENTITY_SERVICE || format('reboot-{0}-identity-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+      ORGANIZATION_SERVICE: ${{ vars.ECS_ORGANIZATION_SERVICE || format('reboot-{0}-organization-service', github.event_name == 'push' && 'qa' || inputs.target_env) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check deployment inputs
+        env:
+          ACCESS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          SECRET_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" || -z "$SESSION_TOKEN" ]]; then
+            echo "::error::Set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN from the active AWS Academy lab."
+            exit 1
+          fi
+          if [[ "$TARGET_ENV" != qa && "$TARGET_ENV" != prod ]]; then
+            echo "::error::target_env must be qa or prod."
+            exit 1
+          fi
+          if [[ "$TARGET_ENV" == qa && "$PUBLISH_WEB" == true && "$GITHUB_REF" != refs/heads/qa ]]; then
+            echo "::error::Run the full QA deployment from the qa branch."
+            exit 1
+          fi
+          if [[ -n "$RELEASE_VERSION" && ( ! "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ${#RELEASE_VERSION} -gt 128 ) ]]; then
+            echo "::error::release_version must use vX.Y.Z format and fit within 128 characters."
+            exit 1
+          fi
+          if [[ -n "$IMAGE_TAG_OVERRIDE" && ! "$IMAGE_TAG_OVERRIDE" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::image_tag must be a valid Docker tag."
+            exit 1
+          fi
+      - name: Require QA evidence for this commit
+        if: env.TARGET_ENV == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=qa&head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '.workflow_runs[] | [.id, .run_attempt] | @tsv')
+          while IFS=$'\t' read -r run_id attempt; do
+            [[ -n "$run_id" ]] || continue
+            artifact="qa-release-$run_id-$attempt"
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$RUNNER_TEMP/$artifact"; then
+              manifest="$RUNNER_TEMP/$artifact/qa-release.json"
+              jq -e --arg sha "$GITHUB_SHA" '
+                .commit == $sha and
+                ([.identity, .organization] | all(type == "string" and test("^[a-z0-9.-]+/[a-z0-9/_-]+@sha256:[a-f0-9]{64}$")))
+              ' "$manifest" > /dev/null
+              echo "QA_RELEASE_MANIFEST=$manifest" >> "$GITHUB_ENV"
+              echo "Promoting the images verified in QA run $run_id (attempt $attempt)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "::error::No successful QA deployment with test evidence for commit $GITHUB_SHA."
+          exit 1
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Verify AWS lab session
+        shell: bash
+        run: |
+          if ! aws sts get-caller-identity > /dev/null; then
+            echo "::error::Verify or renew the AWS Academy credentials in the selected GitHub environment."
+            exit 1
+          fi
+      - uses: hashicorp/setup-terraform@v3
+        if: env.PUBLISH_WEB == 'true'
+        with:
+          terraform_wrapper: false
+      - name: Read deployment outputs
+        if: env.PUBLISH_WEB == 'true'
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          PROD_TF_STATE_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          TF_STATE_KEY: ${{ vars.TF_STATE_KEY }}
+        shell: bash
+        run: |
+          if [[ "$TARGET_ENV" == prod ]]; then
+            state_bucket="$PROD_TF_STATE_BUCKET"
+          else
+            state_bucket="$QA_TF_STATE_BUCKET"
+          fi
+          if [[ ! "$state_bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+            echo "::error::Set the Terraform state bucket variable for the $TARGET_ENV GitHub environment."
+            exit 1
+          fi
+
+          state_key="${TF_STATE_KEY:-$TARGET_ENV/terraform.tfstate}"
+          tf_root="infrastructure/terraform/environments/$TARGET_ENV"
+          terraform -chdir="$tf_root" init -input=false -no-color \
+            "-backend-config=bucket=$state_bucket" "-backend-config=region=$AWS_REGION" \
+            "-backend-config=key=$state_key" -backend-config=encrypt=true -backend-config=use_lockfile=true
+          tf_output() {
+            terraform -chdir="$tf_root" output -no-color "$@"
+          }
+
+          required_output() {
+            local value
+            if ! value=$(tf_output -raw "$1") || [[ -z "$value" ]]; then
+              echo "::error::Missing or unreadable Terraform output $1 in $state_key (bucket $state_bucket)." >&2
+              return 1
+            fi
+            printf '%s\n' "$value"
+          }
+
+          output_error=$(mktemp)
+          trap 'rm -f "$output_error"' EXIT
+          output_or_default() {
+            local output="$1" fallback="$2" value
+            if value=$(tf_output -raw "$output" 2>"$output_error"); then
+              printf '%s\n' "$value"
+            elif grep -Fq "Output \"$output\" not found" "$output_error"; then
+              echo "::notice::No $output output in $TARGET_ENV. Using $fallback." >&2
+              printf '%s\n' "$fallback"
+            else
+              cat "$output_error" >&2
+              return 1
+            fi
+          }
+
+          api=$(required_output api_base_url)
+          oidc_issuer=$(output_or_default keycloak_issuer "$WEB_OIDC_ISSUER")
+          if [[ -n "$WEB_OIDC_ISSUER" && "$WEB_OIDC_ISSUER" != "$oidc_issuer" ]]; then
+            echo "::error::The configured web issuer must match the deployed Keycloak issuer."
+            exit 1
+          fi
+          if [[ "$PUBLISH_WEB" == true && -n "$oidc_issuer" ]]; then
+            web=$(required_output web_https_url)
+          else
+            web=$(required_output web_url)
+          fi
+          bucket=$(required_output web_bucket_name)
+          cluster=$(output_or_default ecs_cluster_name "$ECS_CLUSTER")
+          if services=$(tf_output -json ecs_service_names 2>"$output_error"); then
+            identity=$(jq -er '.identity | strings | select(length > 0)' <<< "$services")
+            organization=$(jq -er '.organization | strings | select(length > 0)' <<< "$services")
+          elif grep -Fq 'Output "ecs_service_names" not found' "$output_error"; then
+            identity="$IDENTITY_SERVICE"
+            organization="$ORGANIZATION_SERVICE"
+            echo "::notice::The $TARGET_ENV state has no ecs_service_names output. Checking the configured service names in ECS."
+          else
+            cat "$output_error" >&2
+            exit 1
+          fi
+          identity_repo=$(output_or_default identity_ecr_repository_url "$IDENTITY_REPOSITORY")
+          organization_repo=$(output_or_default organization_ecr_repository_url "$ORGANIZATION_REPOSITORY")
+
+          origin_pattern='^https?://[a-zA-Z0-9.-]+$'
+          web_pattern='^https?://[a-zA-Z0-9.-]+(/index\.html)?$'
+          if [[ ! "$api" =~ $origin_pattern || ! "$web" =~ $web_pattern ||
+                ( "$PUBLISH_WEB" == true && -n "$oidc_issuer" && "$web" != https://* ) ]]; then
+            echo "::error::Terraform must expose a public API origin and a web URL (HTTPS when OIDC is enabled)."
+            exit 1
+          fi
+          if [[ "$CHECK_CLIENT_API_URL" == true && "${CLIENT_API_URL%/}" != "$api" ]]; then
+            echo "::error::The packaged clients must point to the Terraform API origin for $TARGET_ENV."
+            exit 1
+          fi
+          aws s3api head-bucket --bucket "$bucket"
+          deployed=$(aws ecs describe-services --cluster "$cluster" --services "$identity" "$organization" --output json)
+          if ! jq -e --arg identity "$identity" --arg organization "$organization" '
+            ([.services[] | select(.status == "ACTIVE" and .desiredCount > 0) | .serviceName] | sort)
+              == ([$identity, $organization] | sort)
+            and $identity != $organization
+          ' <<< "$deployed" > /dev/null; then
+            echo "::error::ECS cluster $cluster must have active services $identity and $organization with desired count above zero."
+            exit 1
+          fi
+          ecs_target_group() {
+            local service="$1" container="$2" target
+            if ! target=$(jq -er --arg service "$service" --arg container "$container" '
+              [.services[] | select(.serviceName == $service) | .loadBalancers[]
+                | select(.containerName == $container) | .targetGroupArn | strings | select(length > 0)]
+              | select(length == 1) | .[0]
+            ' <<< "$deployed"); then
+              echo "::error::ECS service $service must have exactly one target group for container $container." >&2
+              return 1
+            fi
+            printf '%s\n' "$target"
+          }
+          identity_target=$(ecs_target_group "$identity" identity-service)
+          organization_target=$(ecs_target_group "$organization" organization-service)
+
+          {
+            echo "VITE_API_BASE_URL=$api"
+            echo "WEB_OIDC_ISSUER=$oidc_issuer"
+            echo "WEB_URL=$web"
+            echo "WEB_BUCKET=$bucket"
+            echo "ECS_CLUSTER=$cluster"
+            echo "IDENTITY_SERVICE=$identity"
+            echo "ORGANIZATION_SERVICE=$organization"
+            echo "IDENTITY_REPOSITORY=${identity_repo#*/}"
+            echo "ORGANIZATION_REPOSITORY=${organization_repo#*/}"
+            echo "IDENTITY_TARGET_GROUP=$identity_target"
+            echo "ORGANIZATION_TARGET_GROUP=$organization_target"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        if: env.PUBLISH_WEB == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the website
+        if: env.PUBLISH_WEB == 'true'
+        working-directory: frontend
+        env:
+          VITE_IDENTITY_OIDC_ISSUER: ${{ env.WEB_OIDC_ISSUER }}
+          VITE_IDENTITY_OIDC_CLIENT_ID: ${{ env.WEB_OIDC_ISSUER && (vars.VITE_IDENTITY_OIDC_CLIENT_ID || 'reboot-web') || '' }}
+          VITE_IDENTITY_OIDC_REDIRECT_URI: ${{ vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
+        run: |
+          if [[ -n "$VITE_IDENTITY_OIDC_ISSUER" && -n "$VITE_IDENTITY_OIDC_REDIRECT_URI" &&
+                "$VITE_IDENTITY_OIDC_REDIRECT_URI" != "$WEB_URL" ]]; then
+            echo "::error::The web OIDC callback must match the deployed web URL. Leave it blank to use the S3 build default."
+            exit 1
+          fi
+          npm ci
+          npm run build --workspace=@reboot/web -- --mode s3
+      - name: Check ECR repositories
+        shell: bash
+        run: |
+          for repository in "$IDENTITY_REPOSITORY" "$ORGANIZATION_REPOSITORY"; do
+            if ! aws ecr describe-repositories --repository-names "$repository" > /dev/null; then
+              echo "::error::Cannot access ECR repository $repository for $TARGET_ENV. Check provisioning, region, and lab permissions."
+              exit 1
+            fi
+          done
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Install the registry copy tool
+        if: env.TARGET_ENV == 'prod'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Publish both images to ECR
+        id: publish
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        shell: bash
+        run: |
+          rollout_tag="${IMAGE_TAG_OVERRIDE:-${RELEASE_VERSION:-${GITHUB_SHA:0:12}}}"
+          tags=()
+          declare -A seen_tags=()
+          for tag in "$TARGET_ENV" latest "$RELEASE_VERSION" "$rollout_tag"; do
+            if [[ -z "$tag" || -n "${seen_tags[$tag]:-}" ]]; then
+              continue
+            fi
+            tags+=("$tag")
+            seen_tags[$tag]=1
+          done
+
+          publish_image() {
+            local dockerfile="$1" repository="$2" service="$3" tag source source_registry digest
+            local image="$REGISTRY/$repository:$rollout_tag"
+            if [[ "$TARGET_ENV" == prod ]]; then
+              source=$(jq -er --arg service "$service" '.[$service]' "$QA_RELEASE_MANIFEST")
+              source_registry="${source%%/*}"
+              if [[ "$source_registry" != "$REGISTRY" ]]; then
+                aws ecr get-login-password --region "$AWS_REGION" |
+                  docker login --username AWS --password-stdin "$source_registry"
+              fi
+              for tag in "${tags[@]}"; do
+                skopeo copy --all --preserve-digests \
+                  --authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" \
+                  "docker://$source" "docker://$REGISTRY/$repository:$tag"
+              done
+            else
+              local -a build_tags=()
+              for tag in "${tags[@]}"; do
+                build_tags+=(-t "$REGISTRY/$repository:$tag")
+              done
+              docker build -f "$dockerfile" "${build_tags[@]}" .
+              for tag in "${tags[@]}"; do
+                docker push "$REGISTRY/$repository:$tag"
+              done
+            fi
+            digest=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$rollout_tag" \
+              --query 'imageDetails[0].imageDigest' --output text)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            if [[ "$TARGET_ENV" == prod && "$digest" != "${source##*@}" ]]; then
+              echo "::error::Digest changed when publishing $image to prod."
+              return 1
+            fi
+            echo "${service}_image=$REGISTRY/$repository@$digest" >> "$GITHUB_OUTPUT"
+          }
+
+          publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY" identity
+          publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY" organization
+          echo "Published both images for $TARGET_ENV with tags ${tags[*]}." >> "$GITHUB_STEP_SUMMARY"
+      - name: Start ECS service rollouts
+        if: env.PUBLISH_WEB == 'true'
+        env:
+          IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
+          ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
+        shell: bash
+        run: |
+          cluster_status=$(aws ecs describe-clusters --clusters "$ECS_CLUSTER" \
+            --query 'clusters[0].status' --output text)
+          if [[ "$cluster_status" != ACTIVE ]]; then
+            echo "::error::ECS cluster $ECS_CLUSTER is missing or inactive."
+            exit 1
+          fi
+
+          roll_out() {
+            local service="$1" container="$2" image="$3" revision_var="$4"
+            local task_definition current_definition current_image new_definition
+            task_definition=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$service" \
+              --query "services[?status=='ACTIVE'].taskDefinition | [0]" --output text)
+            if [[ -z "$task_definition" || "$task_definition" == None ]]; then
+              echo "::error::ECS service $service is missing or inactive."
+              return 1
+            fi
+
+            current_definition=$(aws ecs describe-task-definition --task-definition "$task_definition" --output json)
+            current_image=$(jq -er --arg container "$container" \
+              '.taskDefinition.containerDefinitions[] | select(.name == $container) | .image' <<< "$current_definition")
+            if [[ "$current_image" != "$image" ]]; then
+              new_definition=$(jq -c --arg container "$container" --arg image "$image" '
+                .taskDefinition
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+                | (.containerDefinitions[] | select(.name == $container) | .image) = $image
+              ' <<< "$current_definition")
+              task_definition=$(aws ecs register-task-definition --cli-input-json "$new_definition" \
+                --query 'taskDefinition.taskDefinitionArn' --output text)
+            fi
+
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
+              --task-definition "$task_definition" --force-new-deployment > /dev/null
+            echo "$revision_var=$task_definition" >> "$GITHUB_ENV"
+            echo "Started the ECS rollout for $service using $image." >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          counts=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE" \
+            --query "services[?status=='ACTIVE'].desiredCount" --output json)
+          if ! jq -e 'length == 2 and all(.[]; . > 0)' <<< "$counts" > /dev/null; then
+            echo "::error::Both ECS services must be active and have a desired count above zero."
+            exit 1
+          fi
+          roll_out "$IDENTITY_SERVICE" identity-service "$IDENTITY_IMAGE" IDENTITY_REVISION
+          roll_out "$ORGANIZATION_SERVICE" organization-service "$ORGANIZATION_IMAGE" ORGANIZATION_REVISION
+
+      - name: Verify the deployed ECS revisions
+        if: env.PUBLISH_WEB == 'true'
+        shell: bash
+        run: |
+          services=("$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE")
+          if ! aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "${services[@]}"; then
+            aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" \
+              --query 'services[].{service:serviceName,events:events[0:3].message}'
+            echo "::error::The $TARGET_ENV ECS services did not stabilize."
+            exit 1
+          fi
+          deployed=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "${services[@]}" --output json)
+          if ! jq -e --arg identity "$IDENTITY_SERVICE" --arg organization "$ORGANIZATION_SERVICE" \
+            --arg identity_revision "$IDENTITY_REVISION" --arg organization_revision "$ORGANIZATION_REVISION" '
+              (.services | length == 2) and
+              (.services | all(.desiredCount > 0 and .runningCount == .desiredCount and
+                .taskDefinition == (if .serviceName == $identity then $identity_revision
+                  elif .serviceName == $organization then $organization_revision else "" end)))
+            ' <<< "$deployed" > /dev/null; then
+            echo "::error::ECS did not stabilize on both expected revisions for $TARGET_ENV."
+            exit 1
+          fi
+      - name: Verify the ALB targets
+        if: env.PUBLISH_WEB == 'true'
+        shell: bash
+        run: |
+          for target in "$IDENTITY_TARGET_GROUP" "$ORGANIZATION_TARGET_GROUP"; do
+            healthy=$(aws elbv2 describe-target-health --target-group-arn "$target" \
+              --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)
+            if [[ ! "$healthy" =~ ^[1-9][0-9]*$ ]]; then
+              aws elbv2 describe-target-health --target-group-arn "$target"
+              echo "::error::No healthy target in $target."
+              exit 1
+            fi
+          done
+          echo 'ECS services and ALB targets are healthy.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish web to S3
+        if: env.PUBLISH_WEB == 'true'
+        shell: bash
+        run: |
+          aws s3 sync frontend/web/dist/assets "s3://$WEB_BUCKET/assets" --only-show-errors
+          aws s3 cp frontend/web/dist/index.html "s3://$WEB_BUCKET/index.html" \
+            --content-type text/html --cache-control no-cache --only-show-errors
+      - name: Smoke test the deployed website and API
+        if: env.PUBLISH_WEB == 'true'
+        shell: bash
+        run: bash tests/e2e/qa-deploy-smoke.sh "$WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html http://localhost http://localhost:3000
+
+      - uses: actions/setup-python@v5
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        with:
+          python-version: '3.12'
+      - name: Run E2E against the deployed QA API
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        shell: bash
+        run: |
+          export IDENTITY_BASE_URL="$VITE_API_BASE_URL" ORGANIZATION_BASE_URL="$VITE_API_BASE_URL"
+          args=(--behind-alb)
+          if [[ -n "$WEB_OIDC_ISSUER" ]]; then
+            export OIDC_ISSUER="$WEB_OIDC_ISSUER"
+            args+=(--oidc)
+          fi
+          python tests/e2e/run.py "${args[@]}"
+      - uses: grafana/setup-k6-action@v1
+        id: setup-k6
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
+        continue-on-error: true
+        with:
+          k6-version: '1.5.0'
+      - name: Run k6 smoke, load, and stress against the deployed QA API
+        id: qa-load-tests
+        if: steps.setup-k6.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 18
+        env:
+          OIDC_ISSUER: ${{ env.WEB_OIDC_ISSUER }}
+        shell: bash
+        run: |
+          export API_GATEWAY_URL="$VITE_API_BASE_URL"
+          mkdir -p k6-reports
+          result=0
+          printf '\n### QA performance (advisory)\n\n| Profile | Result |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          for profile in smoke load stress; do
+            if k6 run --summary-export "k6-reports/$profile.json" "tests/load/$profile.js"; then
+              echo "| $profile | Passed |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $profile | Failed |" >> "$GITHUB_STEP_SUMMARY"
+              result=1
+            fi
+          done
+          exit "$result"
+      - name: Upload k6 summaries
+        if: always() && steps.qa-load-tests.outcome != 'skipped' && steps.qa-load-tests.outcome != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-qa-summary
+          path: k6-reports/*.json
+          if-no-files-found: ignore
+      - name: Record the QA-tested images
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        env:
+          IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
+          ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
+        shell: bash
+        run: |
+          jq -n --arg commit "$GITHUB_SHA" --arg identity "$IDENTITY_IMAGE" --arg organization "$ORGANIZATION_IMAGE" \
+            '{commit: $commit, identity: $identity, organization: $organization}' > qa-release.json
+      - name: Upload promotion evidence
+        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-release.json
+          if-no-files-found: error
+
+  status:
+    name: CI status
+    if: always()
+    needs: [changes, identity, organization, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize validation
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          IDENTITY: ${{ needs.identity.result }}
+          ORGANIZATION: ${{ needs.organization.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          TERRAFORM: ${{ needs.terraform.result }}
+          E2E: ${{ needs.e2e-tests.result }}
+          AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
+        shell: bash
+        run: |
+          status=0
+          {
+            echo '## CI results'
+            echo '| Job | Result |'
+            echo '| --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+            result="${!job}"
+            echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
+            case "$job:$result" in
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+                ;;
+              *)
+                echo "::error::$job ended with status '${result:-missing}'."
+                status=1
+                ;;
+            esac
+          done
+          exit "$status"
