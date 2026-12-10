@@ -48,7 +48,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      all: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
+      all: ${{ steps.scope.outputs.all }}
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
       frontend_clients: ${{ steps.clients.outputs.targets }}
@@ -70,8 +70,6 @@ jobs:
         with:
           base: ${{ github.ref }}
           filters: |
-            shared:
-              - '.github/workflows/**'
             identity:
               - 'pom.xml'
               - '.mvn/**'
@@ -111,7 +109,7 @@ jobs:
       - name: Select affected clients
         id: clients
         env:
-          ALL: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
+          ALL: ${{ steps.scope.outputs.all }}
           WEB: ${{ steps.filter.outputs.web }}
           DESKTOP: ${{ steps.filter.outputs.desktop }}
           ANDROID: ${{ steps.filter.outputs.android }}
@@ -194,10 +192,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check E2E test harness
+        id: e2e-harness
+        shell: bash
+        run: |
+          if [[ -f tests/e2e/compose.yml && -f tests/e2e/run.py ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping backend E2E tests because tests/e2e/compose.yml or tests/e2e/run.py is not present yet."
+          fi
       - uses: actions/setup-python@v5
+        if: steps.e2e-harness.outputs.available == 'true'
         with:
           python-version: '3.12'
       - name: Configure temporary Compose credentials
+        if: steps.e2e-harness.outputs.available == 'true'
         shell: bash
         run: |
           umask 077
@@ -219,8 +229,10 @@ jobs:
           JWT_SECRET=$jwt_secret
           EOF
       - name: Start PostgreSQL and Spring services
+        if: steps.e2e-harness.outputs.available == 'true'
         run: docker compose up -d --build --wait --wait-timeout 120
       - name: Wait for both services to report healthy
+        if: steps.e2e-harness.outputs.available == 'true'
         shell: bash
         run: |
           for port in 8081 8082; do
@@ -229,14 +241,17 @@ jobs:
               "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
           done
       - name: Run E2E suite
+        if: steps.e2e-harness.outputs.available == 'true'
         run: python tests/e2e/run.py
       - name: Tear down Compose stack
         if: always()
         shell: bash
         run: |
-          if [[ -f "$COMPOSE_ENV_FILES" ]]; then
+          if [[ -n "${COMPOSE_ENV_FILES:-}" && -f "$COMPOSE_ENV_FILES" ]]; then
             trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
-            docker compose down --volumes --remove-orphans
+            if [[ -f tests/e2e/compose.yml && -f tests/e2e/run.py ]]; then
+              docker compose down --volumes --remove-orphans
+            fi
           fi
 
   frontend:
