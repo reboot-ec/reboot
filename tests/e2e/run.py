@@ -30,6 +30,7 @@ HTTP = build_opener(NoRedirect())
 class RebootE2E(unittest.TestCase):
     behind_alb = False
     oidc = False
+    require_oidc_auth = False
 
     def request(self, base, method, path, expected, *, body=None, token=None):
         headers = {"Accept": "application/json"}
@@ -131,10 +132,16 @@ class RebootE2E(unittest.TestCase):
 
     def test_organization_creation_retrieval_and_patch(self):
         if self.oidc:
-            self.skipTest("Creation and authorization mutations are covered by the Compose and OIDC integration suites")
-        owner, owner_auth = self.register_and_login()
-        _, outsider_auth = self.register_and_login()
-        token = owner_auth["accessToken"]
+            token = self.oidc_token("QA_OIDC_ACCESS_TOKEN")
+            outsider_token = self.oidc_token("QA_OIDC_OUTSIDER_ACCESS_TOKEN")
+            owner = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+            outsider = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=outsider_token)["data"]
+            self.assertNotEqual(owner["id"], outsider["id"])
+        else:
+            owner, owner_auth = self.register_and_login()
+            _, outsider_auth = self.register_and_login()
+            token = owner_auth["accessToken"]
+            outsider_token = outsider_auth["accessToken"]
         fields = {
             "name": f"REBOOT E2E {uuid4().hex}",
             "organizationType": "COMPANY",
@@ -146,7 +153,21 @@ class RebootE2E(unittest.TestCase):
         self.assertEqual(org["createdByUserId"], owner["id"])
         for field, value in fields.items():
             self.assertEqual(org[field], value)
+        page = 0
+        while True:
+            organizations = self.request(
+                ORGANIZATION, "GET", f"{ORGS}/mine?page={page}&pageSize=100", 200, token=token,
+            )["data"]
+            if any(item["id"] == org["id"] for item in organizations["items"]):
+                break
+            page += 1
+            self.assertLess(page, organizations["totalPages"], "Created organization missing from /mine")
         path = f"{ORGS}/{org['id']}"
+        members = self.request(ORGANIZATION, "GET", f"{path}/members", 200, token=token)["data"]
+        self.assertTrue(any(
+            member["userId"] == owner["id"] and member["role"] == "OWNER"
+            and member["status"] == "ACTIVE" for member in members
+        ))
         original = self.request(ORGANIZATION, "GET", path, 200)["data"]
         self.assertEqual(original["id"], org["id"])
         self.assertEqual(original["createdByUserId"], owner["id"])
@@ -156,7 +177,7 @@ class RebootE2E(unittest.TestCase):
         change = {"description": "Updated by the owner"}
         self.assert_error(
             ORGANIZATION, "PATCH", path, 403, "FORBIDDEN",
-            body=change, token=outsider_auth["accessToken"],
+            body=change, token=outsider_token,
         )
         self.assertEqual(self.request(ORGANIZATION, "GET", path, 200)["data"], original)
         updated = self.request(
@@ -195,9 +216,7 @@ class RebootE2E(unittest.TestCase):
     def test_oidc_authenticated_profile_and_memberships(self):
         if not self.oidc:
             self.skipTest("Keycloak is not enabled in the local JWT suite")
-        token = os.getenv("QA_OIDC_ACCESS_TOKEN")
-        if not token:
-            self.skipTest("No fresh QA OIDC test token supplied for the protected read checks")
+        token = self.oidc_token("QA_OIDC_ACCESS_TOKEN")
         profile = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
         UUID(profile["id"])
         self.assertEqual(profile["status"], "ACTIVE")
@@ -205,11 +224,25 @@ class RebootE2E(unittest.TestCase):
         self.assertIsInstance(memberships["items"], list)
 
 
+    def oidc_token(self, variable):
+        token = os.getenv(variable)
+        if not token:
+            message = f"Supply a fresh test access token in {variable}"
+            if self.require_oidc_auth:
+                self.fail(message)
+            self.skipTest(message)
+        return token
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--behind-alb", action="store_true")
     parser.add_argument("--oidc", action="store_true")
+    parser.add_argument("--require-oidc-auth", action="store_true")
     options, unittest_args = parser.parse_known_args()
     RebootE2E.behind_alb = options.behind_alb
+    if options.require_oidc_auth and not options.oidc:
+        parser.error("--require-oidc-auth needs --oidc")
     RebootE2E.oidc = options.oidc
+    RebootE2E.require_oidc_auth = options.require_oidc_auth
     unittest.main(argv=[sys.argv[0], *unittest_args], verbosity=2)

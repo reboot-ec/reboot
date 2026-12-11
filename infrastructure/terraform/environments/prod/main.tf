@@ -73,7 +73,10 @@ module "api_gateway" {
   alb_listener_arn           = module.alb.http_listener_arn
   enable_keycloak            = var.enable_keycloak
   allow_origins              = local.web_cors_origins
-  service_routes             = { for name, service in local.service_definitions : name => service.path_prefix }
+  service_routes = {
+    for name, service in local.service_definitions : name => service.path_prefix
+    if service.routes_enabled
+  }
 }
 
 module "alb" {
@@ -138,6 +141,28 @@ resource "aws_secretsmanager_secret_version" "jwt" {
   secret_string = var.jwt_secret
 }
 
+resource "aws_secretsmanager_secret" "database_application" {
+  for_each = var.additional_database_configs
+
+  name                    = "${var.project_name}-${each.key}-${var.environment}-application-credentials"
+  recovery_window_in_days = local.secret_recovery_window_in_days
+
+  tags = {
+    Name        = "${var.project_name}-${each.key}-${var.environment}-application-credentials"
+    Environment = var.environment
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "database_application" {
+  for_each = var.additional_database_configs
+
+  secret_id = aws_secretsmanager_secret.database_application[each.key].id
+  secret_string = jsonencode({
+    username = each.value.application_username
+    password = var.additional_database_application_passwords[each.key]
+  })
+}
+
 module "ecs_services" {
   source = "../../modules/ecs-services"
 
@@ -159,6 +184,7 @@ module "ecs_services" {
   task_execution_role_arn = var.task_execution_role_arn
   force_delete_ecr        = var.disposable_environment
   deploy_ecs              = var.deploy_ecs
+  log_retention_days      = var.ecs_log_retention_days
   private_aws_endpoints = {
     s3_route_table_ids = [module.networking.private_route_table_id]
   }

@@ -66,6 +66,9 @@ variable "services" {
   description = "Independent ECS, ECR and container configuration keyed by microservice name."
   type = map(object({
     enabled           = bool
+    image_ready       = bool
+    start_stopped     = bool
+    routes_enabled    = bool
     container_name    = string
     port              = number
     cpu               = number
@@ -223,6 +226,11 @@ variable "deploy_ecs" {
   description = "Create the ECS cluster and deploy services enabled in the service map."
   type        = bool
   default     = false
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention in days for each ECS service."
+  type        = number
 }
 
 variable "identity_mail_health_enabled" {

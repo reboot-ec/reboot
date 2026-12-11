@@ -40,3 +40,8 @@ output "target_group_arns" {
   value       = { for name, target_group in aws_lb_target_group.service : name => target_group.arn }
   depends_on  = [aws_lb_listener_rule.service]
 }
+
+output "target_group_names" {
+  description = "ALB target group names keyed by microservice name."
+  value       = { for name, target_group in aws_lb_target_group.service : name => target_group.name }
+}

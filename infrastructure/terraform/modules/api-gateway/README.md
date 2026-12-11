@@ -37,6 +37,10 @@ The existing Identity and Organization keys retain these route keys:
 
 Optional Keycloak routes remain separately controlled by `enable_keycloak`.
 New service prefixes must be unique and must also exist in the ALB service map.
+The environment filters this map by `routes_enabled`; Device and Publication
+routes remain absent until their ECS tasks are healthy and the operator
+explicitly enables routing. This does not change the existing API, integration,
+stage, CORS or authorization behavior.
 
 ## Stage, authentication, and CORS
 
@@ -48,6 +52,8 @@ environments.
 The existing routes do not configure an API Gateway authorizer. This
 refactor preserves that behavior; service authentication and authorization
 remain the responsibility of the applications. CORS is not authorization.
+Device and Publication routes must stay disabled until those applications
+enforce and pass tests for authentication and resource-level authorization.
 
 The HTTP API allows configured origins and the existing methods and headers:
 `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`,

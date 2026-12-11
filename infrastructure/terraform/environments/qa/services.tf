@@ -2,6 +2,9 @@ locals {
   default_service_definitions = {
     identity = {
       enabled           = true
+      image_ready       = true
+      start_stopped     = false
+      routes_enabled    = true
       container_name    = "identity-service"
       port              = 8081
       cpu               = 512
@@ -16,6 +19,9 @@ locals {
     }
     organization = {
       enabled           = true
+      image_ready       = true
+      start_stopped     = false
+      routes_enabled    = true
       container_name    = "organization-service"
       port              = 8082
       cpu               = 512
@@ -50,6 +56,9 @@ locals {
     {
       for name, config in local.service_override_values : name => merge({
         enabled           = true
+        image_ready       = false
+        start_stopped     = true
+        routes_enabled    = false
         container_name    = "${name}-service"
         port              = 8080
         cpu               = 512
@@ -112,15 +121,35 @@ locals {
 
   service_runtime_configs = {
     for name, service in local.service_definitions : name => merge(service, {
-      environment = merge({
-        SPRING_DATASOURCE_URL      = "jdbc:postgresql://${module.databases[name].endpoint}:${module.databases[name].port}/${local.database_configs[name].database_name}"
-        SPRING_DATASOURCE_USERNAME = local.database_configs[name].master_username
-        CORS_ALLOWED_ORIGINS       = join(",", local.web_cors_origins)
-      }, service.environment)
-      secrets = merge({
-        SPRING_DATASOURCE_PASSWORD = "${module.databases[name].secret_arn}:password::"
-        JWT_SECRET                 = aws_secretsmanager_secret_version.jwt.secret_arn
-      }, service.secrets)
+      environment = merge(
+        name == "identity" ? {
+          SPRING_DATASOURCE_URL      = "jdbc:postgresql://${module.databases[name].endpoint}:${module.databases[name].port}/${local.database_configs[name].database_name}"
+          SPRING_DATASOURCE_USERNAME = local.database_configs[name].master_username
+          CORS_ALLOWED_ORIGINS       = join(",", local.web_cors_origins)
+          } : name == "organization" ? {
+          SPRING_DATASOURCE_URL      = "jdbc:postgresql://${module.databases[name].endpoint}:${module.databases[name].port}/${local.database_configs[name].database_name}"
+          SPRING_DATASOURCE_USERNAME = local.database_configs[name].master_username
+          CORS_ALLOWED_ORIGINS       = join(",", local.web_cors_origins)
+          } : {
+          SERVER_PORT           = tostring(service.port)
+          SPRING_DATASOURCE_URL = "jdbc:postgresql://${module.databases[name].endpoint}:${module.databases[name].port}/${local.database_configs[name].database_name}"
+          CORS_ALLOWED_ORIGINS  = join(",", local.web_cors_origins)
+        },
+        service.environment
+      )
+      secrets = merge(
+        name == "identity" ? {
+          SPRING_DATASOURCE_PASSWORD = "${module.databases[name].secret_arn}:password::"
+          JWT_SECRET                 = aws_secretsmanager_secret_version.jwt.secret_arn
+          } : name == "organization" ? {
+          SPRING_DATASOURCE_PASSWORD = "${module.databases[name].secret_arn}:password::"
+          JWT_SECRET                 = aws_secretsmanager_secret_version.jwt.secret_arn
+          } : {
+          SPRING_DATASOURCE_USERNAME = "${aws_secretsmanager_secret.database_application[name].arn}:username::"
+          SPRING_DATASOURCE_PASSWORD = "${aws_secretsmanager_secret.database_application[name].arn}:password::"
+        },
+        service.secrets
+      )
     })
   }
 }

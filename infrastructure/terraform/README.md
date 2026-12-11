@@ -8,7 +8,7 @@ Crea previamente el bucket web dedicado, `reboot-qa-web-<cuenta>` o `reboot-prod
 
 ## Despliegue por etapas
 
-Puedes usar Terraform directamente desde el directorio del ambiente. Configura `deploy_ecs = false` en `terraform.tfvars` para el aprovisionamiento inicial. Ejecuta `terraform plan -out=qa.tfplan` y, después de revisar el plan, `terraform apply qa.tfplan`. Para un despliegue con ECS, configura `deploy_ecs = true` y los tags ya publicados en ECR antes de generar el plan. Conserva ese valor y los tags del release activo para los planes posteriores.
+Puedes usar Terraform directamente desde el directorio del ambiente. En estos ambientes existentes conserva `deploy_ecs = true`: cambiarlo a `false` elimina del estado los recursos ECS gestionados, incluidos Identity y Organization. Los ejemplos mantienen ECS activo para esos dos servicios y dejan Device y Publication sin imagen. Usa `deploy_ecs = false` solo para Foundation de un ambiente nuevo y vacío; el script `deploy.ps1 -Stage Foundation` aplica ese valor y rechaza estados que ya gestionan ECS. Ejecuta `terraform plan -out=qa.tfplan` y revisa el plan antes de `terraform apply qa.tfplan`.
 
 Desde la raíz, usa la etapa Foundation únicamente para un ambiente nuevo. Crea ECR, red y datos y deja ECS para la etapa Release. Si ya hay un ECS gestionado en el estado remoto, ejecuta Release directamente.
 
@@ -26,33 +26,97 @@ Este flujo actualiza ECS mediante Terraform. Si el workflow de GitHub Actions ex
 
 ## Catálogo de servicios
 
-Los ambientes conservan un ECS Cluster, API Gateway HTTP API, VPC Link y ALB
-compartidos. El mapa `service_overrides` permite configurar, por servicio,
-puerto, CPU, memoria, cantidad deseada, imagen, prefijo API, prioridad del
-listener, health check, variables y referencias a secretos. Los módulos
-generan repositorio ECR, log group, target group, reglas y recursos ECS por
-servicio. Los outputs nuevos `service_ecr_repository_urls`,
-`service_target_group_arns` y `service_security_group_ids` exponen mapas
-indexados por servicio; los outputs antiguos de Identity y Organization se
-mantienen para compatibilidad con los clientes y GitHub Actions actuales.
-QA usa 1 tarea como base y Prod 2; las entradas de servicios nuevos heredan
-ese valor y cada servicio puede sobrescribirlo de forma independiente.
+Cada ambiente reutiliza su ECS Cluster, API Gateway HTTP API, VPC Link, ALB,
+VPC y endpoints privados. Los mapas generan ECR, RDS, security groups,
+target groups y CloudWatch log groups independientes para `device` y
+`publication`; no crean componentes compartidos duplicados.
 
-Cada servicio debe tener una base y contraseña independientes. Agrega el
-mismo identificador a `service_overrides` y `additional_database_configs` en
-el archivo local no versionado del ambiente. Inyecta su password con
-`TF_VAR_additional_database_passwords`; no lo escribas en tfvars, el código
-ni los outputs. Consulta los README de los módulos [ECS](modules/ecs-services/README.md),
+Los ejemplos versionados de QA y Production incluyen ambos servicios:
+
+| Servicio | Puerto | Ruta pendiente de activar | Health check | Desired count objetivo |
+| --- | ---: | --- | --- | ---: |
+| Device | 8083 | `/api/v1/devices` | `/actuator/health` | QA 1 / Production 2 |
+| Publication | 8084 | `/api/v1/publications` | `/actuator/health` | QA 1 / Production 2 |
+
+El health check del ALB requiere HTTP 200; el servicio futuro debe exponer
+`/actuator/health` en su puerto. CPU/memoria son 512/1024 MiB por tarea en los
+ejemplos. La retención de logs ECS es configurable por ambiente y se conserva
+en 7 días para no alterar la retención actual de servicios existentes.
+
+### Bases y credenciales de aplicación
+
+Cada servicio usa su propia instancia RDS privada, DB (`device_db` o
+`publication_db`), usuario administrador distinto y secreto de administrador.
+El usuario de aplicación (`device_user` o `publication_user`) y su contraseña
+se mantienen en un secreto de aplicación independiente. El rol de ejecución
+ECS existente debe tener autorización para recuperarlo; este cambio no crea
+políticas IAM. Los valores se
+inyectan por `TF_VAR_additional_database_passwords` y
+`TF_VAR_additional_database_application_passwords`; nunca se colocan en
+tfvars versionados. Terraform state y planes guardados contienen valores
+sensibles y deben protegerse.
+
+Terraform no ejecuta SQL dentro de RDS. Después de crear las instancias y
+antes de activar las aplicaciones, ejecutar una vez el script correspondiente
+de `modules/database/scripts/` mediante `psql` sobre una conexión privada con
+TLS, autenticando como administrador. `\password` solicita la contraseña de
+aplicación sin mostrarla; debe ingresarse el mismo valor suministrado a
+Secrets Manager. Los scripts revocan `CONNECT` público, conceden `CONNECT` al
+usuario de aplicación, restringen el esquema/objetos a su propia DB y revocan
+el acceso público a las bases administrativas `postgres` y `template1`, dejando
+acceso al administrador. No usar el administrador en el servicio.
+
+### Activación diferida
+
+Los ejemplos mantienen `deploy_ecs = true` para conservar Identity y
+Organization, mientras que Device y Publication usan `image_ready = false`,
+`start_stopped = true` y `routes_enabled = false`. Así no se consultan imágenes
+inexistentes ni se crean Task Definitions/Services para los nuevos servicios.
+Las rutas de API Gateway no se publican y el ALB solo admite al VPC Link; no se
+crean imágenes temporales. En un ambiente nuevo, usa Foundation para crear
+los recursos compartidos sin ECS.
+
+Cuando exista la imagen real, publicarla en el ECR del ambiente y solo
+entonces marcar `image_ready = true`. `deploy_ecs` ya permanece activo en
+ambientes existentes. El plan valida
+que el tag exista antes de crear Task Definition/Service. Con
+`start_stopped = true`, ECS crea el servicio con cero tareas y conserva
+`desired_count` como objetivo explícito (QA 1, Production 2). Tras validar la
+app y el health check, cambiar
+`start_stopped = false` para arrancar las tareas; verificar que estén
+saludables y después `routes_enabled = true` para publicar las rutas de API
+Gateway. Terraform rechaza habilitar rutas nuevas si la imagen no está marcada
+como disponible, el servicio sigue detenido, el desired count es cero o ECS
+está deshabilitado. La salud real del target sigue requiriendo verificación
+operativa. La API Gateway no configura un authorizer; no habilites estas rutas
+hasta que la aplicación implemente y valide autenticación y autorización. Las
+reglas de ALB ya existen, pero no son accesibles desde Internet.
+
+Outputs por mapa: `service_ecr_repository_urls`,
+`service_target_group_arns`, `service_target_group_names`,
+`service_security_group_ids`, `service_log_group_names`,
+`service_task_definition_arns`, `service_target_desired_counts`,
+`database_endpoints`, `database_names` y
+`database_application_secret_arns`. También se exponen `ecs_cluster_name`,
+`configured_ecs_cluster_name`, `ecs_service_names`, `service_names`,
+`service_task_definition_families`, `api_base_url`, `api_gateway_id` y
+`api_gateway_vpc_link_id`. Los nombres configurados permanecen disponibles
+antes de activar ECS; los ARNs de task definitions y servicios reales solo
+aparecen después de habilitarlos. Los ARNs de secretos no contienen valores.
+
+Consulta los README de los módulos [ECS](modules/ecs-services/README.md),
 [ALB](modules/alb/README.md), [API Gateway](modules/api-gateway/README.md) y
-[Database](modules/database/README.md).
+[Database](modules/database/README.md). Antes de aplicar, revisa planes
+separados contra el backend y estado autorizados de ambos ambientes. Hay dos
+instancias RDS nuevas por ambiente; confirma cuotas y coste recurrente de AWS
+Academy. No se debe aplicar Production para validar configuración.
 
-La configuración versionada sigue declarando solo Identity y Organization.
-Los ejemplos para una nueva entrada están documentados, pero no se agregaron
-Device, Publication ni otro servicio a los ambientes. Antes de activar uno,
-publica su imagen, revisa cuotas/costos, configura las variables/secretos y
-actualiza el build y la evidencia de promoción de [GitHub Actions](../../.github/workflows/ci.yml)
-y de `deploy.ps1`; ambos flujos de imagen actuales todavía enumeran Identity
-y Organization.
+La configuración versionada declara Device y Publication en los ejemplos de
+QA y Production, pero no marca sus imágenes como disponibles ni publica sus
+rutas o tareas. Los workflows de [GitHub Actions](../../.github/workflows/ci.yml)
+y `deploy.ps1` siguen construyendo/publicando solo Identity y Organization;
+la futura activación de los nuevos servicios requiere imágenes y promoción
+reales, en una actualización posterior de esos pipelines.
 
 Los `moved` blocks convierten recursos fijos y módulos nombrados a instancias
 indexadas sin cambiar nombres físicos. Antes de aplicar en QA o Prod, revisa
@@ -61,6 +125,40 @@ refactorización son la separación del security group de Organization y la
 limitación de la salida del ALB a grupos/puertos de servicio; investiga
 cualquier reemplazo, eliminación o cambio adicional de bases, repositorios,
 targets, API, integración o VPC Link.
+
+## Validación y despliegue selectivos
+
+GitHub Actions verifica con Maven los módulos afectados por el cambio. Los
+archivos de build compartidos activan ambos módulos. Las pruebas E2E de
+integración siguen levantando Identity y Organization cuando cambia uno de
+ellos, porque prueban los permisos y los contratos entre servicios.
+
+En un push a `qa`, se construyen y publican las imágenes afectadas. ECS se
+actualiza si cambia el digest y la web se publica si cambia el frontend web
+o una de sus dependencias compartidas. Se comprueban ambos servicios, los
+targets del ALB y la API. Los cambios exclusivos de documentación omiten
+el despliegue.
+
+Para recuperar un despliegue fallido o preparar una promoción a producción,
+ejecuta CI manualmente desde `qa` con `deploy_to_aws=true`, `target_env=qa`
+y `publish_qa_web=true`. Esa ejecución valida ambos servicios y guarda el
+manifiesto con los dos digests para el commit. Usa `run_qa_load_tests`
+para incluir k6.
+
+En QA con Keycloak, configura los secretos `QA_OIDC_ACCESS_TOKEN` y
+`QA_OIDC_OUTSIDER_ACCESS_TOKEN` para probar las rutas autenticadas. Usa
+tokens vigentes de dos cuentas de prueba distintas. La prueba crea una
+organización, confirma la membresía OWNER y comprueba el 403 para la otra
+cuenta. Activa la variable del ambiente `QA_REQUIRE_OIDC_AUTH=true` si el
+pipeline debe fallar cuando falte un token. Renueva los tokens antes de la
+prueba, ya que caducan.
+
+Para la primera ejecución en un Lab vacío, prepara el estado remoto y
+ejecuta Foundation y Release con `deploy.ps1`. Release comprueba el digest,
+el ALB y las rutas básicas, y repite el plan de QA con los mismos parámetros.
+Los rollouts de GitHub Actions actualizan ECS en un ambiente aprovisionado.
+Al volver a aplicar Terraform, usa los tags correspondientes a las imágenes
+activas y revisa que el plan no revierta los rollouts de CI.
 
 ## Bastion con Session Manager
 
