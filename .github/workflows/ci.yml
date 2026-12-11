@@ -446,7 +446,10 @@ jobs:
     name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
     if: >-
       !cancelled() && !failure() && needs.changes.result == 'success' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
+      ((github.event_name == 'push' && github.ref == 'refs/heads/qa' &&
+        (needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true' ||
+         needs.changes.outputs.organization == 'true' ||
+         contains(fromJSON(needs.changes.outputs.frontend_clients || '[]'), 'web'))) ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
     needs: [changes, identity, organization, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
@@ -460,7 +463,10 @@ jobs:
     env:
       AWS_PAGER: ''
       TARGET_ENV: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
-      PUBLISH_WEB: ${{ github.event_name == 'push' || inputs.target_env == 'prod' || inputs.publish_qa_web }}
+      PUBLISH_WEB: ${{ (github.event_name == 'push' && contains(fromJSON(needs.changes.outputs.frontend_clients || '[]'), 'web')) || inputs.target_env == 'prod' || inputs.publish_qa_web }}
+      ROLLOUT: ${{ github.event_name == 'push' || inputs.target_env == 'prod' || inputs.publish_qa_web }}
+      PUBLISH_IDENTITY: ${{ needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true' }}
+      PUBLISH_ORGANIZATION: ${{ needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true' }}
       RUN_QA_LOAD_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_qa_load_tests }}
       WEB_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
       CHECK_CLIENT_API_URL: ${{ needs.changes.outputs.frontend_clients != '[]' }}
@@ -491,7 +497,7 @@ jobs:
             echo "::error::target_env must be qa or prod."
             exit 1
           fi
-          if [[ "$TARGET_ENV" == qa && "$PUBLISH_WEB" == true && "$GITHUB_REF" != refs/heads/qa ]]; then
+          if [[ "$TARGET_ENV" == qa && "$ROLLOUT" == true && "$GITHUB_REF" != refs/heads/qa ]]; then
             echo "::error::Run the full QA deployment from the qa branch."
             exit 1
           fi
@@ -541,11 +547,11 @@ jobs:
             exit 1
           fi
       - uses: hashicorp/setup-terraform@v3
-        if: env.PUBLISH_WEB == 'true'
+        if: env.ROLLOUT == 'true'
         with:
           terraform_wrapper: false
       - name: Read deployment outputs
-        if: env.PUBLISH_WEB == 'true'
+        if: env.ROLLOUT == 'true'
         env:
           QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
           PROD_TF_STATE_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
@@ -633,7 +639,9 @@ jobs:
             echo "::error::The packaged clients must point to the Terraform API origin for $TARGET_ENV."
             exit 1
           fi
-          aws s3api head-bucket --bucket "$bucket"
+          if [[ "$PUBLISH_WEB" == true ]]; then
+            aws s3api head-bucket --bucket "$bucket"
+          fi
           deployed=$(aws ecs describe-services --cluster "$cluster" --services "$identity" "$organization" --output json)
           if ! jq -e --arg identity "$identity" --arg organization "$organization" '
             ([.services[] | select(.status == "ACTIVE" and .desiredCount > 0) | .serviceName] | sort)
@@ -692,23 +700,24 @@ jobs:
           fi
           npm ci
           npm run build --workspace=@reboot/web -- --mode s3
-      - name: Check ECR repositories
+      - uses: aws-actions/amazon-ecr-login@v2
+        if: env.PUBLISH_IDENTITY == 'true' || env.PUBLISH_ORGANIZATION == 'true'
+        id: ecr
+      - name: Check selected ECR repositories
+        if: env.PUBLISH_IDENTITY == 'true' || env.PUBLISH_ORGANIZATION == 'true'
         shell: bash
         run: |
-          for repository in "$IDENTITY_REPOSITORY" "$ORGANIZATION_REPOSITORY"; do
-            if ! aws ecr describe-repositories --repository-names "$repository" > /dev/null; then
-              echo "::error::Cannot access ECR repository $repository for $TARGET_ENV. Check provisioning, region, and lab permissions."
-              exit 1
-            fi
-          done
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: ecr
+          repositories=()
+          if [[ "$PUBLISH_IDENTITY" == true ]]; then repositories+=("$IDENTITY_REPOSITORY"); fi
+          if [[ "$PUBLISH_ORGANIZATION" == true ]]; then repositories+=("$ORGANIZATION_REPOSITORY"); fi
+          aws ecr describe-repositories --repository-names "${repositories[@]}" > /dev/null
       - name: Install the registry copy tool
         if: env.TARGET_ENV == 'prod'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends skopeo
-      - name: Publish both images to ECR
+      - name: Publish selected images to ECR
+        if: env.PUBLISH_IDENTITY == 'true' || env.PUBLISH_ORGANIZATION == 'true'
         id: publish
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
@@ -760,11 +769,14 @@ jobs:
             echo "${service}_image=$REGISTRY/$repository@$digest" >> "$GITHUB_OUTPUT"
           }
 
-          publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY" identity
-          publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY" organization
-          echo "Published both images for $TARGET_ENV with tags ${tags[*]}." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PUBLISH_IDENTITY" == true ]]; then
+            publish_image backend/identity-service/Dockerfile "$IDENTITY_REPOSITORY" identity
+          fi
+          if [[ "$PUBLISH_ORGANIZATION" == true ]]; then
+            publish_image backend/organization-service/Dockerfile "$ORGANIZATION_REPOSITORY" organization
+          fi
       - name: Start ECS service rollouts
-        if: env.PUBLISH_WEB == 'true'
+        if: env.ROLLOUT == 'true'
         env:
           IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
           ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
@@ -790,7 +802,7 @@ jobs:
             current_definition=$(aws ecs describe-task-definition --task-definition "$task_definition" --output json)
             current_image=$(jq -er --arg container "$container" \
               '.taskDefinition.containerDefinitions[] | select(.name == $container) | .image' <<< "$current_definition")
-            if [[ "$current_image" != "$image" ]]; then
+            if [[ -n "$image" && "$current_image" != "$image" ]]; then
               new_definition=$(jq -c --arg container "$container" --arg image "$image" '
                 .taskDefinition
                 | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
@@ -799,12 +811,16 @@ jobs:
               ' <<< "$current_definition")
               task_definition=$(aws ecs register-task-definition --cli-input-json "$new_definition" \
                 --query 'taskDefinition.taskDefinitionArn' --output text)
+              aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
+                --task-definition "$task_definition" > /dev/null
+              current_image="$image"
+              echo "Started the ECS rollout for $service using $image." >> "$GITHUB_STEP_SUMMARY"
             fi
 
-            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
-              --task-definition "$task_definition" --force-new-deployment > /dev/null
-            echo "$revision_var=$task_definition" >> "$GITHUB_ENV"
-            echo "Started the ECS rollout for $service using $image." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "${revision_var}_REVISION=$task_definition"
+              echo "${revision_var}_DEPLOYED_IMAGE=$current_image"
+            } >> "$GITHUB_ENV"
           }
 
           counts=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE" \
@@ -813,11 +829,11 @@ jobs:
             echo "::error::Both ECS services must be active and have a desired count above zero."
             exit 1
           fi
-          roll_out "$IDENTITY_SERVICE" identity-service "$IDENTITY_IMAGE" IDENTITY_REVISION
-          roll_out "$ORGANIZATION_SERVICE" organization-service "$ORGANIZATION_IMAGE" ORGANIZATION_REVISION
+          roll_out "$IDENTITY_SERVICE" identity-service "$IDENTITY_IMAGE" IDENTITY
+          roll_out "$ORGANIZATION_SERVICE" organization-service "$ORGANIZATION_IMAGE" ORGANIZATION
 
       - name: Verify the deployed ECS revisions
-        if: env.PUBLISH_WEB == 'true'
+        if: env.ROLLOUT == 'true'
         shell: bash
         run: |
           services=("$IDENTITY_SERVICE" "$ORGANIZATION_SERVICE")
@@ -839,7 +855,7 @@ jobs:
             exit 1
           fi
       - name: Verify the ALB targets
-        if: env.PUBLISH_WEB == 'true'
+        if: env.ROLLOUT == 'true'
         shell: bash
         run: |
           for target in "$IDENTITY_TARGET_GROUP" "$ORGANIZATION_TARGET_GROUP"; do
@@ -851,7 +867,11 @@ jobs:
               exit 1
             fi
           done
-          echo 'ECS services and ALB targets are healthy.' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'ECS services and ALB targets are healthy.'
+            printf '\n- Commit: `%s`\n- Identity: `%s`\n- Organization: `%s`\n' \
+              "$GITHUB_SHA" "$IDENTITY_DEPLOYED_IMAGE" "$ORGANIZATION_DEPLOYED_IMAGE"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish web to S3
         if: env.PUBLISH_WEB == 'true'
         shell: bash
@@ -865,11 +885,15 @@ jobs:
         run: bash tests/e2e/qa-deploy-smoke.sh "$WEB_URL" "$VITE_API_BASE_URL" frontend/web/dist/index.html http://localhost http://localhost:3000
 
       - uses: actions/setup-python@v5
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true'
         with:
           python-version: '3.12'
       - name: Run E2E against the deployed QA API
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true'
+        env:
+          QA_OIDC_ACCESS_TOKEN: ${{ secrets.QA_OIDC_ACCESS_TOKEN }}
+          QA_OIDC_OUTSIDER_ACCESS_TOKEN: ${{ secrets.QA_OIDC_OUTSIDER_ACCESS_TOKEN }}
+          QA_REQUIRE_OIDC_AUTH: ${{ vars.QA_REQUIRE_OIDC_AUTH }}
         shell: bash
         run: |
           export IDENTITY_BASE_URL="$VITE_API_BASE_URL" ORGANIZATION_BASE_URL="$VITE_API_BASE_URL"
@@ -878,10 +902,16 @@ jobs:
             export OIDC_ISSUER="$WEB_OIDC_ISSUER"
             args+=(--oidc)
           fi
+          if [[ "$QA_REQUIRE_OIDC_AUTH" == true ]]; then
+            args+=(--require-oidc-auth)
+          elif [[ -n "$WEB_OIDC_ISSUER" &&
+                  ( -z "$QA_OIDC_ACCESS_TOKEN" || -z "$QA_OIDC_OUTSIDER_ACCESS_TOKEN" ) ]]; then
+            echo "::notice::OIDC authenticated checks without the required test tokens are skipped."
+          fi
           python tests/e2e/run.py "${args[@]}"
       - uses: grafana/setup-k6-action@v1
         id: setup-k6
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
+        if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
         continue-on-error: true
         with:
           k6-version: '1.5.0'
@@ -916,16 +946,19 @@ jobs:
           path: k6-reports/*.json
           if-no-files-found: ignore
       - name: Record the QA-tested images
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
-        env:
-          IDENTITY_IMAGE: ${{ steps.publish.outputs.identity_image }}
-          ORGANIZATION_IMAGE: ${{ steps.publish.outputs.organization_image }}
+        if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.PUBLISH_IDENTITY == 'true' && env.PUBLISH_ORGANIZATION == 'true'
         shell: bash
         run: |
-          jq -n --arg commit "$GITHUB_SHA" --arg identity "$IDENTITY_IMAGE" --arg organization "$ORGANIZATION_IMAGE" \
-            '{commit: $commit, identity: $identity, organization: $organization}' > qa-release.json
+          jq -en --arg commit "$GITHUB_SHA" \
+            --arg identity "$IDENTITY_DEPLOYED_IMAGE" --arg organization "$ORGANIZATION_DEPLOYED_IMAGE" '
+              if ([$identity, $organization] | all(test("^[a-z0-9.-]+/[a-z0-9/_-]+@sha256:[a-f0-9]{64}$"))) then
+                {commit: $commit, identity: $identity, organization: $organization}
+              else
+                error("Deploy both services by digest before generating QA promotion evidence.")
+              end
+            ' > qa-release.json
       - name: Upload promotion evidence
-        if: env.TARGET_ENV == 'qa' && env.PUBLISH_WEB == 'true'
+        if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.PUBLISH_IDENTITY == 'true' && env.PUBLISH_ORGANIZATION == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}

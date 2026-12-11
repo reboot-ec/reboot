@@ -126,6 +126,40 @@ limitación de la salida del ALB a grupos/puertos de servicio; investiga
 cualquier reemplazo, eliminación o cambio adicional de bases, repositorios,
 targets, API, integración o VPC Link.
 
+## Validación y despliegue selectivos
+
+GitHub Actions verifica con Maven los módulos afectados por el cambio. Los
+archivos de build compartidos activan ambos módulos. Las pruebas E2E de
+integración siguen levantando Identity y Organization cuando cambia uno de
+ellos, porque prueban los permisos y los contratos entre servicios.
+
+En un push a `qa`, se construyen y publican las imágenes afectadas. ECS se
+actualiza si cambia el digest y la web se publica si cambia el frontend web
+o una de sus dependencias compartidas. Se comprueban ambos servicios, los
+targets del ALB y la API. Los cambios exclusivos de documentación omiten
+el despliegue.
+
+Para recuperar un despliegue fallido o preparar una promoción a producción,
+ejecuta CI manualmente desde `qa` con `deploy_to_aws=true`, `target_env=qa`
+y `publish_qa_web=true`. Esa ejecución valida ambos servicios y guarda el
+manifiesto con los dos digests para el commit. Usa `run_qa_load_tests`
+para incluir k6.
+
+En QA con Keycloak, configura los secretos `QA_OIDC_ACCESS_TOKEN` y
+`QA_OIDC_OUTSIDER_ACCESS_TOKEN` para probar las rutas autenticadas. Usa
+tokens vigentes de dos cuentas de prueba distintas. La prueba crea una
+organización, confirma la membresía OWNER y comprueba el 403 para la otra
+cuenta. Activa la variable del ambiente `QA_REQUIRE_OIDC_AUTH=true` si el
+pipeline debe fallar cuando falte un token. Renueva los tokens antes de la
+prueba, ya que caducan.
+
+Para la primera ejecución en un Lab vacío, prepara el estado remoto y
+ejecuta Foundation y Release con `deploy.ps1`. Release comprueba el digest,
+el ALB y las rutas básicas, y repite el plan de QA con los mismos parámetros.
+Los rollouts de GitHub Actions actualizan ECS en un ambiente aprovisionado.
+Al volver a aplicar Terraform, usa los tags correspondientes a las imágenes
+activas y revisa que el plan no revierta los rollouts de CI.
+
 ## Bastion con Session Manager
 
 El bastion no tiene puertos de entrada. La instancia usa HTTPS para registrarse en SSM. Usa AWS CLI y el plugin de Session Manager con una identidad autorizada para iniciar sesiones. Las APIs de AWS se administran con IAM. El bastion da acceso de red a los servicios privados.
