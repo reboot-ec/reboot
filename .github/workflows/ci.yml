@@ -49,6 +49,7 @@ jobs:
       pull-requests: read
     outputs:
       all: ${{ steps.scope.outputs.all }}
+      required_tests: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'pr/03-organization-service' }}
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
       frontend_clients: ${{ steps.clients.outputs.targets }}
@@ -110,6 +111,7 @@ jobs:
               - 'infrastructure/terraform/**'
             e2e:
               - 'tests/e2e/**'
+              - 'tests/load/**'
               - 'infrastructure/docker/**'
               - '.dockerignore'
               - '.env.example'
@@ -138,92 +140,94 @@ jobs:
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
 
-  identity:
-    name: Run Identity unit and integration tests
+  unit-tests:
+    name: Unit tests
     needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true'
+    if: &maven_scope >-
+      needs.changes.outputs.required_tests == 'true' ||
+      needs.changes.outputs.all == 'true' ||
+      needs.changes.outputs.identity == 'true' ||
+      (needs.changes.outputs.organization_available == 'true' && needs.changes.outputs.organization == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - &java_17
+        id: java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Test and package Identity with Maven
-        run: bash ./mvnw -B -ntp -pl backend/identity-service -am verify
-      - name: Upload test reports
+      - name: Run Identity unit tests
+        if: &identity_scope >-
+          needs.changes.outputs.required_tests == 'true' ||
+          needs.changes.outputs.all == 'true' ||
+          needs.changes.outputs.identity == 'true'
+        run: bash ./mvnw -B -ntp -pl backend/identity-service -Dtest='*Test,!*IntegrationTest' -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+      - name: Run Organization unit tests
+        if: &organization_scope >-
+          !cancelled() && steps.java.outcome == 'success' &&
+          (needs.changes.outputs.required_tests == 'true' ||
+           (needs.changes.outputs.organization_available == 'true' &&
+            (needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true')))
+        run: bash ./mvnw -B -ntp -pl backend/organization-service -Dtest='*Test,!*IntegrationTest' -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+      - name: Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: identity-test-reports
+          name: unit-test-reports
           path: |
             backend/identity-service/target/surefire-reports/
-            backend/identity-service/target/failsafe-reports/
+            backend/organization-service/target/surefire-reports/
           if-no-files-found: warn
 
-  organization:
-    name: Run Organization unit and integration tests
+  functional-tests:
+    name: Functional tests
     needs: changes
-    if: >-
-      needs.changes.outputs.organization_available == 'true' &&
-      (needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true')
+    if: *maven_scope
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Test and package Organization with Maven
-        run: bash ./mvnw -B -ntp -pl backend/organization-service -am verify
-      - name: Upload test reports
+      - *checkout
+      - *java_17
+      - name: Run Identity functional tests
+        if: *identity_scope
+        run: bash ./mvnw -B -ntp -pl backend/identity-service -Dtest='*IntegrationTest' -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true verify
+      - name: Run Organization functional tests
+        if: *organization_scope
+        run: bash ./mvnw -B -ntp -pl backend/organization-service -Dtest='*IntegrationTest' -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true verify
+      - name: Upload functional test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: organization-test-reports
+          name: functional-test-reports
           path: |
+            backend/identity-service/target/surefire-reports/
             backend/organization-service/target/surefire-reports/
-            backend/organization-service/target/failsafe-reports/
           if-no-files-found: warn
 
   e2e-tests:
-    name: Run backend end-to-end tests
+    name: End-to-end tests
     needs: changes
-    if: >-
+    if: &compose_scope >-
+      needs.changes.outputs.required_tests == 'true' ||
       needs.changes.outputs.all == 'true' ||
       needs.changes.outputs.identity == 'true' ||
       needs.changes.outputs.organization == 'true' ||
       needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
+    env: &compose_env
       COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check E2E test harness
-        id: e2e-harness
-        shell: bash
-        run: |
-          if [[ -f tests/e2e/compose.yml && -f tests/e2e/run.py ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping backend E2E tests because tests/e2e/compose.yml or tests/e2e/run.py is not present yet."
-          fi
+      - *checkout
       - uses: actions/setup-python@v5
-        if: steps.e2e-harness.outputs.available == 'true'
         with:
           python-version: '3.12'
-      - name: Configure temporary Compose credentials
-        if: steps.e2e-harness.outputs.available == 'true'
+      - &compose_credentials
+        name: Configure temporary Compose credentials
         shell: bash
         run: |
           umask 077
@@ -244,11 +248,11 @@ jobs:
           ORGANIZATION_DB_PASSWORD=$organization_password
           JWT_SECRET=$jwt_secret
           EOF
-      - name: Start PostgreSQL and Spring services
-        if: steps.e2e-harness.outputs.available == 'true'
+      - &compose_start
+        name: Start PostgreSQL and Spring services
         run: docker compose up -d --build --wait --wait-timeout 120
-      - name: Wait for both services to report healthy
-        if: steps.e2e-harness.outputs.available == 'true'
+      - &compose_health
+        name: Wait for both services to report healthy
         shell: bash
         run: |
           for port in 8081 8082; do
@@ -257,18 +261,44 @@ jobs:
               "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
           done
       - name: Run E2E suite
-        if: steps.e2e-harness.outputs.available == 'true'
-        run: python tests/e2e/run.py
-      - name: Tear down Compose stack
+        run: python3 tests/e2e/run.py
+      - &compose_cleanup
+        name: Tear down Compose stack
         if: always()
         shell: bash
         run: |
           if [[ -n "${COMPOSE_ENV_FILES:-}" && -f "$COMPOSE_ENV_FILES" ]]; then
             trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
-            if [[ -f tests/e2e/compose.yml && -f tests/e2e/run.py ]]; then
-              docker compose down --volumes --remove-orphans
-            fi
+            docker compose down --volumes --remove-orphans
           fi
+
+  load-tests:
+    name: Load tests
+    needs: changes
+    if: *compose_scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: *compose_env
+    steps:
+      - *checkout
+      - *compose_credentials
+      - *compose_start
+      - *compose_health
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '1.5.0'
+      - name: Run backend load tests (k6)
+        env:
+          IDENTITY_BASE_URL: http://127.0.0.1:8081
+          ORGANIZATION_BASE_URL: http://127.0.0.1:8082
+        run: k6 run --summary-export k6-load.json tests/load/load.js
+      - *compose_cleanup
+      - name: Upload k6 load summary
+        if: always() && hashFiles('k6-load.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-load-summary
+          path: k6-load.json
 
   frontend:
     name: Frontend (${{ matrix.client }})
@@ -479,7 +509,7 @@ jobs:
       !cancelled() && !failure() && needs.changes.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
-    needs: [changes, identity, organization, frontend, terraform, e2e-tests]
+    needs: [changes, unit-tests, functional-tests, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -966,17 +996,19 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
+    needs: [changes, unit-tests, functional-tests, frontend, terraform, e2e-tests, load-tests, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
         env:
           CHANGES: ${{ needs.changes.result }}
-          IDENTITY: ${{ needs.identity.result }}
-          ORGANIZATION: ${{ needs.organization.result }}
+          REQUIRED_TESTS: ${{ needs.changes.outputs.required_tests }}
+          UNIT: ${{ needs.unit-tests.result }}
+          FUNCTIONAL: ${{ needs.functional-tests.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
+          LOAD: ${{ needs.load-tests.result }}
           AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
         shell: bash
         run: |
@@ -986,11 +1018,17 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+          for job in CHANGES UNIT FUNCTIONAL E2E LOAD FRONTEND TERRAFORM AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+              *:success|FRONTEND:skipped|TERRAFORM:skipped|AWS_DEPLOY:skipped)
+                ;;
+              UNIT:skipped|FUNCTIONAL:skipped|E2E:skipped|LOAD:skipped)
+                if [[ "$REQUIRED_TESTS" == true ]]; then
+                  echo "::error::$job was required but skipped."
+                  status=1
+                fi
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
