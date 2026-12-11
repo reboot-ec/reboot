@@ -139,7 +139,7 @@ jobs:
           echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
 
   identity:
-    name: Identity Service
+    name: Run Identity unit and integration tests
     needs: changes
     if: needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true'
     runs-on: ubuntu-latest
@@ -165,7 +165,7 @@ jobs:
           if-no-files-found: warn
 
   organization:
-    name: Organization Service
+    name: Run Organization unit and integration tests
     needs: changes
     if: >-
       needs.changes.outputs.organization_available == 'true' &&
@@ -193,7 +193,7 @@ jobs:
           if-no-files-found: warn
 
   e2e-tests:
-    name: Backend end-to-end tests
+    name: Run backend end-to-end tests
     needs: changes
     if: >-
       needs.changes.outputs.all == 'true' ||
