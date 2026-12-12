@@ -1,0 +1,43 @@
+services:
+  identity-service:
+    build:
+      context: ../..
+      dockerfile: backend/identity-service/Dockerfile
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://identity-db:5432/${IDENTITY_DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${IDENTITY_DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${IDENTITY_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set a shared local JWT_SECRET in .env}
+      MANAGEMENT_HEALTH_MAIL_ENABLED: "false"
+      MANAGEMENT_HEALTH_LDAP_ENABLED: "false"
+    depends_on:
+      identity-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks:
+      - identity-network
+
+  organization-service:
+    build:
+      context: ../..
+      dockerfile: backend/organization-service/Dockerfile
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://organization-db:5432/${ORGANIZATION_DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${ORGANIZATION_DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${ORGANIZATION_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set a shared local JWT_SECRET in .env}
+    depends_on:
+      organization-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:8082"
+    networks:
+      - organization-network
+
+# Publish only the HTTP ports to the host, including on Docker Desktop.
+networks:
+  identity-network:
+    internal: false
+  organization-network:
+    internal: false
