@@ -25,6 +25,51 @@ k6 run tests/load/stress.js
 
 The local JWT scenario writes persistent synthetic users, sessions, and organizations. Use a dedicated test database for that scenario.
 
+## Device Service local profiles
+
+`device-load.js` runs the same authenticated journey for five bounded local profiles: login with a dedicated test account, create a personal device, list it with pagination and a condition filter, then update its details. The script accepts only loopback URLs or Docker Desktop's `host.docker.internal` alias for reaching local host-published ports; it cannot send load to QA, production, or AWS. It checks response envelopes and serial-number privacy as well as HTTP status. k6 reports request throughput, p95 durations, HTTP failures, and successful checks; thresholds make a failed profile exit nonzero.
+
+Set credentials in the environment rather than in the script. Use an isolated local test account and Device database because each iteration creates a persistent device and outbox event.
+
+```powershell
+$env:DEVICE_BASE_URL = 'http://127.0.0.1:8083'
+$env:IDENTITY_BASE_URL = 'http://127.0.0.1:8081'
+$env:DEVICE_LOAD_USERNAME = 'your-local-test-username'
+$secure = Read-Host 'Local test account password' -AsSecureString
+$env:DEVICE_LOAD_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
+k6 run -e DEVICE_LOAD_PROFILE=smoke tests/load/device-load.js
+k6 run -e DEVICE_LOAD_PROFILE=baseline tests/load/device-load.js
+k6 run -e DEVICE_LOAD_PROFILE=load tests/load/device-load.js
+k6 run -e DEVICE_LOAD_PROFILE=stress tests/load/device-load.js
+k6 run -e DEVICE_LOAD_PROFILE=spike tests/load/device-load.js
+```
+
+If k6 is not installed on Windows, run the official k6 image against host-published local ports. `host.docker.internal` is an allowed local-only URL for this case:
+
+```powershell
+$env:DEVICE_BASE_URL = 'http://host.docker.internal:8083'
+$env:IDENTITY_BASE_URL = 'http://host.docker.internal:8081'
+docker run --rm -v "${PWD}:/repo" -w /repo `
+  -e DEVICE_LOAD_USERNAME -e DEVICE_LOAD_PASSWORD -e DEVICE_BASE_URL -e IDENTITY_BASE_URL `
+  grafana/k6:2.4.0 run -e DEVICE_LOAD_PROFILE=smoke tests/load/device-load.js
+```
+
+`device-stress.js` is a convenience entry point for the stress profile:
+
+```powershell
+k6 run tests/load/device-stress.js
+```
+
+| Profile | Peak VUs / duration | HTTP failures | Login p95 | Device read p95 | Device write p95 |
+| --- | --- | --- | --- | --- | --- |
+| `smoke` | 1 / 30s | < 1% | < 1,200 ms | < 500 ms | < 1,200 ms |
+| `baseline` | 1 / 1m | < 1% | < 1,200 ms | < 750 ms | < 1,500 ms |
+| `load` | 5 / 2m steady (3m total) | < 1% | < 1,200 ms | < 750 ms | < 1,500 ms |
+| `stress` | 30 / 45s steady | < 5% | < 2,500 ms | < 1,500 ms | < 3,000 ms |
+| `spike` | 30 / 30s peak | < 5% | < 2,500 ms | < 1,500 ms | < 3,000 ms |
+
+Load and stress thresholds follow the approved Device targets; the local profiles cap concurrency at 30 VUs to avoid unbounded pressure on a developer machine. Smoke has a shorter read/write target to catch basic regressions.
+
 ## Run in GitHub Actions
 
 Dispatch **CI** from the `qa` branch with `target_env=qa`, `deploy_to_aws=true`, `publish_qa_web=true`, and `run_qa_load_tests=true`. CI runs smoke, load and stress, reports the outcome of each profile and uploads available JSON summaries to `k6-qa-summary`. Performance is advisory for promotion. The functional QA checks must pass before the workflow records the image manifest for production. To measure an already deployed build without redeploying it, use the local commands above.

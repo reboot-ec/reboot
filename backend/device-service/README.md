@@ -41,6 +41,10 @@ $env:DEVICE_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $deviceTe
 Remove-Item Env:DEVICE_TEST_DB_PASSWORD
 ```
 
+Para incluir Kafka real en `verify`, configura también `$env:DEVICE_TEST_KAFKA = '127.0.0.1:9092'` antes de ejecutar Maven. Ese es el puerto loopback publicado por `infrastructure/docker/compose.yml`. Usa un broker local exclusivo para pruebas con el tópico `device.registered.v1` creado y una DeviceDB de pruebas sin eventos pendientes ni otros publicadores. Sin esta variable se omite únicamente el caso de Kafka real.
+
+La prueba lee desde los offsets finales iniciales de todas las particiones. Ejecuta el publicador dentro de transacciones independientes, simula la indisponibilidad con un productor sin conexión y reintenta contra el broker real. Comprueba el `eventId`, la clave, el marcado de publicación y la ausencia de mensajes de la operación revertida. El mensaje confirmado queda en el tópico de pruebas. El caso cubre un fallo anterior al acuse de Kafka y conserva la garantía de entrega al menos una vez.
+
 Si el wrapper de Windows no se inicia, usa el mismo comando con `mvn` de una instalación Maven 3.9.6 y `JAVA_HOME` apuntando a JDK 17.
 
 La URL de pruebas admite solo `127.0.0.1` o `localhost`, con puerto explícito y base `device_db`. Puedes añadir `sslmode`, `stringtype`, `allowEncodingChanges`, `ApplicationName`, `connectTimeout` o `socketTimeout`. La base del ejemplo local usa `sslmode=disable`. Las credenciales se proporcionan con las variables de pruebas.

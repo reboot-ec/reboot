@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 import unittest
@@ -15,8 +16,11 @@ from uuid import UUID, uuid4
 
 IDENTITY = os.getenv("IDENTITY_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 ORGANIZATION = os.getenv("ORGANIZATION_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
+DEVICE = os.getenv("DEVICE_BASE_URL", "http://127.0.0.1:8083").rstrip("/")
 AUTH = "/api/v1/identity"
 ORGS = "/api/v1/organizations"
+DEVICES = "/api/v1/devices"
+DEVICE_KAFKA_VERIFY = os.getenv("DEVICE_KAFKA_VERIFY", "true").lower() not in {"0", "false", "no"}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -86,7 +90,7 @@ class RebootE2E(unittest.TestCase):
         if self.behind_alb:
             self.skipTest("ECS target health is checked before E2E against the QA ALB")
         timeout = float(os.getenv("E2E_READY_TIMEOUT_SECONDS", "120"))
-        for base in (IDENTITY, ORGANIZATION):
+        for base in (IDENTITY, ORGANIZATION, DEVICE):
             with self.subTest(service=base):
                 deadline = time.monotonic() + timeout
                 while True:
@@ -196,6 +200,166 @@ class RebootE2E(unittest.TestCase):
                     ORGANIZATION, "PATCH", path, 422, code, body=body, token=token,
                 )
         self.assertEqual(self.request(ORGANIZATION, "GET", path, 200)["data"], persisted)
+
+    def test_device_lifecycle_ownership_and_organization_scope(self):
+        if self.oidc:
+            self.skipTest("Device lifecycle writes are restricted to the local E2E stack")
+        owner, owner_auth = self.register_and_login()
+        outsider, outsider_auth = self.register_and_login()
+        owner_token = owner_auth["accessToken"]
+        outsider_token = outsider_auth["accessToken"]
+
+        kafka_offset = self.device_kafka_offset() if DEVICE_KAFKA_VERIFY else None
+        serial_number = f"private-{uuid4().hex}"
+        personal = self.request(
+            DEVICE, "POST", DEVICES, 201,
+            body={
+                "deviceType": "Laptop",
+                "brand": "REBOOT",
+                "model": "E2E",
+                "serialNumber": serial_number,
+                "description": "Original device",
+                "condition": "WORKING",
+            },
+            token=owner_token,
+        )["data"]
+        device_id = personal["id"]
+        UUID(device_id)
+        self.assertEqual(personal["condition"], "WORKING")
+        self.assertNotIn("serialNumber", personal)
+        details = self.request(DEVICE, "GET", f"{DEVICES}/{device_id}", 200, token=owner_token)["data"]
+        self.assertEqual(details["id"], device_id)
+        self.assertNotIn("serialNumber", details)
+        if DEVICE_KAFKA_VERIFY:
+            self.assert_device_registered_event(device_id, kafka_offset)
+
+        path = f"{DEVICES}/{device_id}"
+        self.assert_error(DEVICE, "GET", path, 403, "FORBIDDEN", token=outsider_token)
+        self.assert_error(
+            DEVICE, "PATCH", path, 403, "FORBIDDEN",
+            body={"description": "Unauthorized"}, token=outsider_token,
+        )
+
+        updated = self.request(
+            DEVICE, "PATCH", path, 200,
+            body={"description": "Updated by owner"}, token=owner_token,
+        )["data"]
+        self.assertEqual(updated["description"], "Updated by owner")
+        self.assertNotIn("serialNumber", updated)
+        listed = self.request(
+            DEVICE, "GET", f"{DEVICES}?page=0&pageSize=10&condition=WORKING", 200,
+            token=owner_token,
+        )["data"]
+        self.assertEqual((listed["page"], listed["pageSize"]), (0, 10))
+        self.assertTrue(any(item["id"] == device_id for item in listed["items"]))
+        self.assertTrue(all("serialNumber" not in item for item in listed["items"]))
+
+        changed = self.request(
+            DEVICE, "PATCH", f"{path}/condition", 200,
+            body={"condition": "DAMAGED"}, token=owner_token,
+        )["data"]
+        self.assertEqual(changed["condition"], "DAMAGED")
+        history = self.request(
+            DEVICE, "GET", f"{path}/history?page=0&pageSize=10", 200, token=owner_token,
+        )["data"]
+        self.assertGreaterEqual(history["totalElements"], 3)
+        versions = [entry["deviceVersion"] for entry in history["items"]]
+        self.assertEqual(versions, [2, 1, 0])
+        self.assertEqual(
+            [entry["changeType"] for entry in history["items"]],
+            ["CONDITION_CHANGED", "DETAILS_UPDATED", "CREATED"],
+        )
+
+        archived = self.request(
+            DEVICE, "POST", f"{path}/archive", 200, token=owner_token,
+        )["data"]
+        self.assertEqual(archived["status"], "ARCHIVED")
+        archived_devices = self.request(
+            DEVICE, "GET", f"{DEVICES}?page=0&pageSize=10&status=ARCHIVED", 200,
+            token=owner_token,
+        )["data"]
+        self.assertTrue(any(item["id"] == device_id for item in archived_devices["items"]))
+        self.assert_error(
+            DEVICE, "PATCH", f"{path}/condition", 409, "DEVICE_ARCHIVED",
+            body={"condition": "WORKING"}, token=owner_token,
+        )
+
+        organization = self.request(
+            ORGANIZATION, "POST", ORGS, 201,
+            body={
+                "name": f"REBOOT Device E2E {uuid4().hex}",
+                "organizationType": "COMPANY",
+                "description": "Device E2E organization",
+                "contactEmail": owner["email"],
+            },
+            token=owner_token,
+        )["data"]
+        organization_device = self.request(
+            DEVICE, "POST", f"{DEVICES}?organizationId={organization['id']}", 201,
+            body={"deviceType": "Monitor", "condition": "PARTIALLY_WORKING"},
+            token=owner_token,
+        )["data"]
+        organization_device_path = f"{DEVICES}/{organization_device['id']}"
+        self.assertEqual(
+            self.request(DEVICE, "GET", organization_device_path, 200, token=owner_token)["data"]["id"],
+            organization_device["id"],
+        )
+        self.assert_error(
+            DEVICE, "GET", organization_device_path, 403, "FORBIDDEN", token=outsider_token,
+        )
+
+    def device_kafka_offset(self):
+        container = os.getenv("DEVICE_KAFKA_CONTAINER", "reboot-kafka")
+        try:
+            result = subprocess.run(
+                [
+                    "docker", "exec", container, "kafka-get-offsets",
+                    "--bootstrap-server", "localhost:29092",
+                    "--topic", "device.registered.v1", "--time", "-1",
+                ],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.fail(f"Could not read the local Kafka offset: {error}")
+        self.assertEqual(result.returncode, 0, result.stderr.strip())
+        offsets = [line for line in result.stdout.splitlines() if line.startswith("device.registered.v1:")]
+        self.assertEqual(len(offsets), 1, f"Expected one Kafka partition, got: {result.stdout!r}")
+        topic, partition, offset = offsets[0].rsplit(":", 2)
+        self.assertEqual((topic, partition), ("device.registered.v1", "0"))
+        return int(offset)
+
+    def assert_device_registered_event(self, device_id, offset):
+        container = os.getenv("DEVICE_KAFKA_CONTAINER", "reboot-kafka")
+        try:
+            result = subprocess.run(
+                [
+                    "docker", "exec", container, "kafka-console-consumer",
+                    "--bootstrap-server", "localhost:29092",
+                    "--topic", "device.registered.v1", "--partition", "0",
+                    "--offset", str(offset), "--timeout-ms", "20000",
+                    "--max-messages", "1", "--property", "print.key=true",
+                ],
+                capture_output=True, text=True, timeout=25, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.fail(f"Could not consume the device registration event: {error}")
+        self.assertEqual(result.returncode, 0, result.stderr.strip())
+        for line in result.stdout.splitlines():
+            key, separator, payload = line.partition("\t")
+            if not separator:
+                continue
+            try:
+                event = json.loads(payload)
+            except ValueError:
+                continue
+            if (
+                event.get("eventType") == "device.registered.v1"
+                and event.get("data", {}).get("deviceId") == device_id
+            ):
+                self.assertEqual(key, device_id)
+                UUID(event["eventId"])
+                return
+        self.fail(f"No device.registered.v1 event found for device {device_id}")
 
     def test_oidc_discovery_and_directory(self):
         if not self.oidc:
