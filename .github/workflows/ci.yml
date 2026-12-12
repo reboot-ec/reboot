@@ -52,6 +52,7 @@ jobs:
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
       device: ${{ steps.filter.outputs.device }}
+      publication: ${{ steps.filter.outputs.publication }}
       frontend_clients: ${{ steps.clients.outputs.targets }}
       terraform: ${{ steps.filter.outputs.terraform }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -101,6 +102,18 @@ jobs:
               - 'infrastructure/docker/compose.yml'
               - 'infrastructure/docker/compose.device.yml'
               - 'infrastructure/docker/device-db/**'
+            publication:
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'mvnw'
+              - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
+              - '.dockerignore'
+              - '.env.example'
+              - 'backend/publication-service/**'
+              - 'infrastructure/docker/compose.yml'
+              - 'infrastructure/docker/compose.publication.yml'
+              - 'infrastructure/docker/publication-db/**'
             web:
               - '.npmrc'
               - 'frontend/.npmrc'
@@ -242,6 +255,61 @@ jobs:
           path: backend/device-service/target/failsafe-reports/
           if-no-files-found: warn
 
+  publication:
+    name: Publication Service
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.publication == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Prepare isolated PostgreSQL and Kafka topics
+        run: |
+          set -euo pipefail
+          publication_password=$(openssl rand -hex 32)
+          publication_admin_password=$(openssl rand -hex 32)
+          echo "::add-mask::$publication_password"
+          echo "::add-mask::$publication_admin_password"
+          export PUBLICATION_DB_PASSWORD="$publication_password"
+          export PUBLICATION_DB_ADMIN_PASSWORD="$publication_admin_password"
+          compose=(docker compose --env-file .env.example -f infrastructure/docker/compose.yml
+            -f infrastructure/docker/compose.publication.yml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" up -d --wait publication-db kafka
+          "${compose[@]}" run --rm --no-deps kafka-topics
+          {
+            echo 'PUBLICATION_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:5435/publication_db?sslmode=disable'
+            echo 'PUBLICATION_TEST_DB_USER=publication_user'
+            echo "PUBLICATION_TEST_DB_PASSWORD=$publication_password"
+            echo 'PUBLICATION_TEST_KAFKA=127.0.0.1:9092'
+          } >> "$GITHUB_ENV"
+      - name: Test and package Publication with Maven
+        run: bash ./mvnw -B -ntp -pl backend/publication-service -am verify
+      - name: Require both Publication integration suites to run
+        run: |
+          for suite in PublicationPersistenceIT PublicationMessagingIT; do
+            report="backend/publication-service/target/failsafe-reports/TEST-com.reboot.publication.$suite.xml"
+            grep -E '<testsuite .*tests="[1-9][0-9]*"' "$report"
+            grep -E '<testsuite .*skipped="0"' "$report"
+          done
+      - name: Build Publication image
+        run: docker build -t reboot-publication-ci -f backend/publication-service/Dockerfile .
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publication-test-reports
+          path: |
+            backend/publication-service/target/surefire-reports/
+            backend/publication-service/target/failsafe-reports/
+          if-no-files-found: error
+
   e2e-tests:
     name: Backend end-to-end tests
     needs: changes
@@ -249,11 +317,13 @@ jobs:
       needs.changes.outputs.all == 'true' ||
       needs.changes.outputs.identity == 'true' ||
       needs.changes.outputs.organization == 'true' ||
+      needs.changes.outputs.device == 'true' ||
+      needs.changes.outputs.publication == 'true' ||
       needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -274,20 +344,21 @@ jobs:
           organization_password=$(openssl rand -hex 32)
           device_password=$(openssl rand -hex 32)
           device_admin_password=$(openssl rand -hex 32)
+          publication_password=$(openssl rand -hex 32)
+          publication_admin_password=$(openssl rand -hex 32)
           jwt_secret=$(openssl rand -hex 32)
           echo "::add-mask::$identity_password"
           echo "::add-mask::$organization_password"
           echo "::add-mask::$device_password"
           echo "::add-mask::$device_admin_password"
+          echo "::add-mask::$publication_password"
+          echo "::add-mask::$publication_admin_password"
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
           {
             echo "DEVICE_DB_PASSWORD=$device_password"
-            echo "DEVICE_DB_ADMIN_PASSWORD=$device_admin_password"
-            echo 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
-            echo 'SPRING_DATASOURCE_USERNAME=device_user'
-            echo "SPRING_DATASOURCE_PASSWORD=$device_password"
+            echo "PUBLICATION_DB_PASSWORD=$publication_password"
             echo "JWT_SECRET=$jwt_secret"
             echo 'DEVICE_IDENTITY_BASE_URL=http://127.0.0.1:8081'
             echo 'DEVICE_ORGANIZATION_BASE_URL=http://127.0.0.1:8082'
@@ -304,37 +375,70 @@ jobs:
           DEVICE_DB_USER=device_user
           DEVICE_DB_PASSWORD=$device_password
           DEVICE_DB_ADMIN_PASSWORD=$device_admin_password
+          PUBLICATION_DB_NAME=publication_db
+          PUBLICATION_DB_USER=publication_user
+          PUBLICATION_DB_PASSWORD=$publication_password
+          PUBLICATION_DB_ADMIN_PASSWORD=$publication_admin_password
           JWT_SECRET=$jwt_secret
           EOF
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
-        run: docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service device-db kafka kafka-topics
-      - name: Package Device Service for E2E
-        run: bash ./mvnw -B -ntp -pl backend/device-service -am -DskipTests package
+        run: |
+          docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
+          docker compose run --rm --no-deps kafka-topics
+      - name: Package Device and Publication for E2E
+        run: bash ./mvnw -B -ntp -pl backend/device-service,backend/publication-service -am -DskipTests package
       - name: Start Device Service on the runner
         shell: bash
         run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=device_user
+          export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
           nohup java -jar backend/device-service/target/device-service-1.0.0-SNAPSHOT.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/device-service.pid"
+      - name: Start Publication Service on the runner
+        shell: bash
+        run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5435/publication_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=publication_user
+          export SPRING_DATASOURCE_PASSWORD="$PUBLICATION_DB_PASSWORD"
+          export PUBLICATION_IDENTITY_BASE_URL=http://127.0.0.1:8081
+          export PUBLICATION_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
+          export PUBLICATION_DEVICE_BASE_URL=http://127.0.0.1:8083
+          nohup java -jar backend/publication-service/target/publication-service-1.0.0-SNAPSHOT.jar \
+            > "$RUNNER_TEMP/publication-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/publication-service.pid"
       - name: Wait for all services to report healthy
         shell: bash
         run: |
-          for port in 8081 8082 8083; do
+          for port in 8081 8082 8083 8084; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
               "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
           done
       - name: Run E2E suite
         run: python tests/e2e/run.py
+      - name: Collect E2E service logs
+        if: failure()
+        shell: bash
+        run: |
+          for service in device publication; do
+            log="$RUNNER_TEMP/$service-service.log"
+            if [[ -f "$log" ]]; then tail -n 200 "$log"; fi
+          done
+          if [[ -f "$COMPOSE_ENV_FILES" ]]; then
+            docker compose logs --no-color --tail 100
+          fi
       - name: Tear down Compose stack
         if: always()
         shell: bash
         run: |
-          if [[ -f "$RUNNER_TEMP/device-service.pid" ]]; then
-            kill "$(cat "$RUNNER_TEMP/device-service.pid")" || true
-          fi
+          for service in publication device; do
+            pid="$RUNNER_TEMP/$service-service.pid"
+            if [[ -f "$pid" ]]; then kill "$(cat "$pid")" || true; fi
+          done
           if [[ -f "$COMPOSE_ENV_FILES" ]]; then
             trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
             docker compose down --volumes --remove-orphans
@@ -552,7 +656,7 @@ jobs:
          needs.changes.outputs.organization == 'true' ||
          contains(fromJSON(needs.changes.outputs.frontend_clients || '[]'), 'web'))) ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
-    needs: [changes, identity, organization, frontend, terraform, e2e-tests]
+    needs: [changes, identity, organization, device, publication, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1009,7 +1113,13 @@ jobs:
                   ( -z "$QA_OIDC_ACCESS_TOKEN" || -z "$QA_OIDC_OUTSIDER_ACCESS_TOKEN" ) ]]; then
             echo "::notice::OIDC authenticated checks without the required test tokens are skipped."
           fi
-          python tests/e2e/run.py "${args[@]}"
+          # QA deploys Identity and Organization only. ECS and ALB health are checked above.
+          python tests/e2e/run.py "${args[@]}" \
+            RebootE2E.test_identity_registration_login_and_profile \
+            RebootE2E.test_missing_and_invalid_tokens \
+            RebootE2E.test_organization_creation_retrieval_and_patch \
+            RebootE2E.test_oidc_discovery_and_directory \
+            RebootE2E.test_oidc_authenticated_profile_and_memberships
       - uses: grafana/setup-k6-action@v1
         id: setup-k6
         if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
@@ -1069,7 +1179,7 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, device, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
+    needs: [changes, identity, organization, device, publication, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -1078,6 +1188,7 @@ jobs:
           IDENTITY: ${{ needs.identity.result }}
           ORGANIZATION: ${{ needs.organization.result }}
           DEVICE: ${{ needs.device.result }}
+          PUBLICATION: ${{ needs.publication.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
@@ -1090,11 +1201,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION DEVICE FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+          for job in CHANGES IDENTITY ORGANIZATION DEVICE PUBLICATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|DEVICE:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|DEVICE:skipped|PUBLICATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
