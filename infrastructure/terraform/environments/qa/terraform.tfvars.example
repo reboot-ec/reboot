@@ -4,6 +4,9 @@ deploy_ecs   = true # Keep existing Identity and Organization services managed; 
 
 aws_region = "us-east-1"
 
+# Enable Kafka with a Linux x86_64 AMI containing Docker and confluentinc/cp-kafka:7.6.0.
+# kafka_ami_id = "ami-..."
+
 vpc_cidr = "10.30.0.0/16"
 
 public_subnet_cidrs = [
