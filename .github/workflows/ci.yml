@@ -51,6 +51,7 @@ jobs:
       all: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
       identity: ${{ steps.filter.outputs.identity }}
       organization: ${{ steps.filter.outputs.organization }}
+      device: ${{ steps.filter.outputs.device }}
       frontend_clients: ${{ steps.clients.outputs.targets }}
       terraform: ${{ steps.filter.outputs.terraform }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -88,6 +89,18 @@ jobs:
               - 'scripts/maven-package.sh'
               - '.dockerignore'
               - 'backend/organization-service/**'
+            device:
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'mvnw'
+              - 'mvnw.cmd'
+              - 'scripts/maven-package.sh'
+              - '.dockerignore'
+              - '.env.example'
+              - 'backend/device-service/**'
+              - 'infrastructure/docker/compose.yml'
+              - 'infrastructure/docker/compose.device.yml'
+              - 'infrastructure/docker/device-db/**'
             web:
               - '.npmrc'
               - 'frontend/.npmrc'
@@ -176,6 +189,52 @@ jobs:
           path: |
             backend/organization-service/target/surefire-reports/
             backend/organization-service/target/failsafe-reports/
+          if-no-files-found: warn
+
+  device:
+    name: Device Service
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.device == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Prepare isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          device_password=$(openssl rand -hex 32)
+          device_admin_password=$(openssl rand -hex 32)
+          echo "::add-mask::$device_password"
+          echo "::add-mask::$device_admin_password"
+          export DEVICE_DB_PASSWORD="$device_password"
+          export DEVICE_DB_ADMIN_PASSWORD="$device_admin_password"
+          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
+            -f infrastructure/docker/compose.device.yml config --quiet
+          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
+            -f infrastructure/docker/compose.device.yml up -d --wait device-db
+          {
+            echo 'DEVICE_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
+            echo 'DEVICE_TEST_DB_USER=device_user'
+            echo "DEVICE_TEST_DB_PASSWORD=$device_password"
+          } >> "$GITHUB_ENV"
+      - name: Test and package Device with Maven
+        run: bash ./mvnw -B -ntp -pl backend/device-service -am verify
+      - name: Build Device image
+        run: |
+          docker build -t reboot-device-ci -f backend/device-service/Dockerfile .
+          docker run --rm --entrypoint /bin/sh reboot-device-ci -c 'test -r /app/rds/global-bundle.pem'
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-test-reports
+          path: backend/device-service/target/failsafe-reports/
           if-no-files-found: warn
 
   e2e-tests:
@@ -968,7 +1027,7 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
+    needs: [changes, identity, organization, device, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -976,6 +1035,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           IDENTITY: ${{ needs.identity.result }}
           ORGANIZATION: ${{ needs.organization.result }}
+          DEVICE: ${{ needs.device.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
@@ -988,11 +1048,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+          for job in CHANGES IDENTITY ORGANIZATION DEVICE FRONTEND TERRAFORM E2E AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+              *:success|IDENTITY:skipped|ORGANIZATION:skipped|DEVICE:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
