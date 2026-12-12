@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
@@ -68,6 +69,10 @@ public class Publication {
     @Column(name = "user_confirmed", nullable = false)
     private boolean userConfirmed;
 
+    @Version
+    @Column(nullable = false)
+    private long version;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
@@ -89,6 +94,13 @@ public class Publication {
 
     public UUID getId() {
         return id;
+    }
+
+    public void attachDevice(UUID deviceId) {
+        if (this.deviceId != null || status != PublicationStatus.DRAFT) {
+            throw new IllegalStateException("Cannot attach device.");
+        }
+        this.deviceId = deviceId;
     }
 
     public UUID getDeviceId() {
@@ -193,5 +205,9 @@ public class Publication {
 
     public OffsetDateTime getUpdatedAt() {
         return updatedAt;
+    }
+
+    public long getVersion() {
+        return version;
     }
 }

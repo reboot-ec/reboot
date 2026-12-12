@@ -70,8 +70,18 @@ public class DeviceServiceImpl implements DeviceService {
         Device saved = devices.saveAndFlush(device);
         ObjectNode changes = fields("deviceType", "brand", "model", "serialNumber", "description", "condition");
         recordChange(saved, DeviceChangeType.CREATED, actorUserId, changes);
-        enqueueRegistration(saved);
+        enqueue(saved, OutboxMessage.DEVICE_REGISTERED, saved.getCreatedAt());
         return toResponse(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DeviceResponse verifyPublicationScope(UUID deviceId, UUID actorUserId, UUID organizationId) {
+        Device device = findAuthorizedDevice(deviceId, actorUserId, true);
+        if (!java.util.Objects.equals(organizationId, device.getOwnerOrganizationId())) {
+            throw DeviceAccessClient.forbidden();
+        }
+        return toResponse(device);
     }
 
     @Override
@@ -136,6 +146,7 @@ public class DeviceServiceImpl implements DeviceService {
             changes.put("previous", previous.name());
             changes.put("current", request.condition().name());
             recordChange(saved, DeviceChangeType.CONDITION_CHANGED, actorUserId, changes);
+            enqueue(saved, "device.condition-updated.v1", saved.getUpdatedAt());
             device = saved;
         }
         return toResponse(device);
@@ -152,6 +163,7 @@ public class DeviceServiceImpl implements DeviceService {
         changes.put("previous", DeviceStatus.ACTIVE.name());
         changes.put("current", DeviceStatus.ARCHIVED.name());
         recordChange(saved, DeviceChangeType.STATUS_CHANGED, actorUserId, changes);
+        enqueue(saved, "device.archived.v1", saved.getUpdatedAt());
         return toResponse(saved);
     }
 
@@ -182,15 +194,17 @@ public class DeviceServiceImpl implements DeviceService {
         return device;
     }
 
-    private void enqueueRegistration(Device device) {
+    private void enqueue(Device device, String topic, OffsetDateTime occurredAt) {
         UUID eventId = UUID.randomUUID();
-        OffsetDateTime occurredAt = device.getCreatedAt();
         ObjectNode event = objectMapper.createObjectNode();
         event.put("eventId", eventId.toString());
-        event.put("eventType", OutboxMessage.DEVICE_REGISTERED);
+        event.put("eventType", topic);
         event.put("occurredAt", occurredAt.toInstant().toString());
-        event.putObject("data").put("deviceId", device.getId().toString());
-        outbox.insert(new OutboxMessage(eventId, device.getId(), OutboxMessage.DEVICE_REGISTERED,
+        var data = event.putObject("data").put("deviceId", device.getId().toString());
+        if (!OutboxMessage.DEVICE_REGISTERED.equals(topic)) {
+            data.put("deviceVersion", device.getVersion());
+        }
+        outbox.insert(new OutboxMessage(eventId, device.getId(), topic,
                 event.toString(), 0), occurredAt);
     }
 

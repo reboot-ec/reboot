@@ -1,4 +1,14 @@
 services:
+  kafka-topics:
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        bash /opt/reboot/create-topics.sh kafka:29092
+        for topic in device.archived.v1 device.condition-updated.v1 reboot.publication.events.v1 publication.published.v1 publication.closed.v1 publication.cancelled.v1 publication.device-events.dlt.v1; do
+          kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done
+
   publication-db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -28,6 +38,11 @@ services:
       dockerfile: backend/publication-service/Dockerfile
     environment:
       SERVER_PORT: 8084
+      PUBLICATION_JWT_SECRET: ${PUBLICATION_JWT_SECRET:-${JWT_SECRET:-}}
+      PUBLICATION_IDENTITY_BASE_URL: ${PUBLICATION_IDENTITY_BASE_URL:-}
+      PUBLICATION_ORGANIZATION_BASE_URL: ${PUBLICATION_ORGANIZATION_BASE_URL:-}
+      PUBLICATION_DEVICE_BASE_URL: ${PUBLICATION_DEVICE_BASE_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATASOURCE_URL: jdbc:postgresql://publication-db:5432/${PUBLICATION_DB_NAME:-publication_db}?sslmode=disable
       SPRING_DATASOURCE_USERNAME: ${PUBLICATION_DB_USER:-publication_user}
       SPRING_DATASOURCE_PASSWORD: ${PUBLICATION_DB_PASSWORD:?Set PUBLICATION_DB_PASSWORD for the application role}
@@ -35,6 +50,7 @@ services:
       - "127.0.0.1:${PUBLICATION_HOST_PORT:-8084}:8084"
     networks:
       - publication-network
+      - kafka-host
     depends_on:
       publication-db:
         condition: service_healthy

@@ -1,5 +1,6 @@
 package com.reboot.publication;
 
+import com.reboot.publication.event.PublicationEventTopics;
 import com.reboot.publication.model.Publication;
 import com.reboot.publication.model.ConsumedEvent;
 import com.reboot.publication.model.PublicationMedia;
@@ -28,7 +29,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(properties = "publication.messaging.enabled=false", webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PublicationPersistenceIT {
 
     @DynamicPropertySource
@@ -65,6 +66,96 @@ class PublicationPersistenceIT {
     @Autowired
     private TestRestTemplate restTemplate;
 
+    @Autowired
+    private com.reboot.publication.service.impl.PublicationServiceImpl service;
+
+    @Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactions;
+
+    @Test
+    void rollbackAndConcurrentReplayKeepInboxCancellationAndOutboxTogether() {
+        UUID device = UUID.randomUUID();
+        UUID event = UUID.randomUUID();
+        UUID id = publicationRepository.saveAndFlush(
+                new Publication(device, UUID.randomUUID(), null, PublicationType.SALE)).getId();
+        Runnable deliver = () -> service.invalidateDevice(event, "device.condition-updated.v1", device, 2L);
+        try {
+            transactions.executeWithoutResult(tx -> {
+                deliver.run();
+                tx.setRollbackOnly();
+            });
+            assertThat(consumedEventRepository.existsById(event)).isFalse();
+            assertThat(publicationRepository.findById(id).orElseThrow().getStatus().name()).isEqualTo("DRAFT");
+            assertThat(eventCount(id)).isZero();
+            var other = java.util.concurrent.CompletableFuture.runAsync(deliver);
+            deliver.run();
+            other.join();
+            assertThat(consumedEventRepository.existsById(event)).isTrue();
+            assertThat(publicationRepository.findById(id).orElseThrow().getStatus().name()).isEqualTo("CANCELLED");
+            assertThat(eventCount(id)).isOne();
+        } finally {
+            jdbcTemplate.update("delete from publication_outbox where publication_id=?", id);
+            jdbcTemplate.update("delete from publications where id=?", id);
+            jdbcTemplate.update("delete from consumed_events where event_id=?", event);
+            jdbcTemplate.update("delete from device_observations where device_id=?", device);
+        }
+    }
+
+    private int eventCount(UUID id) {
+        return jdbcTemplate.queryForObject("select count(*) from publication_outbox where publication_id=?",
+                Integer.class, id);
+    }
+
+    @Autowired
+    private com.reboot.publication.repository.OutboxDispatchRepository dispatch;
+
+    @Test
+    @Transactional
+    @SuppressWarnings("unchecked")
+    void failedBrokerAckDefersRetryWithoutMarkingPublished() {
+        UUID id = UUID.randomUUID();
+        UUID event = UUID.randomUUID();
+        String legacyTopic = "publication.published.v1";
+        String topic = PublicationEventTopics.ALL_PUBLICATION_EVENTS;
+        jdbcTemplate.update("""
+                insert into publication_outbox(event_id, publication_id, topic, payload, next_attempt_at)
+                values (?, ?, ?, '{\"eventType\":\"publication.published.v1\"}', '-infinity')
+                """, event, id, legacyTopic);
+        var message = dispatch.lockNextPending().orElseThrow();
+        assertThat(message.eventId()).isEqualTo(event);
+        org.springframework.kafka.core.KafkaTemplate<String, String> kafka =
+                org.mockito.Mockito.mock(org.springframework.kafka.core.KafkaTemplate.class);
+        org.mockito.Mockito.when(kafka.send(topic, id.toString(), message.payload()))
+                .thenReturn(java.util.concurrent.CompletableFuture.failedFuture(
+                        new org.apache.kafka.common.errors.TimeoutException()));
+        var publisher = new com.reboot.publication.event.PublicationOutboxPublisher(dispatch, kafka);
+        publisher.publishNext();
+        assertThat(jdbcTemplate.queryForObject("""
+                select published_at is null and attempts=1 and next_attempt_at > current_timestamp
+                from publication_outbox where event_id=?
+                """, Boolean.class, event)).isTrue();
+
+        jdbcTemplate.update("update publication_outbox set attempts=9, next_attempt_at='-infinity' where event_id=?", event);
+        publisher.publishNext();
+        assertThat(jdbcTemplate.queryForObject("""
+                select published_at is null and attempts=10 and next_attempt_at='infinity'
+                from publication_outbox where event_id=?
+                """, Boolean.class, event)).isTrue();
+        assertThat(dispatch.lockNextPending()).isEmpty();
+        jdbcTemplate.update("""
+                update publication_outbox set next_attempt_at=current_timestamp
+                where event_id=? and published_at is null and next_attempt_at='infinity'
+                """, event);
+        org.mockito.Mockito.when(kafka.send(topic, id.toString(), message.payload()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+        publisher.publishNext();
+        assertThat(jdbcTemplate.queryForObject("""
+                select published_at is not null and attempts=10 from publication_outbox where event_id=?
+                """, Boolean.class, event)).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "select topic from publication_outbox where event_id=?", String.class, event)).isEqualTo(topic);
+    }
+
     @Test
     void startsWithFlywaySchemaAndReportsDatabaseHealth() {
         assertThat(jdbcTemplate.queryForObject("select current_database()", String.class))
@@ -72,7 +163,7 @@ class PublicationPersistenceIT {
         assertThat(jdbcTemplate.queryForObject("select rolname from pg_roles where rolname = current_user "
                 + "and not (rolsuper or rolcreatedb or rolcreaterole)", String.class))
                 .isEqualTo(requiredEnvironment("PUBLICATION_TEST_DB_USER"));
-        assertThat(flyway.info().applied()).hasSize(1);
+        assertThat(flyway.info().applied()).hasSize(3);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT to_regclass('public.publication_media') IS NOT NULL", Boolean.class)).isTrue();
         assertThat(restTemplate.getForEntity("/actuator/health", String.class).getStatusCode())
@@ -97,7 +188,13 @@ class PublicationPersistenceIT {
                     assertThat(reloaded.getPrice()).isEqualByComparingTo("125.00");
                     assertThat(reloaded.getCreatedAt()).isNotNull();
                     assertThat(reloaded.getUpdatedAt()).isNotNull();
+                    assertThat(reloaded.getVersion()).isZero();
                 });
+        saved.setTitle("Updated laptop");
+        publicationRepository.saveAndFlush(saved);
+        assertThat(publicationRepository.findById(saved.getId())).get()
+                .extracting(Publication::getVersion)
+                .isEqualTo(1L);
 
         PublicationMedia media = publicationMediaRepository.saveAndFlush(
                 new PublicationMedia(saved.getId(), "publications/test-image.jpg"));
