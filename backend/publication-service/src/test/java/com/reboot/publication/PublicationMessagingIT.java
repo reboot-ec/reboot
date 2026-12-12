@@ -10,6 +10,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -31,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +50,12 @@ class PublicationMessagingIT {
     private static volatile String role = "MEMBER";
     private static volatile int identityStatus = 200;
     private static volatile int deviceStatus = 200;
+    private static volatile long deviceResponseDelayMillis;
+    private static volatile String deviceLifecycleStatus = "ACTIVE";
+    private static volatile String deviceCondition = "WORKING";
+    private static volatile UUID identityUser = USER;
+    private final Set<UUID> deliveredEventIds = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> touchedDevices = ConcurrentHashMap.newKeySet();
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) throws IOException {
@@ -59,16 +69,24 @@ class PublicationMessagingIT {
                 status = identityStatus;
                 body = """
                         {"id":"%s","email":"test@example.invalid","status":"ACTIVE","roles":["USER"]}
-                        """.formatted(USER);
+                        """.formatted(identityUser);
             } else if (path.equals("/api/v1/organizations/" + ORG + "/members")) {
                 body = """
                         [{"organizationId":"%s","userId":"%s","role":"%s","status":"ACTIVE"}]
                         """.formatted(ORG, USER, role);
             } else if (path.endsWith("/publication-access")) {
+                if (deviceResponseDelayMillis > 0) {
+                    try {
+                        Thread.sleep(deviceResponseDelayMillis);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Interrupted while delaying the test Device response.", interrupted);
+                    }
+                }
                 status = deviceStatus;
                 body = """
-                        {"id":"%s","version":4,"condition":"WORKING","status":"ACTIVE"}
-                        """.formatted(path.split("/")[4]);
+                        {"id":"%s","version":4,"condition":"%s","status":"%s"}
+                        """.formatted(path.split("/")[4], deviceCondition, deviceLifecycleStatus);
             } else {
                 status = 404;
                 body = "null";
@@ -96,20 +114,60 @@ class PublicationMessagingIT {
         server.stop(0);
     }
 
+    @BeforeEach
+    void resetServiceResponses() {
+        role = "MEMBER";
+        identityStatus = 200;
+        deviceStatus = 200;
+        deviceResponseDelayMillis = 0;
+        deviceLifecycleStatus = "ACTIVE";
+        deviceCondition = "WORKING";
+        identityUser = USER;
+        deliveredEventIds.clear();
+        touchedDevices.clear();
+    }
+
+    @AfterEach
+    void removeTestData() {
+        jdbc.update("""
+                delete from publication_outbox
+                where publication_id in (
+                    select id from publications where owner_user_id=? or owner_organization_id=?
+                )
+                """, USER, ORG);
+        jdbc.update("delete from publications where owner_user_id=? or owner_organization_id=?", USER, ORG);
+        deliveredEventIds.forEach(event -> jdbc.update("delete from consumed_events where event_id=?", event));
+        touchedDevices.forEach(device -> jdbc.update("delete from device_observations where device_id=?", device));
+    }
+
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate jdbc;
     @Autowired KafkaTemplate<String, String> kafka;
 
     private ResponseEntity<JsonNode> post(String suffix, Object body) throws Exception {
+        if (body instanceof Map<?, ?> values && values.get("deviceId") instanceof UUID device) {
+            touchedDevices.add(device);
+        }
+        return authenticated(HttpMethod.POST, suffix, USER, body);
+    }
+
+    private ResponseEntity<JsonNode> get(String suffix, UUID actor) throws Exception {
+        return authenticated(HttpMethod.GET, suffix, actor, null);
+    }
+
+    private ResponseEntity<JsonNode> authenticated(HttpMethod method, String suffix, UUID actor, Object body)
+            throws Exception {
         var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
-                .subject(USER.toString()).expirationTime(new Date(System.currentTimeMillis() + 60000)).build());
+                .subject(actor.toString()).expirationTime(new Date(System.currentTimeMillis() + 60000)).build());
         jwt.sign(new MACSigner(SECRET));
         var headers = new HttpHeaders();
         headers.setBearerAuth(jwt.serialize());
-        return http.postForEntity("/api/v1/publications" + suffix, new HttpEntity<>(body, headers), JsonNode.class);
+        return http.exchange("/api/v1/publications" + suffix, method, new HttpEntity<>(body, headers), JsonNode.class);
     }
 
     private void deliver(UUID event, UUID device, String type, int version) throws Exception {
+        deliveredEventIds.add(event);
+        touchedDevices.add(device);
         String json = """
                 {"eventId":"%s","eventType":"%s","data":{"deviceId":"%s","deviceVersion":%d}}
                 """.formatted(event, type, device, version);
@@ -162,6 +220,74 @@ class PublicationMessagingIT {
         assertPublicationEvents(Map.of(
                 id, Set.of("publication.published.v1", "publication.cancelled.v1"),
                 closingId, Set.of("publication.published.v1", "publication.closed.v1")));
+    }
+
+    @Test
+    void organizationMembersCanReadButCannotChangePrivateDrafts() throws Exception {
+        role = "ADMIN";
+        var organizationDraft = post("", Map.of(
+                "publicationType", "SALE", "organizationId", ORG));
+        assertThat(organizationDraft.getStatusCode().value()).isEqualTo(201);
+        UUID organizationPublicationId = UUID.fromString(
+                organizationDraft.getBody().at("/data/id").asText());
+
+        role = "MEMBER";
+        assertThat(get("/" + organizationPublicationId, USER).getStatusCode().value()).isEqualTo(200);
+        assertThat(post("/" + organizationPublicationId + "/publish", null).getStatusCode().value())
+                .isEqualTo(403);
+        assertThat(post("/" + organizationPublicationId + "/cancel", null).getStatusCode().value())
+                .isEqualTo(403);
+
+        var personalDraft = post("", Map.of("publicationType", "DONATION"));
+        assertThat(personalDraft.getStatusCode().value()).isEqualTo(201);
+        UUID personalPublicationId = UUID.fromString(personalDraft.getBody().at("/data/id").asText());
+        identityUser = UUID.randomUUID();
+        try {
+            assertThat(get("/" + personalPublicationId, identityUser).getStatusCode().value()).isEqualTo(404);
+        } finally {
+            identityUser = USER;
+        }
+    }
+
+    @Test
+    void refusesToPublishAnIneligibleOrChangedDeviceWithoutCreatingEvents() throws Exception {
+        role = "ADMIN";
+        UUID device = UUID.randomUUID();
+        var draft = post("", Map.of("publicationType", "SALE", "deviceId", device));
+        assertThat(draft.getStatusCode().value()).isEqualTo(201);
+        UUID id = UUID.fromString(draft.getBody().at("/data/id").asText());
+
+        deviceLifecycleStatus = "ARCHIVED";
+        assertThat(post("/" + id + "/publish", null).getStatusCode().value()).isEqualTo(409);
+        assertThat(status(id)).isEqualTo("DRAFT");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from publication_outbox where publication_id=?", Integer.class, id)).isZero();
+
+        deviceLifecycleStatus = "ACTIVE";
+        deviceCondition = "DAMAGED";
+        assertThat(post("/" + id + "/publish", null).getStatusCode().value()).isEqualTo(409);
+        assertThat(status(id)).isEqualTo("DRAFT");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from publication_outbox where publication_id=?", Integer.class, id)).isZero();
+
+        deviceCondition = "WORKING";
+        assertThat(post("/" + id + "/publish", null).getStatusCode().value()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo("PUBLISHED");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from publication_outbox where publication_id=?", Integer.class, id)).isOne();
+    }
+
+    @Test
+    void mapsDeviceReadTimeoutToUnavailableWithoutSavingTheDraft() throws Exception {
+        UUID device = UUID.randomUUID();
+        deviceResponseDelayMillis = 2500;
+
+        var response = post("", Map.of("publicationType", "SALE", "deviceId", device));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(503);
+        assertThat(response.getBody().at("/error/code").asText()).isEqualTo("DEPENDENCY_UNAVAILABLE");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from publications where device_id=?", Integer.class, device)).isZero();
     }
 
     private void assertPublicationEvents(Map<UUID, Set<String>> expected) throws Exception {

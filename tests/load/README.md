@@ -60,6 +60,47 @@ docker run --rm -v "${PWD}:/repo" -w /repo `
 k6 run tests/load/device-stress.js
 ```
 
+## Publication Service local profiles
+
+`publication-load.js` runs a bounded authenticated flow against local
+Identity, Device, and Publication services: login, create a synthetic device,
+create a draft linked to that device, publish it, and query it by its unique
+category. Every profile also races five creates against one shared device;
+the assertions require exactly one accepted draft and four explicit 409
+conflicts from the partial unique index. Use a dedicated test identity
+account and isolated local databases; each iteration persists a device,
+publication, and outbox event. The script rejects non-loopback service URLs
+(including QA and production).
+
+```powershell
+$env:IDENTITY_BASE_URL = 'http://127.0.0.1:8081'
+$env:DEVICE_BASE_URL = 'http://127.0.0.1:8083'
+$env:PUBLICATION_BASE_URL = 'http://127.0.0.1:8084'
+$env:PUBLICATION_LOAD_USERNAME = 'your-local-test-username'
+$secure = Read-Host 'Local test account password' -AsSecureString
+$env:PUBLICATION_LOAD_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
+k6 run -e PUBLICATION_LOAD_PROFILE=smoke tests/load/publication-load.js
+k6 run -e PUBLICATION_LOAD_PROFILE=baseline tests/load/publication-load.js
+k6 run -e PUBLICATION_LOAD_PROFILE=load tests/load/publication-load.js
+k6 run -e PUBLICATION_LOAD_PROFILE=stress tests/load/publication-load.js
+k6 run -e PUBLICATION_LOAD_PROFILE=spike tests/load/publication-load.js
+```
+
+| Profile | Peak VUs / duration | HTTP failures | Login p95 | Publication read p95 | Write p95 |
+| --- | --- | --- | --- | --- | --- |
+| `smoke` | 1 + 5 race VUs / 30s | < 1% | < 1,200 ms | < 500 ms | < 1,200 ms |
+| `baseline` | 1 + 5 race VUs / 1m | < 1% | < 1,200 ms | < 500 ms | < 1,200 ms |
+| `load` | 5 + 5 race VUs / 3m total | < 1% | < 1,200 ms | < 500 ms | < 1,200 ms |
+| `stress` | 30 + 5 race VUs / 45s steady | < 5% | < 2,500 ms | < 1,500 ms | < 3,000 ms |
+| `spike` | 30 + 5 race VUs / 30s peak (2m total) | < 5% | < 2,500 ms | < 1,500 ms | < 3,000 ms |
+
+Read and write thresholds apply to each operation. The full flow must succeed
+in more than 99% of smoke, baseline, and load iterations and more than 95% of
+stress and spike iterations. Every profile also requires exactly one accepted
+publication and four uniqueness conflicts in its concurrent-device race. k6
+reports p95 duration, throughput, failed HTTP requests, and checks; a breached
+threshold returns a nonzero exit code.
+
 | Profile | Peak VUs / duration | HTTP failures | Login p95 | Device read p95 | Device write p95 |
 | --- | --- | --- | --- | --- | --- |
 | `smoke` | 1 / 30s | < 1% | < 1,200 ms | < 500 ms | < 1,200 ms |

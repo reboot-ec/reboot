@@ -23,8 +23,8 @@ public interface PublicationRepository extends JpaRepository<Publication, UUID> 
             select p from Publication p
             where p.status = com.reboot.publication.model.PublicationStatus.PUBLISHED
               and (:type is null or p.publicationType = :type)
-              and (:category is null or lower(p.category) like lower(concat('%', :category, '%')))
-              and (:location is null or lower(p.location) like lower(concat('%', :location, '%')))
+              and (:category is null or lower(p.category) like lower(concat('%', cast(:category as string), '%')))
+              and (:location is null or lower(p.location) like lower(concat('%', cast(:location as string), '%')))
             """)
     Page<Publication> findPublications(@Param("type") PublicationType type,
                                        @Param("category") String category,
