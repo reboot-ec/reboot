@@ -150,7 +150,12 @@ optimista para modificaciones concurrentes. El único FK es de
 
 Las pruebas unitarias se ejecutan sin base de datos. Las pruebas Failsafe apuntan únicamente a una base PostgreSQL local de
 loopback, inician la aplicación, validan migraciones y health check, y
-comprueban persistencia y el índice único. Primero inicia la base local:
+comprueban persistencia, restricciones, bloqueo optimista, aislamiento de
+acceso, transacciones Inbox/Outbox y recuperación de eventos. Los escenarios
+Kafka cubren publicación de eventos, duplicados y versiones fuera de orden,
+reintentos del Outbox hasta `infinity`, recuperación, y mensajes inválidos en
+la DLT. Los datos se generan con UUID aleatorios; los IT limpian sus registros
+al finalizar. Primero inicia la base local:
 
 ```powershell
 $publicationCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.publication.yml')
@@ -168,6 +173,24 @@ antes de verify, por ejemplo `127.0.0.1:9092`. Usa una base y un broker
 exclusivos de pruebas con `reboot.publication.events.v1`, los temas de entrada
 de Device y la DLT. La prueba conserva registros y eventos, usa JWT firmado y
 simula los tres servicios por HTTP local.
+
+Comandos de validación desde la raíz:
+
+```powershell
+.\mvnw.cmd -pl backend\publication-service -am clean test
+.\mvnw.cmd -B -ntp -pl backend\publication-service -am clean verify
+```
+
+`clean test` ejecuta pruebas unitarias, funcionales y de seguridad sin
+PostgreSQL. `clean verify` añade los IT de PostgreSQL si se configuraron las
+variables anteriores; `PublicationMessagingIT` se omite si
+`PUBLICATION_TEST_KAFKA` no apunta a un broker local. También puede ejecutar
+el viaje Identity → Organization → Device → Publication, incluida la
+verificación del evento en Kafka, con `python tests/e2e/run.py` (vea la
+[guía E2E](../../tests/e2e/README.md)). Los perfiles k6 locales están en
+`tests/load/publication-load.js` y se documentan en la
+[guía de carga](../../tests/load/README.md). Ambos flujos escriben datos
+sintéticos persistentes: ejecútelos solo contra entornos locales y aislados.
 
 ## QA y Production (ECS/RDS)
 

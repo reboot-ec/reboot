@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid4
 
+from publication_journey import PublicationJourneyMixin
 
 IDENTITY = os.getenv("IDENTITY_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 ORGANIZATION = os.getenv("ORGANIZATION_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
@@ -31,10 +32,12 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(NoRedirect())
 
 
-class RebootE2E(unittest.TestCase):
+class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
     behind_alb = False
     oidc = False
     require_oidc_auth = False
+    organization_base_url = ORGANIZATION
+    device_base_url = DEVICE
 
     def request(self, base, method, path, expected, *, body=None, token=None):
         headers = {"Accept": "application/json"}

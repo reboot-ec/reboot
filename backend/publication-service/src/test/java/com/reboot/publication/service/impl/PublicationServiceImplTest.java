@@ -25,6 +25,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -100,6 +102,38 @@ class PublicationServiceImplTest {
                 .isInstanceOf(PublicationApiException.class)
                 .satisfies(error -> assertThat(((PublicationApiException) error).getStatus())
                         .isEqualTo(HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> service.get(publicationId, null))
+                .isInstanceOf(PublicationApiException.class)
+                .satisfies(error -> assertThat(((PublicationApiException) error).getStatus())
+                        .isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void allowsOrganizationMembersToReadButRequiresWriteMembershipForUpdates() {
+        UUID actorId = UUID.randomUUID();
+        UUID organizationId = UUID.randomUUID();
+        UUID publicationId = UUID.randomUUID();
+        Publication draft = new Publication(null, UUID.randomUUID(), organizationId, PublicationType.SALE);
+        ReflectionTestUtils.setField(draft, "id", publicationId);
+        when(publications.findById(publicationId)).thenReturn(Optional.of(draft));
+        var forbidden = new PublicationApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is forbidden.");
+        org.mockito.Mockito.doAnswer(invocation -> {
+            if (invocation.getArgument(2, Boolean.class)) {
+                throw forbidden;
+            }
+            return null;
+        }).when(access).requireMembership(eq(organizationId), eq(actorId), anyBoolean());
+
+        assertThat(service.get(publicationId, actorId).id()).isEqualTo(publicationId);
+        assertThatThrownBy(() -> service.update(publicationId, actorId,
+                new PublicationUpdateRequest("Changed title", null, null, null, null, null, null, null)))
+                .isInstanceOf(PublicationApiException.class)
+                .satisfies(error -> assertThat(((PublicationApiException) error).getStatus())
+                        .isEqualTo(HttpStatus.FORBIDDEN));
+
+        verify(access).requireMembership(organizationId, actorId, false);
+        verify(access).requireMembership(organizationId, actorId, true);
+        verify(publications, never()).saveAndFlush(any(Publication.class));
     }
 
     @Test
@@ -150,6 +184,29 @@ class PublicationServiceImplTest {
                 .satisfies(error -> assertThat(((PublicationApiException) error).getCode())
                         .isEqualTo("INVALID_STATUS_TRANSITION"));
         verify(publications, never()).saveAndFlush(any(Publication.class));
+    }
+
+    @Test
+    void cancellingDraftIsTerminalAndEmitsOnlyOneCancellationEvent() {
+        UUID actorId = UUID.randomUUID();
+        UUID publicationId = UUID.randomUUID();
+        Publication draft = new Publication(null, actorId, null, PublicationType.DONATION);
+        ReflectionTestUtils.setField(draft, "id", publicationId);
+        when(publications.findById(publicationId)).thenReturn(Optional.of(draft));
+        when(publications.saveAndFlush(draft)).thenReturn(draft);
+        when(outbox.save(any(PublicationOutbox.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertThat(service.cancel(publicationId, actorId).status()).isEqualTo(PublicationStatus.CANCELLED);
+        assertThatThrownBy(() -> service.cancel(publicationId, actorId))
+                .isInstanceOf(PublicationApiException.class)
+                .satisfies(error -> assertThat(((PublicationApiException) error).getCode())
+                        .isEqualTo("INVALID_STATUS_TRANSITION"));
+
+        ArgumentCaptor<PublicationOutbox> event = ArgumentCaptor.forClass(PublicationOutbox.class);
+        verify(outbox).save(event.capture());
+        assertThat(event.getValue().getPayload().path("eventType").asText())
+                .isEqualTo("publication.cancelled.v1");
+        verify(publications).saveAndFlush(draft);
     }
 
     @Test

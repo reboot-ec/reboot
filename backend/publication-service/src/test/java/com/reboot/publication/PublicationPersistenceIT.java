@@ -6,6 +6,8 @@ import com.reboot.publication.model.ConsumedEvent;
 import com.reboot.publication.model.PublicationMedia;
 import com.reboot.publication.model.PublicationOutbox;
 import com.reboot.publication.model.PublicationType;
+import com.reboot.publication.model.PublicationStatus;
+import org.springframework.data.domain.PageRequest;
 import com.reboot.publication.repository.ConsumedEventRepository;
 import com.reboot.publication.repository.PublicationMediaRepository;
 import com.reboot.publication.repository.PublicationOutboxRepository;
@@ -22,9 +24,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -71,6 +79,9 @@ class PublicationPersistenceIT {
 
     @Autowired
     private org.springframework.transaction.support.TransactionTemplate transactions;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Test
     void rollbackAndConcurrentReplayKeepInboxCancellationAndOutboxTogether() {
@@ -172,6 +183,23 @@ class PublicationPersistenceIT {
 
     @Test
     @Transactional
+    void searchesPublishedItemsWithEitherTextFilterOmitted() {
+        String marker = UUID.randomUUID().toString();
+        Publication item = new Publication(UUID.randomUUID(), UUID.randomUUID(), null, PublicationType.SALE);
+        item.setCategory("Laptop-" + marker);
+        item.setLocation("Quito-" + marker);
+        item.setStatus(PublicationStatus.PUBLISHED);
+        publicationRepository.saveAndFlush(item);
+
+        var page = PageRequest.of(0, 10);
+        assertThat(publicationRepository.findPublications(null, "TOP-" + marker, null, page).getContent())
+                .containsExactly(item);
+        assertThat(publicationRepository.findPublications(null, null, "ITO-" + marker, page).getContent())
+                .containsExactly(item);
+    }
+
+    @Test
+    @Transactional
     void persistsPublicationAndEnforcesOneActivePublicationPerDevice() {
         UUID deviceId = UUID.randomUUID();
         Publication publication = new Publication(deviceId, UUID.randomUUID(), null, PublicationType.SALE);
@@ -222,11 +250,87 @@ class PublicationPersistenceIT {
                 .extracting(reloaded -> reloaded.getEventType())
                 .isEqualTo("device.status.changed.v1");
 
+        saved.setStatus(com.reboot.publication.model.PublicationStatus.CLOSED);
+        publicationRepository.saveAndFlush(saved);
+        Publication replacement = new Publication(deviceId, UUID.randomUUID(), null, PublicationType.SALE);
+        replacement.setStatus(com.reboot.publication.model.PublicationStatus.PUBLISHED);
+        assertThat(publicationRepository.saveAndFlush(replacement).getStatus())
+                .isEqualTo(com.reboot.publication.model.PublicationStatus.PUBLISHED);
+
         assertThatThrownBy(() -> jdbcTemplate.update("""
                 INSERT INTO publications (device_id, owner_user_id, publication_type, status)
                 VALUES (?, ?, 'SALE', 'DRAFT')
                 """, deviceId, UUID.randomUUID()))
                 .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    @Transactional
+    void rejectsUpdateFromAStaleOptimisticLockVersion() {
+        Publication original = publicationRepository.saveAndFlush(
+                new Publication(UUID.randomUUID(), UUID.randomUUID(), null, PublicationType.SALE));
+        Publication stale = publicationRepository.findById(original.getId()).orElseThrow();
+        entityManager.detach(stale);
+
+        Publication current = publicationRepository.findById(original.getId()).orElseThrow();
+        current.setTitle("Current version");
+        publicationRepository.saveAndFlush(current);
+
+        stale.setTitle("Stale version");
+        assertThatThrownBy(() -> publicationRepository.saveAndFlush(stale))
+                .isInstanceOf(org.springframework.orm.ObjectOptimisticLockingFailureException.class);
+        assertThat(publicationOutboxRepository.findAll())
+                .noneMatch(event -> event.getPublicationId().equals(original.getId()));
+    }
+
+    @Test
+    void concurrentActivePublicationsForOneDeviceAllowOnlyOneCommit() throws Exception {
+        UUID deviceId = UUID.randomUUID();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(
+                    () -> tryCreateActivePublication(deviceId, ready, start));
+            CompletableFuture<Boolean> second = CompletableFuture.supplyAsync(
+                    () -> tryCreateActivePublication(deviceId, ready, start));
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            CompletableFuture.allOf(first, second).get(20, TimeUnit.SECONDS);
+
+            assertThat(List.of(first.join(), second.join())).containsExactlyInAnyOrder(true, false);
+            assertThat(jdbcTemplate.queryForObject("""
+                    select count(*) from publications
+                    where device_id=? and status in ('DRAFT', 'PENDING_CONFIRMATION', 'PUBLISHED')
+                    """, Integer.class, deviceId)).isOne();
+        } finally {
+            start.countDown();
+            jdbcTemplate.update("""
+                    delete from publication_outbox
+                    where publication_id in (select id from publications where device_id=?)
+                    """, deviceId);
+            jdbcTemplate.update("delete from publications where device_id=?", deviceId);
+        }
+    }
+
+    private boolean tryCreateActivePublication(UUID deviceId, CountDownLatch ready, CountDownLatch start) {
+        ready.countDown();
+        try {
+            if (!start.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting to start concurrent publication inserts.");
+            }
+            transactions.executeWithoutResult(transaction -> {
+                Publication publication = new Publication(deviceId, UUID.randomUUID(), null, PublicationType.SALE);
+                publication.setStatus(com.reboot.publication.model.PublicationStatus.PUBLISHED);
+                publicationRepository.saveAndFlush(publication);
+            });
+            return true;
+        } catch (DataIntegrityViolationException expected) {
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting to insert a publication.", interrupted);
+        }
     }
 
     private static String requiredEnvironment(String name) {
