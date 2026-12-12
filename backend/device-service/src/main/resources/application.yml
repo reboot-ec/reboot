@@ -4,6 +4,20 @@ server:
 spring:
   application:
     name: device-service
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 10000
   datasource:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
@@ -24,6 +38,18 @@ spring:
   flyway:
     enabled: true
     clean-disabled: true
+
+device:
+  identity-url: ${DEVICE_IDENTITY_BASE_URL:}
+  organization-url: ${DEVICE_ORGANIZATION_BASE_URL:}
+  jwt:
+    secret: ${JWT_SECRET:}
+    oidc-enabled: ${DEVICE_OIDC_ENABLED:false}
+    issuer: ${DEVICE_OIDC_ISSUER:}
+    audience: ${DEVICE_OIDC_AUDIENCE:}
+    public-key: ${DEVICE_OIDC_PUBLIC_KEY:}
+  outbox:
+    enabled: ${DEVICE_OUTBOX_ENABLED:true}
 
 management:
   endpoints:
