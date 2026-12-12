@@ -1,0 +1,53 @@
+services:
+  publication-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PUBLICATION_DB_NAME:-publication_db}
+      POSTGRES_USER: ${PUBLICATION_DB_ADMIN_USER:-pub_admin}
+      POSTGRES_PASSWORD: ${PUBLICATION_DB_ADMIN_PASSWORD:?Set PUBLICATION_DB_ADMIN_PASSWORD for local initialization}
+      PUBLICATION_DB_USER: ${PUBLICATION_DB_USER:-publication_user}
+      PUBLICATION_DB_PASSWORD: ${PUBLICATION_DB_PASSWORD:?Set PUBLICATION_DB_PASSWORD for the application role}
+    ports:
+      - "127.0.0.1:${PUBLICATION_DB_HOST_PORT:-5435}:5432"
+    volumes:
+      - publication_data:/var/lib/postgresql/data
+      - ./publication-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - publication-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  publication-service:
+    build:
+      context: ../..
+      dockerfile: backend/publication-service/Dockerfile
+    environment:
+      SERVER_PORT: 8084
+      SPRING_DATASOURCE_URL: jdbc:postgresql://publication-db:5432/${PUBLICATION_DB_NAME:-publication_db}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${PUBLICATION_DB_USER:-publication_user}
+      SPRING_DATASOURCE_PASSWORD: ${PUBLICATION_DB_PASSWORD:?Set PUBLICATION_DB_PASSWORD for the application role}
+    ports:
+      - "127.0.0.1:${PUBLICATION_HOST_PORT:-8084}:8084"
+    networks:
+      - publication-network
+    depends_on:
+      publication-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  publication_data:
+
+networks:
+  publication-network:
+    driver: bridge

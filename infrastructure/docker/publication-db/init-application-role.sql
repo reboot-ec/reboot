@@ -1,0 +1,11 @@
+\getenv app_user PUBLICATION_DB_USER
+\getenv app_password PUBLICATION_DB_PASSWORD
+\getenv publication_db POSTGRES_DB
+
+CREATE ROLE :"app_user" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+    PASSWORD :'app_password';
+
+REVOKE CONNECT ON DATABASE postgres, template1, :"publication_db" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"publication_db" TO :"app_user";
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER SCHEMA public OWNER TO :"app_user";
