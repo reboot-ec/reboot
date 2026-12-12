@@ -66,6 +66,14 @@ public class DeviceController {
         return ResponseEntity.status(HttpStatus.CREATED).body(success(created));
     }
 
+    @GetMapping("/{deviceId}/publication-access")
+    @Operation(summary = "Verify device write access in the exact ownership scope")
+    public com.reboot.device.dto.ApiResponse<DeviceResponse> publicationAccess(
+            @PathVariable UUID deviceId, @AuthenticationPrincipal DevicePrincipal principal,
+            @RequestParam(required = false) UUID organizationId) {
+        return success(deviceService.verifyPublicationScope(deviceId, principal.userId(), organizationId));
+    }
+
     @GetMapping("/{deviceId}")
     @Operation(summary = "Get a device owned by the authenticated user")
     @ApiResponses({

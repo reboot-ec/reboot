@@ -27,6 +27,10 @@ services:
       dockerfile: backend/device-service/Dockerfile
     environment:
       SERVER_PORT: 8083
+      JWT_SECRET: ${JWT_SECRET:-}
+      DEVICE_IDENTITY_BASE_URL: ${DEVICE_IDENTITY_BASE_URL:-}
+      DEVICE_ORGANIZATION_BASE_URL: ${DEVICE_ORGANIZATION_BASE_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATASOURCE_URL: jdbc:postgresql://device-db:5432/${DEVICE_DB_NAME:-device_db}?sslmode=disable
       SPRING_DATASOURCE_USERNAME: ${DEVICE_DB_USER:-device_user}
       SPRING_DATASOURCE_PASSWORD: ${DEVICE_DB_PASSWORD:?Set DEVICE_DB_PASSWORD for the local application role}
@@ -34,6 +38,7 @@ services:
       - "127.0.0.1:${DEVICE_HOST_PORT:-8083}:8083"
     networks:
       - device-network
+      - kafka-host
     depends_on:
       device-db:
         condition: service_healthy

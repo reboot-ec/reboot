@@ -1,5 +1,20 @@
 # Device Service
 
+## Contrato con Publication (REBOOT-55)
+
+`GET /api/v1/devices/{id}/publication-access` exige el bearer del actor y
+permiso de escritura. Sin `organizationId` exige propiedad personal. Con ese
+parámetro exige la organización propietaria exacta y membresía activa OWNER
+o ADMIN. Devuelve DeviceResponse con estado, condición y versión, sin serial
+ni identificadores de propietario. Publication exige estado ACTIVE.
+
+Flyway V3 mantiene la unicidad del registro inicial y permite cambios
+sucesivos. Cada cambio de condición y archivo añade en la misma transacción
+un evento `device.condition-updated.v1` o `device.archived.v1` al Outbox.
+Ambos usan el sobre de registro y añaden `data.deviceVersion` numérico.
+La clave es el UUID del dispositivo. El inicializador Kafka de Compose
+con el complemento de Publication crea ambos temas.
+
 Base técnica del registro de equipos e historial. Java 17, Spring Boot 3.2.5, Maven 3.9.6 y PostgreSQL 16 como referencia local. El módulo usa el parent del monorepo.
 
 ## Arranque local

@@ -15,6 +15,8 @@ public interface DeviceService {
 
     DeviceResponse createDevice(UUID actorUserId, UUID organizationId, DeviceCreateRequest request);
 
+    DeviceResponse verifyPublicationScope(UUID deviceId, UUID actorUserId, UUID organizationId);
+
     DeviceResponse getDeviceById(UUID deviceId, UUID actorUserId);
 
     PageResponse<DeviceResponse> listDevices(UUID actorUserId, UUID organizationId, DeviceStatus status,

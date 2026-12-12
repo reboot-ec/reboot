@@ -109,6 +109,10 @@ class DeviceControllerIT {
             assertThat(request(HttpMethod.GET, path, MEMBER, null).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(request(HttpMethod.GET, path + "/history", MEMBER, null).getStatusCode())
                     .isEqualTo(HttpStatus.OK);
+            String check = path + "/publication-access";
+            assertError(request(HttpMethod.GET, check, ADMIN, null), 403, "FORBIDDEN");
+            assertError(request(HttpMethod.GET, check + scope, MEMBER, null), 403, "FORBIDDEN");
+            assertThat(request(HttpMethod.GET, check + scope, ADMIN, null).getStatusCode()).isEqualTo(HttpStatus.OK);
             var listed = request(HttpMethod.GET, DEVICES + scope, MEMBER, null);
             assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(listed.getBody().path("data").path("items").get(0).path("id").asText())
@@ -179,7 +183,11 @@ class DeviceControllerIT {
             assertThat(history.at("/data/items").findValuesAsText("changeType"))
                     .containsExactly("STATUS_CHANGED", "CONDITION_CHANGED", "CREATED");
             assertThat(history.at("/data/items").findValuesAsText("deviceVersion")).containsExactly("2", "1", "0");
-            assertThat(outboxCount(ids.get(0))).isOne();
+            assertThat(jdbc.queryForList("""
+                    SELECT topic FROM device_outbox WHERE device_id = ?
+                    ORDER BY coalesce((payload->'data'->>'deviceVersion')::bigint, 0)
+                    """, String.class, ids.get(0))).containsExactly(
+                    "device.registered.v1", "device.condition-updated.v1", "device.archived.v1");
         } finally {
             ids.forEach(this::clean);
         }
