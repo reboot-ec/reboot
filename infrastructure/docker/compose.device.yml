@@ -1,0 +1,53 @@
+services:
+  device-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DEVICE_DB_NAME:-device_db}
+      POSTGRES_PASSWORD: ${DEVICE_DB_ADMIN_PASSWORD:?Set DEVICE_DB_ADMIN_PASSWORD for local initialization}
+      DEVICE_DB_USER: ${DEVICE_DB_USER:-device_user}
+      DEVICE_DB_PASSWORD: ${DEVICE_DB_PASSWORD:?Set DEVICE_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${DEVICE_DB_HOST_PORT:-5434}:5432"
+    volumes:
+      - device_data:/var/lib/postgresql/data
+      - ./device-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - device-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$DEVICE_DB_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  device-service:
+    build:
+      context: ../..
+      dockerfile: backend/device-service/Dockerfile
+    environment:
+      SERVER_PORT: 8083
+      SPRING_DATASOURCE_URL: jdbc:postgresql://device-db:5432/${DEVICE_DB_NAME:-device_db}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${DEVICE_DB_USER:-device_user}
+      SPRING_DATASOURCE_PASSWORD: ${DEVICE_DB_PASSWORD:?Set DEVICE_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${DEVICE_HOST_PORT:-8083}:8083"
+    networks:
+      - device-network
+    depends_on:
+      device-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8083/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  device_data:
+
+networks:
+  device-network:
+    # Docker Desktop needs a bridge that can publish the loopback ports.
+    driver: bridge

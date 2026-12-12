@@ -29,6 +29,7 @@
     <modules>
         <module>backend/identity-service</module>
         <module>backend/organization-service</module>
+        <module>backend/device-service</module>
     </modules>
 
     <dependencyManagement>
