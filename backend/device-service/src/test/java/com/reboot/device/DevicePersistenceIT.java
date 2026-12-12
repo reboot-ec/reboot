@@ -23,16 +23,28 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.reboot.device.dto.DeviceCreateRequest;
+import com.reboot.device.event.DeviceOutboxPublisher;
+import com.reboot.device.repository.OutboxRepository;
+import com.reboot.device.service.DeviceService;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "device.outbox.enabled=false")
 class DevicePersistenceIT {
 
     @Autowired
@@ -52,6 +64,15 @@ class DevicePersistenceIT {
 
     @Autowired
     private TestRestTemplate http;
+
+    @Autowired
+    private DeviceService service;
+
+    @Autowired
+    private OutboxRepository outbox;
+
+    @Autowired
+    private TransactionTemplate transactions;
 
     @DynamicPropertySource
     static void localPostgres(DynamicPropertyRegistry registry) {
@@ -220,8 +241,87 @@ class DevicePersistenceIT {
             assertThat(body.has("details")).isFalse();
             assertThat(body.has("components")).isFalse();
         }
-        assertThat(http.getForEntity("/actuator/env", String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(http.getForEntity("/api/v1/devices", String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(http.getForEntity("/actuator/env", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        var unauthorized = http.getForEntity("/api/v1/devices", JsonNode.class);
+        assertThat(unauthorized.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(unauthorized.getBody()).isNotNull();
+        assertThat(unauthorized.getBody().path("error").path("code").asText()).isEqualTo("UNAUTHORIZED");
+    }
+
+    @Test
+    void rolledBackRegistrationIsInvisibleToThePublisherAndLeavesNoEvent() throws Exception {
+        UUID deviceId = transactions.execute(status -> {
+            var device = service.createDevice(UUID.randomUUID(), null, registration());
+            assertThat(eventId(device.id())).isNotNull();
+            assertThat(CompletableFuture.supplyAsync(() -> transactions.execute(
+                    reader -> outbox.lockNextPending().isEmpty())).join()).isTrue();
+            status.setRollbackOnly();
+            return device.id();
+        });
+
+        assertThat(devices.findById(deviceId)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM device_history WHERE device_id = ?", Integer.class,
+                deviceId)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM device_outbox WHERE device_id = ?", Integer.class,
+                deviceId)).isZero();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedSendRemainsPendingAndAcknowledgedRetryPublishesWithStableIdentity() throws Exception {
+        UUID deviceId = service.createDevice(UUID.randomUUID(), null, registration()).id();
+        UUID eventId = eventId(deviceId);
+        try {
+            String topic = "device.registered.v1";
+            String payload = jdbc.queryForObject("SELECT payload::text FROM device_outbox WHERE event_id = ?",
+                    String.class, eventId);
+            var event = json.readTree(payload);
+            assertThat(event.path("eventId").asText()).isEqualTo(eventId.toString());
+            assertThat(event.path("data").path("deviceId").asText()).isEqualTo(deviceId.toString());
+            assertThat(payload).doesNotContain("private-test-serial");
+
+            KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+            when(kafka.send(topic, deviceId.toString(), payload))
+                    .thenReturn(CompletableFuture.failedFuture(new org.apache.kafka.common.errors.TimeoutException()));
+            var publisher = new DeviceOutboxPublisher(outbox, kafka);
+            transactions.executeWithoutResult(status -> publisher.publishNext());
+            assertThat(isPublished(eventId)).isFalse();
+            assertThat(jdbc.queryForObject("SELECT attempts FROM device_outbox WHERE event_id = ?", Integer.class,
+                    eventId)).isEqualTo(1);
+            assertThat(transactions.execute(status -> outbox.lockNextPending()).isEmpty()).isTrue();
+
+            jdbc.update("UPDATE device_outbox SET next_attempt_at = now() WHERE event_id = ?", eventId);
+            when(kafka.send(topic, deviceId.toString(), payload)).thenAnswer(invocation -> {
+                // A second replica sees the lock and cannot attempt this event before the broker ACK.
+                var competing = CompletableFuture.supplyAsync(() -> transactions.execute(status ->
+                        outbox.lockNextPending().isEmpty() && !isPublished(eventId)));
+                assertThat(competing.get(5, TimeUnit.SECONDS)).isTrue();
+                return CompletableFuture.completedFuture(mock(org.springframework.kafka.support.SendResult.class));
+            });
+
+            var restartedPublisher = new DeviceOutboxPublisher(outbox, kafka);
+            transactions.executeWithoutResult(status -> restartedPublisher.publishNext());
+            assertThat(isPublished(eventId)).isTrue();
+            assertThat(eventId(deviceId)).isEqualTo(eventId);
+            org.mockito.Mockito.verify(kafka, org.mockito.Mockito.times(2)).send(topic, deviceId.toString(), payload);
+        } finally {
+            jdbc.update("DELETE FROM device_outbox WHERE event_id = ?", eventId);
+            jdbc.update("DELETE FROM device_history WHERE device_id = ?", deviceId);
+            jdbc.update("DELETE FROM devices WHERE id = ?", deviceId);
+        }
+    }
+
+    private UUID eventId(UUID deviceId) {
+        return jdbc.queryForObject("SELECT event_id FROM device_outbox WHERE device_id = ?", UUID.class, deviceId);
+    }
+
+    private boolean isPublished(UUID eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT published_at IS NOT NULL FROM device_outbox WHERE event_id = ?", Boolean.class, eventId));
+    }
+
+    private static DeviceCreateRequest registration() {
+        return new DeviceCreateRequest("Laptop", null, null, "private-test-serial", null, null);
     }
 
     private void assertSqlState(String expectedState, String sql, Object... arguments) {

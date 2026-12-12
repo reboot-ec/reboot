@@ -59,4 +59,50 @@ La migración versionada crea `devices`, `device_history` y sus restricciones. F
 
 Para RDS, usa el DNS del endpoint privado en `jdbc:postgresql://<endpoint>:5432/device_db`. La configuración JDBC verifica la cadena de confianza y el hostname con `verify-full`. Spring usa el rol de aplicación también para Flyway. En Compose, el parámetro JDBC `sslmode=disable` se aplica solo en la red local de desarrollo. La imagen se construye desde la raíz con `docker build -f backend/device-service/Dockerfile .`. [Documentación de TLS de Amazon RDS para PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html).
 
-El ALB consulta `GET /actuator/health` en el puerto 8083. Actuator muestra el estado y los nombres de los grupos, con los detalles y los componentes ocultos. Readiness comprueba PostgreSQL y liveness comprueba el proceso. La cadena de seguridad habilita esas tres sondas y deniega el resto de las rutas. Habilitar la API funcional requiere la configuración de autenticación aprobada, los permisos de red y de Secrets Manager, y comprobar la versión efectiva de RDS.
+El ALB consulta `GET /actuator/health` en el puerto 8083. Actuator muestra el estado y los nombres de los grupos, con los detalles y los componentes ocultos. Readiness comprueba PostgreSQL y liveness comprueba el proceso. OpenAPI está disponible en `/v3/api-docs` y Swagger UI en `/swagger-ui/index.html`.
+
+## API de dispositivos
+
+Las rutas funcionales requieren identidad autenticada y usan el usuario del contexto de seguridad como propietario; no aceptan `ownerUserId` ni `ownerOrganizationId` del cuerpo. La respuesta estándar usa `{ "data": ..., "meta": { "requestId": "..." } }`; los errores usan el formato `{ "error": { "code": "...", "message": "...", "details": [], "requestId": "..." } }`.
+
+| Método y ruta | Operación |
+|---|---|
+| `POST /api/v1/devices` | Registra un dispositivo personal |
+| `GET /api/v1/devices/{deviceId}` | Consulta un dispositivo propio |
+| `GET /api/v1/devices?page=0&pageSize=20&status=ACTIVE&condition=WORKING` | Lista dispositivos propios; página 0-indexada, tamaño máximo 100 |
+| `PATCH /api/v1/devices/{deviceId}` | Modifica detalles de un dispositivo activo |
+| `PATCH /api/v1/devices/{deviceId}/condition` | Cambia la condición de un dispositivo activo |
+| `POST /api/v1/devices/{deviceId}/archive` | Archiva un dispositivo activo |
+| `GET /api/v1/devices/{deviceId}/history` | Consulta el historial versionado del dispositivo propio |
+
+El número de serie se acepta al crear/actualizar, pero no se devuelve. Las modificaciones guardan su historial en la misma transacción; solo se puede modificar un dispositivo `ACTIVE`, y archivar es una transición terminal en esta entrega.
+
+## Autenticación e integración
+
+Device verifica el JWT antes de reenviarlo a `GET /api/v1/identity/me` y exige una cuenta activa. Para un dispositivo organizacional, consulta `GET /api/v1/organizations/{organizationId}/members` y verifica el usuario, la organización y el estado de la membresía. Los miembros activos pueden consultar dispositivos e historial. El registro, la edición y el archivado requieren `OWNER` o `ADMIN` activos. Los roles globales y las afirmaciones de pertenencia del token no otorgan acceso a otra organización.
+
+Envía `organizationId` como parámetro de consulta de `POST /api/v1/devices` o `GET /api/v1/devices` para seleccionar el ámbito organizacional. Por defecto se usa el ámbito personal. El cuerpo se valida contra los campos admitidos y los endpoints por ID comprueban la propiedad almacenada. Un JWT inválido produce `401`, un acceso denegado produce `403` y una dependencia de autorización inaccesible produce `503`.
+
+| Variable | Uso |
+|---|---|
+| `DEVICE_IDENTITY_BASE_URL` | Origen de Identity Service para validar el perfil. |
+| `DEVICE_ORGANIZATION_BASE_URL` | Origen de Organization Service para verificar los permisos organizacionales. |
+| `JWT_SECRET` | Secreto compartido con Identity para HS256, de al menos 32 bytes UTF-8. |
+| `DEVICE_OIDC_ENABLED` | Activa JWT RS256 con la misma configuración OIDC que Identity y Organization. Predeterminado `false`. |
+| `DEVICE_OIDC_ISSUER`, `DEVICE_OIDC_AUDIENCE`, `DEVICE_OIDC_PUBLIC_KEY` | Emisor HTTPS, audiencia y clave pública RSA o certificado X.509 en DER codificado en Base64. |
+| `KAFKA_BOOTSTRAP_SERVERS` | Dirección del broker existente. Predeterminado `localhost:9092` para ejecución en el host. |
+| `DEVICE_OUTBOX_ENABLED` | Activa el publicador. Predeterminado `true`. Los registros se encolan aunque el publicador esté desactivado. |
+
+Los clientes REST usan HTTPS, con HTTP permitido para orígenes locales en loopback. Los clientes propagan el Bearer y el ID de solicitud, rechazan redirecciones y aplican tiempos de espera de 1 s para la conexión y 2 s para la lectura. Para probar el flujo completo desde el host, ejecuta el JAR de Device con PostgreSQL de Compose, los orígenes locales de Identity y Organization y el broker existente publicado en el host. El complemento Compose de Device por sí solo inicia la API y DeviceDB para comprobar el arranque y la salud.
+
+## Evento de registro
+
+La migración Flyway V2 añade `device_outbox`. Un registro confirmado en DeviceDB guarda el dispositivo, el historial y un único `device.registered.v1` en la misma transacción. El mensaje JSON contiene `eventId`, `eventType` (`device.registered.v1`), `occurredAt` en UTC y `data.deviceId`. La clave Kafka es el UUID del dispositivo.
+
+Cada réplica toma una fila pendiente con `FOR UPDATE SKIP LOCKED` y conserva el bloqueo hasta confirmar el envío o programar el próximo intento. El productor usa `acks=all` e idempotencia. Los fallos se reintentan con espera exponencial de 1 a 300 segundos y los eventos pendientes sobreviven al reinicio. La entrega es al menos una vez. Si Kafka acepta el mensaje y se interrumpe el proceso antes de guardar `published_at`, se reenvía el mismo `eventId` y el consumidor debe usarlo para deduplicar.
+
+Las pruebas unitarias del servicio se ejecutan desde la raíz con:
+
+```powershell
+.\mvnw.cmd -B -ntp -pl backend\device-service -am -DskipITs test
+```
