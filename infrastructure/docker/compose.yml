@@ -63,8 +63,55 @@ services:
       retries: 5
       start_period: 10s
 
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: reboot-kafka
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - identity-network
+      - organization-network
+      - kafka-host
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  kafka-topics:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/opt/reboot/create-topics.sh", "kafka:29092"]
+    volumes:
+      - ../terraform/modules/kafka/create-topics.sh:/opt/reboot/create-topics.sh:ro
+    networks:
+      - identity-network
+
 # ==========================================
-# PERSISTENT DATABASE STORAGE
+# PERSISTENT STORAGE
 # ==========================================
 
 volumes:
@@ -74,11 +121,17 @@ volumes:
   organization_data:
     name: reboot-organization-data
 
+  kafka_data:
+    name: reboot-kafka-data
+
 # ==========================================
 # ISOLATED NETWORKS
 # ==========================================
 
 networks:
+  kafka-host:
+    driver: bridge
+
   identity-network:
     name: reboot-identity-network
     internal: true

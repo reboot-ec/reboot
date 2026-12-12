@@ -277,8 +277,10 @@ jobs:
           ORGANIZATION_DB_PASSWORD=$organization_password
           JWT_SECRET=$jwt_secret
           EOF
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
-        run: docker compose up -d --build --wait --wait-timeout 120
+        run: docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service
       - name: Wait for both services to report healthy
         shell: bash
         run: |
