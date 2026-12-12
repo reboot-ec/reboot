@@ -11,6 +11,9 @@ import com.reboot.device.repository.DeviceHistoryRepository;
 import com.reboot.device.repository.DeviceRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -76,6 +79,7 @@ class DevicePersistenceIT {
 
     @DynamicPropertySource
     static void localPostgres(DynamicPropertyRegistry registry) {
+        registry.add("spring.kafka.bootstrap-servers", () -> System.getenv("DEVICE_TEST_KAFKA"));
         String url = System.getenv("DEVICE_TEST_JDBC_URL");
         if (!DeviceTestJdbcUrl.isLocal(url)) {
             throw new IllegalStateException("Set DEVICE_TEST_JDBC_URL to the loopback Device PostgreSQL test database");
@@ -305,10 +309,98 @@ class DevicePersistenceIT {
             assertThat(eventId(deviceId)).isEqualTo(eventId);
             org.mockito.Mockito.verify(kafka, org.mockito.Mockito.times(2)).send(topic, deviceId.toString(), payload);
         } finally {
-            jdbc.update("DELETE FROM device_outbox WHERE event_id = ?", eventId);
-            jdbc.update("DELETE FROM device_history WHERE device_id = ?", deviceId);
-            jdbc.update("DELETE FROM devices WHERE id = ?", deviceId);
+            cleanRegistration(deviceId);
         }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "DEVICE_TEST_KAFKA", matches = ".+")
+    void realBrokerReceivesOnlyCommittedRegistrationAfterProducerRecovery(
+            @Autowired KafkaTemplate<String, String> kafka) throws Exception {
+        String broker = System.getenv("DEVICE_TEST_KAFKA");
+        assertThat(broker).matches("(127\\.0\\.0\\.1|localhost):[0-9]+");
+        String topic = "device.registered.v1";
+        var options = java.util.Map.<String, Object>of("bootstrap.servers", broker,
+                "enable.auto.commit", false, "default.api.timeout.ms", 10000);
+        try (var consumer = new KafkaConsumer<>(options, new StringDeserializer(), new StringDeserializer())) {
+            var partitions = consumer.partitionsFor(topic).stream()
+                    .map(p -> new TopicPartition(topic, p.partition())).toList();
+            assertThat(partitions).isNotEmpty();
+            consumer.assign(partitions);
+            consumer.endOffsets(partitions).forEach(consumer::seek);
+
+            var publisher = new DeviceOutboxPublisher(outbox, kafka);
+            UUID rolledBack = transactions.execute(tx -> {
+                UUID id = service.createDevice(UUID.randomUUID(), null, registration()).id();
+                CompletableFuture.runAsync(() -> transactions.executeWithoutResult(t -> publisher.publishNext())).join();
+                tx.setRollbackOnly();
+                return id;
+            });
+            UUID id = service.createDevice(UUID.randomUUID(), null, registration()).id();
+            try {
+                UUID event = eventId(id);
+                var offline = new KafkaTemplate<>(kafka.getProducerFactory(), java.util.Map.of(
+                        "bootstrap.servers", "127.0.0.1:1", "max.block.ms", 500));
+                try {
+                    var failing = new DeviceOutboxPublisher(outbox, offline);
+                    transactions.executeWithoutResult(tx -> failing.publishNext());
+                } finally {
+                    offline.destroy();
+                }
+                assertThat(isPublished(event)).isFalse();
+                assertThat(jdbc.queryForObject("SELECT attempts FROM device_outbox WHERE event_id = ?",
+                        Integer.class, event)).isOne();
+                org.awaitility.Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> {
+                    transactions.executeWithoutResult(tx -> publisher.publishNext());
+                    return isPublished(event);
+                });
+                transactions.executeWithoutResult(tx -> publisher.publishNext());
+
+                var ends = consumer.endOffsets(partitions);
+                var received = new java.util.ArrayList<String>();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (partitions.stream().anyMatch(p -> consumer.position(p) < ends.get(p))) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    for (var record : consumer.poll(java.time.Duration.ofMillis(250))) {
+                        assertThat(record.value()).doesNotContain(rolledBack.toString());
+                        assertThat(record.key()).isEqualTo(id.toString());
+                        var payload = json.readTree(record.value());
+                        assertThat(payload.at("/data/deviceId").asText()).isEqualTo(id.toString());
+                        received.add(payload.path("eventId").asText());
+                    }
+                }
+                assertThat(received).containsExactly(event.toString());
+            } finally {
+                cleanRegistration(id);
+            }
+        }
+    }
+
+    @Test
+    void rejectedOutboxInsertRollsBackDeviceAndHistory() {
+        UUID owner = UUID.randomUUID();
+        // Shadow only this connection's outbox. PostgreSQL also rolls back the temporary DDL.
+        var failure = catchThrowableOfType(() -> transactions.executeWithoutResult(tx -> {
+            jdbc.execute("""
+                    CREATE TEMP TABLE device_outbox
+                    (LIKE public.device_outbox INCLUDING DEFAULTS, CONSTRAINT reject_event CHECK (false))
+                    ON COMMIT DROP
+                    """);
+            service.createDevice(owner, null, registration());
+        }), DataIntegrityViolationException.class);
+        assertThat(failure).isNotNull();
+        assertThat(failure.getMostSpecificCause()).isInstanceOfSatisfying(SQLException.class,
+                cause -> assertThat(cause.getSQLState()).isEqualTo("23514"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM devices WHERE owner_user_id = ?",
+                Integer.class, owner)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM device_history WHERE actor_user_id = ?",
+                Integer.class, owner)).isZero();
+    }
+
+    private void cleanRegistration(UUID deviceId) {
+        jdbc.update("DELETE FROM device_outbox WHERE device_id = ?", deviceId);
+        jdbc.update("DELETE FROM device_history WHERE device_id = ?", deviceId);
+        jdbc.update("DELETE FROM devices WHERE id = ?", deviceId);
     }
 
     private UUID eventId(UUID deviceId) {

@@ -223,6 +223,11 @@ jobs:
             echo 'DEVICE_TEST_DB_USER=device_user'
             echo "DEVICE_TEST_DB_PASSWORD=$device_password"
           } >> "$GITHUB_ENV"
+      - name: Start Kafka for outbox integration
+        run: |
+          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
+            up -d --wait kafka kafka-topics
+          echo 'DEVICE_TEST_KAFKA=127.0.0.1:9092' >> "$GITHUB_ENV"
       - name: Test and package Device with Maven
         run: bash ./mvnw -B -ntp -pl backend/device-service -am verify
       - name: Build Device image
@@ -248,7 +253,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -256,18 +261,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
       - name: Configure temporary Compose credentials
         shell: bash
         run: |
           umask 077
           identity_password=$(openssl rand -hex 32)
           organization_password=$(openssl rand -hex 32)
+          device_password=$(openssl rand -hex 32)
+          device_admin_password=$(openssl rand -hex 32)
           jwt_secret=$(openssl rand -hex 32)
           echo "::add-mask::$identity_password"
           echo "::add-mask::$organization_password"
+          echo "::add-mask::$device_password"
+          echo "::add-mask::$device_admin_password"
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
+          {
+            echo "DEVICE_DB_PASSWORD=$device_password"
+            echo "DEVICE_DB_ADMIN_PASSWORD=$device_admin_password"
+            echo 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
+            echo 'SPRING_DATASOURCE_USERNAME=device_user'
+            echo "SPRING_DATASOURCE_PASSWORD=$device_password"
+            echo "JWT_SECRET=$jwt_secret"
+            echo 'DEVICE_IDENTITY_BASE_URL=http://127.0.0.1:8081'
+            echo 'DEVICE_ORGANIZATION_BASE_URL=http://127.0.0.1:8082'
+            echo 'KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092'
+          } >> "$GITHUB_ENV"
           cat > "$compose_env" <<EOF
           IDENTITY_DB_NAME=identity_db
           IDENTITY_DB_USER=identity_user
@@ -275,16 +300,28 @@ jobs:
           ORGANIZATION_DB_NAME=organization_db
           ORGANIZATION_DB_USER=organization_user
           ORGANIZATION_DB_PASSWORD=$organization_password
+          DEVICE_DB_NAME=device_db
+          DEVICE_DB_USER=device_user
+          DEVICE_DB_PASSWORD=$device_password
+          DEVICE_DB_ADMIN_PASSWORD=$device_admin_password
           JWT_SECRET=$jwt_secret
           EOF
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
-        run: docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service
-      - name: Wait for both services to report healthy
+        run: docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service device-db kafka kafka-topics
+      - name: Package Device Service for E2E
+        run: bash ./mvnw -B -ntp -pl backend/device-service -am -DskipTests package
+      - name: Start Device Service on the runner
         shell: bash
         run: |
-          for port in 8081 8082; do
+          nohup java -jar backend/device-service/target/device-service-1.0.0-SNAPSHOT.jar \
+            > "$RUNNER_TEMP/device-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/device-service.pid"
+      - name: Wait for all services to report healthy
+        shell: bash
+        run: |
+          for port in 8081 8082 8083; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
               "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
@@ -295,6 +332,9 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if [[ -f "$RUNNER_TEMP/device-service.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/device-service.pid")" || true
+          fi
           if [[ -f "$COMPOSE_ENV_FILES" ]]; then
             trap 'rm -f -- "$COMPOSE_ENV_FILES"' EXIT
             docker compose down --volumes --remove-orphans
