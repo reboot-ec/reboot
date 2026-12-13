@@ -48,27 +48,49 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      all: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
-      identity: ${{ steps.filter.outputs.identity }}
-      organization: ${{ steps.filter.outputs.organization }}
-      device: ${{ steps.filter.outputs.device }}
-      publication: ${{ steps.filter.outputs.publication }}
-      frontend_clients: ${{ steps.clients.outputs.targets }}
-      terraform: ${{ steps.filter.outputs.terraform }}
-      e2e: ${{ steps.filter.outputs.e2e }}
+      all: ${{ steps.detect.outputs.all }}
+      identity: ${{ steps.detect.outputs.identity }}
+      organization: ${{ steps.detect.outputs.organization }}
+      device: ${{ steps.detect.outputs.device }}
+      publication: ${{ steps.detect.outputs.publication }}
+      frontend_clients: ${{ steps.detect.outputs.frontend_clients }}
+      terraform: ${{ steps.detect.outputs.terraform }}
+      e2e: ${{ steps.detect.outputs.e2e }}
+      services: ${{ steps.detect.outputs.services }}
+      terraform_envs: ${{ steps.detect.outputs.terraform_envs }}
+      tests: ${{ steps.detect.outputs.tests }}
+      playwright: ${{ steps.detect.outputs.playwright }}
+      cd_qa: ${{ steps.detect.outputs.cd_qa }}
+      cd_prod: ${{ steps.detect.outputs.cd_prod }}
+      # Preserve the existing AWS gate independently of broader CI fallbacks.
+      legacy_identity: ${{ steps.detect.outputs.identity == 'true' && (steps.scope.outputs.all || steps.filter.outputs.shared || steps.filter.outputs.identity) }}
+      legacy_organization: ${{ steps.detect.outputs.organization == 'true' && (steps.scope.outputs.all || steps.filter.outputs.shared || steps.filter.outputs.organization) }}
+      legacy_web: ${{ contains(fromJSON(steps.detect.outputs.frontend_clients || '[]'), 'web') && (steps.scope.outputs.all || steps.filter.outputs.shared || steps.filter.outputs.web) }}
     steps:
-      - name: Select full validation
-        id: scope
-        if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
-        run: echo "all=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.scope.outputs.all != 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test change selection
+        run: python -B -m unittest discover -s scripts/ci
+      - name: Compute CI matrices and advisory CD candidates
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          LAST_SUCCESSFUL_QA_SHA: ${{ vars.LAST_SUCCESSFUL_QA_SHA }}
+          LAST_SUCCESSFUL_PROD_SHA: ${{ vars.LAST_SUCCESSFUL_PROD_SHA }}
+        run: python -B scripts/ci/changes.py
+      - name: Preserve legacy full deployment selection
+        id: scope
+        if: github.event_name == 'workflow_dispatch' || github.event.before == '0000000000000000000000000000000000000000'
+        run: echo "all=true" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@v3
         id: filter
-        if: steps.scope.outputs.all != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/qa' && steps.scope.outputs.all != 'true'
         with:
           base: ${{ github.ref }}
           filters: |
@@ -90,30 +112,6 @@ jobs:
               - 'scripts/maven-package.sh'
               - '.dockerignore'
               - 'backend/organization-service/**'
-            device:
-              - 'pom.xml'
-              - '.mvn/**'
-              - 'mvnw'
-              - 'mvnw.cmd'
-              - 'scripts/maven-package.sh'
-              - '.dockerignore'
-              - '.env.example'
-              - 'backend/device-service/**'
-              - 'infrastructure/docker/compose.yml'
-              - 'infrastructure/docker/compose.device.yml'
-              - 'infrastructure/docker/device-db/**'
-            publication:
-              - 'pom.xml'
-              - '.mvn/**'
-              - 'mvnw'
-              - 'mvnw.cmd'
-              - 'scripts/maven-package.sh'
-              - '.dockerignore'
-              - '.env.example'
-              - 'backend/publication-service/**'
-              - 'infrastructure/docker/compose.yml'
-              - 'infrastructure/docker/compose.publication.yml'
-              - 'infrastructure/docker/publication-db/**'
             web:
               - '.npmrc'
               - 'frontend/.npmrc'
@@ -123,34 +121,6 @@ jobs:
               - 'frontend/tsconfig*.json'
               - 'frontend/web/**'
               - 'frontend/packages/**'
-            desktop:
-              - 'frontend/desktop/**'
-            android:
-              - 'frontend/mobile/**'
-            terraform:
-              - 'infrastructure/terraform/**'
-            e2e:
-              - 'tests/e2e/**'
-              - 'infrastructure/docker/**'
-              - '.dockerignore'
-              - '.env.example'
-      - name: Select affected clients
-        id: clients
-        env:
-          ALL: ${{ steps.scope.outputs.all || steps.filter.outputs.shared }}
-          WEB: ${{ steps.filter.outputs.web }}
-          DESKTOP: ${{ steps.filter.outputs.desktop }}
-          ANDROID: ${{ steps.filter.outputs.android }}
-        shell: bash
-        run: |
-          targets=$(jq -cn --arg all "$ALL" --arg web "$WEB" --arg desktop "$DESKTOP" --arg android "$ANDROID" '
-            ($all == "true" or $web == "true") as $shared |
-            [if $shared then "web" else empty end,
-             if $shared or $desktop == "true" then "desktop" else empty end,
-             if $shared or $android == "true" then "android" else empty end]
-          ')
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
-          echo "Selected frontend clients: $targets" >> "$GITHUB_STEP_SUMMARY"
 
   identity:
     name: Identity Service
@@ -655,9 +625,9 @@ jobs:
     if: >-
       !cancelled() && !failure() && needs.changes.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/qa' &&
-        (needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true' ||
-         needs.changes.outputs.organization == 'true' ||
-         contains(fromJSON(needs.changes.outputs.frontend_clients || '[]'), 'web'))) ||
+        (needs.changes.outputs.legacy_identity == 'true' ||
+         needs.changes.outputs.legacy_organization == 'true' ||
+         needs.changes.outputs.legacy_web == 'true')) ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
     needs: [changes, identity, organization, device, publication, frontend, terraform, e2e-tests]
     runs-on: ubuntu-latest
@@ -671,10 +641,10 @@ jobs:
     env:
       AWS_PAGER: ''
       TARGET_ENV: ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
-      PUBLISH_WEB: ${{ (github.event_name == 'push' && contains(fromJSON(needs.changes.outputs.frontend_clients || '[]'), 'web')) || inputs.target_env == 'prod' || inputs.publish_qa_web }}
+      PUBLISH_WEB: ${{ (github.event_name == 'push' && needs.changes.outputs.legacy_web == 'true') || inputs.target_env == 'prod' || inputs.publish_qa_web }}
       ROLLOUT: ${{ github.event_name == 'push' || inputs.target_env == 'prod' || inputs.publish_qa_web }}
-      PUBLISH_IDENTITY: ${{ needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true' }}
-      PUBLISH_ORGANIZATION: ${{ needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true' }}
+      PUBLISH_IDENTITY: ${{ needs.changes.outputs.legacy_identity == 'true' }}
+      PUBLISH_ORGANIZATION: ${{ needs.changes.outputs.legacy_organization == 'true' }}
       RUN_QA_LOAD_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_qa_load_tests }}
       WEB_OIDC_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
       CHECK_CLIENT_API_URL: ${{ needs.changes.outputs.frontend_clients != '[]' }}

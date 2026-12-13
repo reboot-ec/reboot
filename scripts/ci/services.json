@@ -1,0 +1,6 @@
+{
+  "identity": {"module":"backend/identity-service","port":8081,"requires":[]},
+  "organization": {"module":"backend/organization-service","port":8082,"requires":["identity"]},
+  "device": {"module":"backend/device-service","port":8083,"requires":["identity","organization"]},
+  "publication": {"module":"backend/publication-service","port":8084,"requires":["identity","organization","device"]}
+}
