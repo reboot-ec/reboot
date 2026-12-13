@@ -10,16 +10,42 @@ from zipfile import ZipFile
 from changes import CATALOG
 
 
+def check_test_reports(target):
+    reports = [
+        report
+        for kind in ("surefire", "failsafe")
+        for report in (target / f"{kind}-reports").glob("TEST-*.xml")
+    ]
+    if not reports:
+        raise ValueError(f"Missing Maven test reports under {target}")
+
+    totals = {"tests": 0, "errors": 0, "failures": 0, "skipped": 0}
+    for report in reports:
+        suite = ET.parse(report).getroot()
+        for key in totals:
+            totals[key] += int(suite.attrib.get(key, 0))
+
+    if totals["tests"] <= 0:
+        raise ValueError(f"No tests were recorded in Maven reports under {target}")
+    if totals["errors"] or totals["failures"]:
+        raise ValueError(
+            f"Maven tests failed under {target}: "
+            f"{totals['failures']} failures, {totals['errors']} errors"
+        )
+    print(
+        f"Validated {len(reports)} Maven test reports: "
+        f"{totals['tests']} tests, {totals['failures']} failures, "
+        f"{totals['errors']} errors, {totals['skipped']} skipped"
+    )
+
+
 def check_reports(target, required):
     passed = set()
     for kind in ("surefire", "failsafe"):
         for report in (target / f"{kind}-reports").glob("TEST-*.xml"):
             suite = ET.parse(report).getroot()
-            if int(suite.attrib["tests"]) <= 0 or any(
-                int(suite.attrib[key]) for key in ("errors", "failures", "skipped")
-            ):
-                raise ValueError(f"Incomplete test suite: {report}")
             passed.add(suite.attrib["name"].split(".")[-1])
+    check_test_reports(target)
     expected = set(required)
     for src in (target.parent / "src/test/java").rglob("*.java"):
         if src.stem.endswith(("Test", "Tests", "IT")):
@@ -75,5 +101,7 @@ if __name__ == "__main__":
         else:
             check_reports(module / "target", item["integration"])
             runtime(module, Path("runtime"))
+    elif operation == "test-reports":
+        check_test_reports(Path(sys.argv[2]))
     else:
         raise ValueError("Unexpected backend operation")

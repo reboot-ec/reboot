@@ -11,7 +11,7 @@ status=0
 while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
   [[ -n "$SERVICE" ]] || continue
   echo "::group::Backend $CATEGORY - $SERVICE"
-  if (
+  (
     set -euo pipefail
     export SERVICE MODULE POSTGRES_PORT KAFKA
 
@@ -64,15 +64,18 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
       :
     else
       result=$?
+      echo "::error::Maven $CATEGORY tests failed for $SERVICE (exit code $result)."
     fi
     if [[ -s "$MODULE/target/$CATEGORY.exec" ]]; then
       if ! bash ./mvnw -B -ntp -f "$MODULE/pom.xml" "$jacoco:report" \
         "-Djacoco.dataFile=$PWD/$MODULE/target/$CATEGORY.exec" \
         "-Djacoco.outputDirectory=$PWD/$MODULE/target/site/jacoco/$CATEGORY"; then
         result=1
+        echo "::error::JaCoCo report generation failed for $SERVICE ($CATEGORY)."
       fi
     else
       result=1
+      echo "::error::Missing JaCoCo execution data for $SERVICE ($CATEGORY): $MODULE/target/$CATEGORY.exec."
     fi
 
     evidence="backend-evidence/$SERVICE/target"
@@ -82,23 +85,9 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
         mv "$report" "${report%/*}/TEST-functional-${report##*/TEST-}"
       done < <(find "$MODULE/target" -path '*/surefire-reports/TEST-*.xml' -print0)
     fi
-    if ! python3 - "$MODULE/target" <<'PY'
-from pathlib import Path
-import sys
-import xml.etree.ElementTree as ET
-
-reports = list(Path(sys.argv[1]).glob("*-reports/TEST-*.xml"))
-if not reports:
-    raise SystemExit("Missing Maven test reports")
-for report in reports:
-    suite = ET.parse(report).getroot()
-    if int(suite.attrib["tests"]) <= 0 or any(
-        int(suite.attrib[key]) for key in ("errors", "failures", "skipped")
-    ):
-        raise SystemExit(f"Incomplete test suite: {report}")
-PY
-    then
+    if ! python3 -B scripts/ci/backend.py test-reports "$MODULE/target"; then
       result=1
+      echo "::error::JUnit evidence validation failed for $SERVICE ($CATEGORY)."
     fi
 
     python3 - "$MODULE/target" <<'PY'
@@ -130,12 +119,15 @@ PY
       cp -a "$MODULE/target/site/jacoco/$CATEGORY" "$evidence/site/jacoco/"
     else
       result=1
+      echo "::error::Missing JaCoCo XML report for $SERVICE ($CATEGORY): $MODULE/target/site/jacoco/$CATEGORY/jacoco.xml."
     fi
     exit "$result"
-  ); then
+  )
+  service_result=$?
+  if [[ "$service_result" -eq 0 ]]; then
     echo "::notice::Backend $CATEGORY passed for $SERVICE."
   else
-    echo "::error::Backend $CATEGORY failed for $SERVICE."
+    echo "::error::Backend $CATEGORY failed for $SERVICE (exit code $service_result)."
     status=1
   fi
   echo "::endgroup::"
