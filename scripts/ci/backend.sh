@@ -4,13 +4,31 @@ set -euo pipefail
 : "${CATEGORY:?}"
 : "${SERVICES:?}"
 
-service_list=$(python3 -B scripts/ci/backend.py selected) || exit $?
-[[ -n "$service_list" ]] || exit 1
+service_output=$(python3 -B scripts/ci/backend.py selected) || exit $?
+[[ -n "$service_output" ]] || exit 1
+
+mapfile -t service_list <<< "$service_output"
+
+selected_names=()
+for line in "${service_list[@]}"; do
+  [[ -n "$line" ]] || continue
+  IFS=$'\x1f' read -r s_name _ _ _ <<< "$line"
+  [[ -n "$s_name" ]] && selected_names+=("$s_name")
+done
+
+echo "::notice::Selected microservices for $CATEGORY: ${selected_names[*]:-(none)}"
 
 status=0
-while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
+processed_count=0
+
+for line in "${service_list[@]}"; do
+  [[ -n "$line" ]] || continue
+  IFS=$'\x1f' read -r SERVICE MODULE POSTGRES_PORT KAFKA <<< "$line"
   [[ -n "$SERVICE" ]] || continue
-  echo "::group::Backend $CATEGORY - $SERVICE"
+  processed_count=$((processed_count + 1))
+  echo "::group::Backend $CATEGORY - $SERVICE (Module: $MODULE)"
+
+  service_result=0
   if (
     set -euo pipefail
     export SERVICE MODULE POSTGRES_PORT KAFKA
@@ -27,16 +45,26 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
       compose=(docker compose -p "ci-$SERVICE-${CATEGORY,,}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         --env-file .env.example -f infrastructure/docker/compose.yml
         -f "infrastructure/docker/compose.$SERVICE.yml")
-      trap '"${compose[@]}" down --volumes --remove-orphans' EXIT
+      
+      cleanup_docker() {
+        local cleanup_status=0
+        if ! "${compose[@]}" down --volumes --remove-orphans < /dev/null; then
+          cleanup_status=$?
+          echo "::error::Docker compose cleanup failed for $SERVICE ($CATEGORY) with exit code $cleanup_status."
+        fi
+        return "$cleanup_status"
+      }
+      trap cleanup_docker EXIT
+
       "${compose[@]}" config --quiet
       deps=("$SERVICE-db")
       if [[ "$KAFKA" == true ]]; then
         deps+=(kafka)
         export "${prefix}_TEST_KAFKA=127.0.0.1:9092"
       fi
-      "${compose[@]}" up -d --wait --wait-timeout 180 "${deps[@]}"
+      "${compose[@]}" up -d --wait --wait-timeout 180 "${deps[@]}" < /dev/null
       if [[ "$KAFKA" == true ]]; then
-        "${compose[@]}" run --rm --no-deps kafka-topics
+        "${compose[@]}" run --rm --no-deps -T kafka-topics < /dev/null
       fi
     fi
 
@@ -56,13 +84,14 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
       *) exit 1 ;;
     esac
 
-    result=0
+    mvn_result=0
     if bash ./mvnw -B -ntp -f "$MODULE/pom.xml" clean "${goals[@]}" \
-      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true; then
+      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true < /dev/null; then
       :
     else
-      result=$?
-      echo "::error::Maven $CATEGORY tests failed for $SERVICE (exit code $result)."
+      mvn_result=$?
+      echo "::error::Maven $CATEGORY tests failed for $SERVICE (exit code $mvn_result)."
+      exit "$mvn_result"
     fi
 
     evidence="backend-evidence/$SERVICE/target"
@@ -73,8 +102,8 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
       done < <(find "$MODULE/target" -path '*/surefire-reports/TEST-*.xml' -print0)
     fi
     if ! python3 -B scripts/ci/backend.py test-reports "$MODULE/target"; then
-      result=1
       echo "::error::JUnit evidence validation failed for $SERVICE ($CATEGORY)."
+      exit 1
     fi
 
     python3 - "$MODULE/target" <<'PY'
@@ -98,12 +127,12 @@ PY
         cp -a "$MODULE/target/$report_dir" "$evidence/"
       fi
     done
-    exit "$result"
   ); then
     service_result=0
   else
     service_result=$?
   fi
+
   if [[ "$service_result" -eq 0 ]]; then
     echo "::notice::Backend $CATEGORY passed for $SERVICE."
   else
@@ -111,6 +140,7 @@ PY
     status=1
   fi
   echo "::endgroup::"
-done <<< "$service_list"
+done
 
+echo "::notice::Backend $CATEGORY summary: processed $processed_count service(s). Final exit code: $status"
 exit "$status"

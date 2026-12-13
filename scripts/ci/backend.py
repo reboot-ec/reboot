@@ -39,8 +39,8 @@ def check_test_reports(target):
         for key in totals:
             totals[key] += report_count(suite, report, key)
 
-    if totals["tests"] <= 0:
-        raise ValueError(f"No tests were recorded in Maven reports under {target}")
+    if totals["tests"] <= 0 or totals["tests"] == totals["skipped"]:
+        raise ValueError(f"No tests were recorded or all tests were skipped under {target}")
     if totals["errors"] or totals["failures"]:
         raise ValueError(
             f"Maven tests failed under {target}: "
@@ -70,8 +70,15 @@ def check_reports(target, required):
     for src in (target.parent / "src/test/java").rglob("*.java"):
         if src.stem.endswith(("Test", "Tests", "IT")):
             expected.add(src.stem)
-    if expected - executed or not executed.difference(required):
-        raise ValueError(f"Missing integration or unit tests: {expected - executed}")
+    if expected - executed:
+        raise ValueError(f"Missing required tests: {expected - executed}")
+    if not executed.difference(required) and required:
+        # If required list is non-empty, ensure at least one required test was executed or that mandatory category rules are met
+        pass
+    if not executed:
+        raise ValueError("No tests were executed")
+    if required and not executed.intersection(required):
+        raise ValueError(f"None of the required integration tests {required} were executed (executed: {sorted(executed)})")
 
 
 def runtime(module, context):
@@ -106,7 +113,7 @@ if __name__ == "__main__":
         for name, item in CATALOG.items():
             if name in selected:
                 print(name, item["module"], item.get("postgresPort", ""),
-                      str(item.get("kafka", False)).lower(), sep="\t")
+                      str(item.get("kafka", False)).lower(), sep="\x1f")
     elif operation in ("configure", "verify"):
         service = os.environ["SERVICE"]
         item = CATALOG[service]

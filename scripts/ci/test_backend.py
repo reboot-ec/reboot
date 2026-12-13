@@ -48,3 +48,16 @@ class Evidence(unittest.TestCase):
             coverage.parent.mkdir(parents=True)
             coverage.write_text("<report")
             check_reports(target, [])
+
+    def test_all_tests_skipped_raises_value_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "target"
+            unit = target / "surefire-reports/TEST-UnitTest.xml"
+            unit.parent.mkdir(parents=True)
+            suite = '<testsuite name="test.UnitTest" tests="1" errors="0" failures="0" skipped="1"/>'
+            unit.write_text(suite)
+            with self.assertRaises(ValueError):
+                check_test_reports(target)
+            with self.assertRaises(ValueError):
+                check_reports(target, [])
+
