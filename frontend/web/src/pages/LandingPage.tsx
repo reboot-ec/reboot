@@ -28,6 +28,7 @@ export function LandingPage() {
           <h1>Give your devices a <em>second life.</em></h1>
           <p>REBOOT connects people and organizations with technicians, recipients, and recycling centers to keep electronics in use longer.</p>
           <Link className="landing-button landing-button-primary" to="/login">Get started <span aria-hidden="true">↗</span></Link>
+          <Link className="landing-button landing-button-outline" to="/publications">Explore publications</Link>
         </div>
         <div className="landing-art" aria-hidden="true">
           <div className="landing-orbit landing-orbit-outer" />

@@ -64,6 +64,14 @@ The sync command rebuilds `web/dist` and copies it into the native Android proje
 
 The Android WebView uses `http://localhost`. Include that origin in CORS. Android allows cleartext traffic for the QA ALB and the local emulator endpoints at `10.0.2.2`.
 
+## Publications
+
+Open `/publications` to browse without signing in. Use `/publications/mine` for personal drafts and published items. Active owners and admins can start an organization draft from its device inventory. Bookmark its management URL because the service excludes organization publications from `/mine`. A device may be linked once and must be active to publish.
+
+For local development, combine the base Compose file with `tests/e2e/compose.yml`, `compose.device.yml` and `compose.publication.yml`. Use the same JWT configuration across services and include the client origin in `CORS_ALLOWED_ORIGINS`. For Android emulator access use `http://10.0.2.2:8084` in `web/.env.android.local` or forward port 8084 with adb when using localhost.
+
+From `frontend`, run `node --test packages/api-client/test/*.test.mjs web/test/*.test.mjs` with Node 24 and Chromium. The browser scenarios use simulated REST responses.
+
 ## Environment variables
 
 GitHub Actions builds client artifacts for QA with the repository variable `QA_API_BASE_URL` and for production with `PROD_API_BASE_URL`. Add them under **Settings → Secrets and variables → Actions → Variables**. Set each to the Terraform `api_base_url` output for its environment. From **Actions → CI → Run workflow**, choose the branch and `target_env`, then enable `build_client_artifacts`. Download the APK and desktop installers from the run's **Artifacts** section.
@@ -78,5 +86,6 @@ Set these variables in `web/.env` using [web/.env.example](web/.env.example) as 
 | `VITE_IDENTITY_API_URL` | Local Identity service URL. Defaults to `http://localhost:8081`. |
 | `VITE_ORGANIZATION_API_URL` | Local Organization service URL. Defaults to `http://localhost:8082`. |
 | `VITE_DEVICE_API_URL` | Local Device service URL. Defaults to `http://localhost:8083`. |
+| `VITE_PUBLICATION_API_URL` | Local Publication service URL. Defaults to `http://localhost:8084`. |
 
 Leave `VITE_API_BASE_URL` blank to use local services. Vite exposes `VITE_*` variables to the browser, so use them only for public configuration. Git ignores `.env` files and their local variants and allows the `.env.example` template to be tracked.

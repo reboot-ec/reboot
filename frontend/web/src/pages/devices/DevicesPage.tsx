@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { deviceService } from '@reboot/api-client';
 import type { Device, DeviceCondition } from '@reboot/api-client';
@@ -21,11 +22,15 @@ export function DevicesPage() {
   const { user } = useAuth();
   if (!user) return null;
   return organizationId
-    ? <OrganizationDevices key={organizationId + user.id} id={organizationId} userId={user.id} />
+    ? <OrganizationScope key={organizationId + user.id} id={organizationId} userId={user.id}>
+      {(name, canWrite) => <Inventory organizationId={organizationId} name={name} canWrite={canWrite} />}
+    </OrganizationScope>
     : <Inventory key={user.id} canWrite />;
 }
 
-function OrganizationDevices({ id, userId }: { id: string; userId: string }) {
+export function OrganizationScope({ id, userId, children }: {
+  id: string; userId: string; children: (name: string, canWrite: boolean) => ReactNode;
+}) {
   const organizations = useOrganizations();
   const scope = useApiQuery(useCallback(async (signal: AbortSignal) => {
     const [organization, members] = await Promise.all([organizations.get(id, signal), organizations.listMembers(id, signal)]);
@@ -38,7 +43,7 @@ function OrganizationDevices({ id, userId }: { id: string; userId: string }) {
   if (!role || organization.status !== 'ACTIVE') return <p role="alert">Active organization membership required.</p>;
   return <>
     <Link to={`/organizations/${id}`}>Back to {organization.name}</Link>
-    <Inventory organizationId={id} name={organization.name} canWrite={role === 'OWNER' || role === 'ADMIN'} />
+    {children(organization.name, role === 'OWNER' || role === 'ADMIN')}
   </>;
 }
 
@@ -73,7 +78,10 @@ function Inventory({ organizationId, name, canWrite }: { organizationId?: string
   return <section className="devices">
     <header className="card-header">
       <h1>{name ? name + ' · Devices' : 'My devices'}</h1>
-      {!selected && !creating && canWrite && <Button onClick={() => setCreating(true)}>Register device</Button>}
+      {!selected && !creating && canWrite && <>
+        <Link to={organizationId ? '/organizations/' + organizationId + '/publications/new' : '/publications/new'}>New draft</Link>
+        <Button onClick={() => setCreating(true)}>Register device</Button>
+      </>}
     </header>
     {!canWrite && <p>Read only. An owner or administrator can manage devices.</p>}
     {notice && <p role="status">{notice}</p>}

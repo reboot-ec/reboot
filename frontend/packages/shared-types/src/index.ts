@@ -1,3 +1,5 @@
+export type * from './publication';
+
 export type AuthProvider = 'LOCAL' | 'ACTIVE_DIRECTORY';
 
 export interface User {

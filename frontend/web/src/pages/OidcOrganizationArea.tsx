@@ -22,8 +22,18 @@ import { OrganizationDashboardPage } from './OrganizationDashboardPage';
 import { CitizenDashboardPage } from './CitizenDashboardPage';
 
 import { DevicesPage } from './devices/DevicesPage';
+import { MyPublications, publicPublicationRoutes } from './publications/Catalog';
+import { Management } from './publications/Management';
 
 export const organizationRoutes = <>
+  <Route path="/publications/mine" element={<MyPublications />} />
+  <Route path="/publications/new" element={<Management />} />
+  {['/publications/mine', '/organizations/:organizationId/publications'].map(base =>
+    <Route key={base} path={base + '/:id'}>
+      <Route index element={<Management />} />
+      <Route path="edit" element={<Management editing />} />
+    </Route>)}
+  <Route path="/organizations/:organizationId/publications/new" element={<Management />} />
   <Route path="/devices" element={<DevicesPage />} />
   <Route path="/organizations/:organizationId/devices" element={<DevicesPage />} />
   <Route path="/org-dashboard" element={<OrganizationDashboardPage />} />
@@ -79,6 +89,7 @@ export function OidcOrganizationArea({ manager, signOut, renderProfile }: {
       <Route path="/profile" element={renderProfile(account, next => profile.updateData(() => next))} />
       <Route element={<DashboardLayout />}>
         <Route path="/dashboard" element={<IndividualDashboard />} />
+        {publicPublicationRoutes}
         {organizationRoutes}
       </Route>
       <Route path="*" element={<Navigate replace to="/login" />} />

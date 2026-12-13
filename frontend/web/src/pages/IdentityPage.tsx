@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { publicPublicationRoutes } from './publications/Catalog';
 import type { User as Profile } from '@reboot/shared-types';
 import type { User } from 'oidc-client-ts';
 import { ErrorResponse } from 'oidc-client-ts';
@@ -16,6 +17,17 @@ import { OidcOrganizationArea } from './OidcOrganizationArea';
 
 type IdentitySession = ReturnType<typeof createIdentitySession>;
 
+function GuestCatalog() {
+  return <main className="container dashboard">
+    <Link className="brand" to="/">REBOOT</Link>
+    <Routes>{publicPublicationRoutes}</Routes>
+  </main>;
+}
+
+function isCatalog(path: string) {
+  return /^\/publications(?:\/[a-f0-9-]{36})?\/?$/i.test(path);
+}
+
 export function IdentityPage() {
   const { pathname } = useLocation();
   const [session] = useState(() => {
@@ -28,6 +40,7 @@ export function IdentityPage() {
 
   if (session) return <IdentityAccount session={session} />;
   if (pathname === '/') return <LandingPage />;
+  if (isCatalog(pathname)) return <GuestCatalog />;
   return <IdentityFrame>
     <section className="card auth-card">
       <h1>Sign-in unavailable</h1>
@@ -131,6 +144,7 @@ function IdentityAccount({ session }: { session: IdentitySession }) {
   if (starting) return <IdentityProgress message={returnPath === '/' ? 'Finishing sign-out…' : 'Preparing your workspace…'} />;
 
   if (!user) {
+    if (isCatalog(pathname)) return <GuestCatalog />;
     return <IdentityFrame><section className="card auth-card identity-access-card">
       <h1>Sign in to REBOOT</h1>
       <p>Access your profile and organizations with your REBOOT account.</p>

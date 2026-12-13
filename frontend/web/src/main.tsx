@@ -13,6 +13,7 @@ import { identityOidcConfigured } from './context/identityOidc';
 import { RegisterPage } from './pages/RegisterPage';
 import { organizationRoutes } from './pages/OidcOrganizationArea';
 import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
+import { publicPublicationRoutes } from './pages/publications/Catalog';
 import './styles/global.css';
 
 const isWebClient = detectClientType() === 'WEB';
@@ -32,6 +33,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/register" element={<RegisterPage />} />
           </Route>
           <Route element={<DashboardLayout />}>
+            {publicPublicationRoutes}
             <Route element={<ProtectedRoute />}>
               <Route path="/dashboard" element={<CitizenDashboardPage />} />
               {organizationRoutes}
