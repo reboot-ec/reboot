@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 
 : "${CATEGORY:?}"
 : "${SERVICES:?}"
@@ -11,7 +11,7 @@ status=0
 while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
   [[ -n "$SERVICE" ]] || continue
   echo "::group::Backend $CATEGORY - $SERVICE"
-  (
+  if (
     set -euo pipefail
     export SERVICE MODULE POSTGRES_PORT KAFKA
 
@@ -99,8 +99,11 @@ PY
       fi
     done
     exit "$result"
-  )
-  service_result=$?
+  ); then
+    service_result=0
+  else
+    service_result=$?
+  fi
   if [[ "$service_result" -eq 0 ]]; then
     echo "::notice::Backend $CATEGORY passed for $SERVICE."
   else
