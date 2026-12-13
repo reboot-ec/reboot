@@ -184,6 +184,8 @@ module "ecs_services" {
   task_execution_role_arn = var.task_execution_role_arn
   force_delete_ecr        = var.disposable_environment
   deploy_ecs              = var.deploy_ecs
+  prepare_cluster         = var.prepare_cluster
+  image_digests           = var.image_digests
   log_retention_days      = var.ecs_log_retention_days
   private_aws_endpoints = {
     s3_route_table_ids = [module.networking.private_route_table_id]

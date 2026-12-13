@@ -1,0 +1,281 @@
+"""Remote infrastructure jobs. Never stream Terraform state, plans or variables to CI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import zipfile
+
+os.umask(0o077)
+env = os.environ
+stage = sys.argv[1]
+target = env["TARGET"]
+region = env["AWS_REGION"]
+account = env["ACCOUNT"]
+bucket = env["BUCKET"]
+key = env["STATE_KEY"]
+mode = env["STATE_MODE"]
+initial = env["OPERATION"] == "initialize"
+root = Path("infrastructure/terraform/environments") / target
+tmp = Path(env["RUNNER_TEMP"])
+plan = tmp / "review.tfplan"
+lock = root / ".terraform.lock.hcl"
+archive = tmp / "review.zip"
+encrypted = tmp / "review.gpg"
+variables = tmp / "inputs.tfvars.json"
+prefix = f"reboot-{target}-"
+services = {"identity", "organization", "device", "publication"}
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def emit(name, value):
+    with open(env["GITHUB_OUTPUT"], "a") as stream:
+        print(f"{name}={value}", file=stream)
+
+
+def aws(service, action, *args):
+    result = subprocess.run(["aws", service, action, *args, "--output", "json",
+                             "--no-cli-pager"], stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout or b"{}")
+
+
+def s3(action, *args):
+    return aws("s3api", action, "--bucket", bucket, "--expected-bucket-owner", account, *args)
+
+
+def terraform(action, *args):
+    result = subprocess.run(["terraform", action, *args], cwd=root, capture_output=True)
+    require(result.returncode in ((0, 2) if action == "plan" else (0,)),
+            f"Terraform {action} failed. Inspect privately and check Academy session expiry.")
+    return result
+
+
+def inventory_guard(managed=None):
+    if managed is None:
+        tags = aws("resourcegroupstaggingapi", "get-resources", "--tag-filters",
+                   f"Key=Environment,Values={target}", "Key=Project,Values=REBOOT")
+        require(not tags["ResourceTagMappingList"], "Tagged infrastructure without state.")
+    tracked = {(r["type"], i["attributes"].get(field))
+               for r in managed or [] for i in r["instances"]
+               for field in ("id", "name", "identifier", "arn")
+               if isinstance(i["attributes"].get(field), str)}
+    vpcs = aws("ec2", "describe-vpcs", "--filters", f"Name=tag:Name,Values={prefix}vpc")
+    repos = aws("ecr", "describe-repositories")["repositories"]
+    clusters = aws("ecs", "list-clusters")["clusterArns"]
+    databases = aws("rds", "describe-db-instances")["DBInstances"]
+    found = {("aws_vpc", v["VpcId"]) for v in vpcs["Vpcs"]}
+    found.update(("aws_ecr_repository", r["repositoryName"]) for r in repos
+                 if r["repositoryName"].startswith(prefix))
+    found.update(("aws_ecs_cluster", c) for c in clusters if c.split("/")[-1].startswith(prefix))
+    for database in databases:
+        name = database["DBInstanceIdentifier"]
+        if name.startswith(prefix) or (name.startswith("reboot-") and name.endswith(f"-{target}")):
+            found.add(("aws_db_instance", name))
+    require(found <= tracked, "Existing infrastructure missing from state. Reconcile manually.")
+
+
+def bootstrap():
+    owned = [item["Name"] for item in aws("s3api", "list-buckets")["Buckets"]]
+    if initial:
+        inventory_guard()
+        require(not any(b.startswith(prefix) for b in owned if b != bucket),
+                "Existing application bucket without state.")
+    if bucket not in owned:
+        require(initial and not any(b.startswith("reboot-terraform-state-") for b in owned),
+                "Expected bucket missing or another backend exists.")
+        aws("s3api", "create-bucket", "--bucket", bucket, "--region", region)
+    location = s3("get-bucket-location").get("LocationConstraint") or "us-east-1"
+    require(location == region, "Wrong backend region.")
+    # Preserve existing KMS settings. Only set explicit AES256 on a new bucket.
+    if bucket not in owned:
+        s3("put-bucket-encryption", "--server-side-encryption-configuration",
+           json.dumps({"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}))
+    rules = s3("get-bucket-encryption")["ServerSideEncryptionConfiguration"]["Rules"]
+    require(any(r["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"]
+                in {"AES256", "aws:kms", "aws:kms:dsse"} for r in rules), "Encryption required.")
+    if initial and bucket in owned:
+        state_guard()
+    if initial:
+        s3("put-public-access-block", "--public-access-block-configuration",
+           "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
+        if s3("get-bucket-versioning").get("Status") != "Enabled":
+            s3("put-bucket-versioning", "--versioning-configuration", "Status=Enabled")
+    block = s3("get-public-access-block")["PublicAccessBlockConfiguration"]
+    require(len(block) == 4 and all(block.values()) and
+            s3("get-bucket-versioning").get("Status") == "Enabled",
+            "Restore backend protections before continuing.")
+
+
+def state_guard():
+    history = s3("list-object-versions", "--prefix", key)
+    versions = [v for v in history.get("Versions", []) if v["Key"] == key]
+    deleted = [v for v in history.get("DeleteMarkers", []) if v["Key"] == key]
+    if initial:
+        require(not versions and not deleted, "State history exists. Initialization refused.")
+        objects = s3("list-object-versions")
+        allowed = {"bootstrap/terraform.tfstate", ("prod" if target == "qa" else "qa") + "/terraform.tfstate"}
+        for item in objects.get("Versions", []) + objects.get("DeleteMarkers", []):
+            name = item["Key"]
+            require(not name.endswith(".tfstate") or name in allowed,
+                    "Unexpected state key. Check pending migrations.")
+        inventory_guard()
+    else:
+        require(any(v["IsLatest"] and v["Size"] > 0 for v in versions),
+                "Missing, deleted or empty state. Manual recovery required.")
+
+
+def init():
+    terraform("init", "-input=false", "-no-color",
+              f"-backend-config=bucket={bucket}", f"-backend-config=key={key}",
+              f"-backend-config=region={region}", "-backend-config=encrypt=true",
+              "-backend-config=use_lockfile=true",
+              *(["-lockfile=readonly"] if stage == "apply" else []))
+
+
+def existing_pins():
+    state = json.loads(terraform("state", "pull").stdout)
+    outputs = state["outputs"]
+    require(state.get("lineage") and outputs["environment"]["value"] == target,
+            "Wrong state lineage or environment.")
+    managed = [r for r in state["resources"] if r["mode"] == "managed" and r["instances"]]
+    inventory_guard(managed)
+    require(any(r["type"] == "aws_vpc" and r.get("module") == "module.networking"
+                and r["instances"][0]["attributes"]["id"] == outputs["vpc_id"]["value"]
+                for r in managed), "Incomplete state. Reconcile manually.")
+    vpc = aws("ec2", "describe-vpcs", "--vpc-ids", outputs["vpc_id"]["value"])["Vpcs"]
+    require(len(vpc) == 1 and vpc[0]["OwnerId"] == account and
+            any(t["Key"] == "Environment" and t["Value"] == target for t in vpc[0]["Tags"]),
+            "VPC ownership mismatch.")
+    pins = outputs.get("service_image_digests", {}).get("value", {}).copy()
+    for resource in managed:
+        if resource["type"] != "aws_ecs_service" or resource.get("module") != "module.ecs_services":
+            continue
+        for instance in resource["instances"]:
+            attrs = instance["attributes"]
+            live = aws("ecs", "describe-services", "--cluster", attrs["cluster"],
+                       "--services", attrs["name"])["services"]
+            require(len(live) == 1 and live[0]["status"] == "ACTIVE", "Missing ECS service.")
+            task = aws("ecs", "describe-task-definition",
+                       "--task-definition", live[0]["taskDefinition"])["taskDefinition"]
+            for container in task["containerDefinitions"]:
+                repo, _, digest = container["image"].partition("@")
+                name = repo.split("/")[-1].removeprefix(prefix).removesuffix("-service")
+                if name in services:
+                    require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
+                            "Resolve mutable ECS images manually before continuing.")
+                    pins[name] = digest
+    return pins
+
+
+def crypt(decrypt=False):
+    secret = env.pop("PLAN_KEY")
+    require(len(secret) >= 32 and "\n" not in secret, "Configure a high entropy plan key.")
+    args = (["--output", encrypted, "--cipher-algo", "AES256", "--symmetric", archive]
+            if not decrypt else ["--output", archive, "--decrypt", encrypted])
+    subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase-fd", "0",
+                    *args], input=secret.encode(), check=True)
+
+
+def prepare():
+    config = json.loads(env.pop("VARIABLES"))
+    require(config["environment"] == target and config.get("project_name", "reboot") == "reboot"
+            and config.get("aws_region", region) == region, "Wrong Terraform inputs.")
+    pins = {} if initial else existing_pins()
+    if initial:
+        require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
+                "Configure Device and Publication before initialization.")
+        config["deploy_ecs"] = False
+    config["prepare_cluster"] = True
+    config["image_digests"] = {**pins, **config.get("image_digests", {}), **json.loads(env["DIGESTS"])}
+    variables.write_text(json.dumps(config))
+    result = terraform("plan", "-input=false", "-lock-timeout=120s", "-detailed-exitcode",
+                       f"-var-file={variables}", f"-out={plan}")
+    changed = result.returncode == 2
+    emit("changed", str(changed).lower())
+    report = json.loads(terraform("show", "-json", plan).stdout)
+    destructive = rollout = False
+    with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"### {target} · {env['GITHUB_SHA']}\n", file=summary)
+        for item in report.get("resource_changes", []):
+            actions = item["change"]["actions"]
+            if actions == ["no-op"]:
+                continue
+            print(f"- `{item['address']}` · {', '.join(actions)}", file=summary)
+            destructive |= bool({"delete", "forget"} & set(actions))
+            rollout |= item["type"] in {"aws_ecs_service", "aws_ecs_task_definition"}
+        for name, change in report.get("output_changes", {}).items():
+            if change["actions"] != ["no-op"]:
+                print(f"- Output `{name}`", file=summary)
+        if not changed:
+            print("No changes.", file=summary)
+    if not changed or env["OPERATION"] == "plan":
+        return
+    require(not destructive or env["ALLOW_DESTROY"] == "true", "Deletion or replacement denied.")
+    require(not rollout, "ECS rollout disabled during refactor.")
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for path in (plan, lock):
+            bundle.write(path, path.name)
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    crypt()
+    emit("checksum", checksum)
+    emit("artifact", f"terraform-{target}-{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}")
+    with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"\nSHA-256 `{checksum}`", file=summary)
+
+
+def main():
+    require(target in {"qa", "prod"} and region == "us-east-1" and
+            not list(root.glob("*.tfstate*")) and not (root / ".terraform").exists() and
+            re.fullmatch(r"\d{12}", account) and bucket and key and
+            key != "bootstrap/terraform.tfstate" and
+            not key.startswith(("prod/" if target == "qa" else "qa/")) and
+            mode == ("new" if initial else "remote"), "Check backend settings and migration status.")
+    require(all(env[k] for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
+            and aws("sts", "get-caller-identity")["Account"] == account, "Invalid Academy session.")
+    backend = hashlib.sha256(json.dumps([account, bucket, key, region]).encode()).hexdigest()
+    if stage == "credentials":
+        return
+    if stage == "bootstrap":
+        bootstrap()
+        state_guard()
+        emit("backend", backend)
+        return
+    require(env["BACKEND"] == backend, "Backend changed during review.")
+    if stage != "outputs":
+        state_guard()
+    if stage == "apply":
+        crypt(True)
+        require(hashlib.sha256(archive.read_bytes()).hexdigest() == env["CHECKSUM"],
+                "Reviewed plan mismatch.")
+        with zipfile.ZipFile(archive) as bundle:
+            for path in (plan, lock):
+                path.write_bytes(bundle.read(path.name))
+    init()
+    if stage == "plan":
+        prepare()
+    elif stage == "apply":
+        if not initial:
+            existing_pins()
+        terraform("apply", "-input=false", "-lock-timeout=120s", plan)
+    elif stage == "outputs":
+        values = json.loads(terraform("output", "-json").stdout)
+        fields = {"environment", "ecs_cluster_name", "service_names", "ecs_service_names",
+                  "service_task_definition_arns", "service_task_definition_families",
+                  "service_ecr_repository_urls", "service_target_group_arns", "service_image_digests",
+                  "service_target_desired_counts", "api_base_url", "web_bucket_name", "web_url"}
+        require(values["environment"]["value"] == target, "Unexpected state.")
+        emit("deployment", json.dumps({k: v["value"] for k, v in values.items()
+                                       if k in fields and not v["sensitive"]}, separators=(",", ":")))
+
+
+try:
+    main()
+finally:
+    for temporary in (variables, plan, archive):
+        temporary.unlink(missing_ok=True)

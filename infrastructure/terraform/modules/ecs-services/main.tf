@@ -127,7 +127,7 @@ resource "aws_ecr_lifecycle_policy" "service" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  count = var.deploy_ecs ? 1 : 0
+  count = var.deploy_ecs || var.prepare_cluster ? 1 : 0
 
   depends_on = [data.aws_ecr_image.service]
   name       = "${var.project_name}-${var.environment}-cluster"
@@ -281,7 +281,7 @@ resource "aws_ecs_task_definition" "service" {
   container_definitions = jsonencode([
     {
       name      = each.value.container_name
-      image     = "${aws_ecr_repository.service[each.key].repository_url}@${data.aws_ecr_image.service[each.key].image_digest}"
+      image     = "${aws_ecr_repository.service[each.key].repository_url}@${local.service_digests[each.key]}"
       essential = true
       portMappings = [
         {

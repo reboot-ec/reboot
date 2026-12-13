@@ -5,12 +5,21 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      infrastructure:
+        description: Terraform operation after required CI checks
+        type: choice
+        options: ['off', plan, apply, initialize]
+        default: 'off'
+      allow_destroy:
+        description: Allow reviewed deletions and replacements
+        type: boolean
+        default: false
       build_client_artifacts:
         description: Build and upload the Android APK and desktop installers
         type: boolean
         default: true
       deploy_to_aws:
-        description: Deploy to AWS after CI passes
+        description: Legacy artifact selection only (deployment disabled)
         type: boolean
         default: false
       publish_qa_web:
@@ -425,7 +434,7 @@ jobs:
              (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main')) }}
 
   terraform:
-    name: Terraform format and validation
+    name: Terraform - Format and Validate
     needs: changes
     if: needs.changes.outputs.all == 'true' || needs.changes.outputs.terraform == 'true'
     runs-on: ubuntu-latest
@@ -505,15 +514,37 @@ jobs:
                   raise SystemExit(1)
           PY
 
+  infrastructure:
+    needs: [changes, validation]
+    if: >-
+      !cancelled() && needs.validation.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.infrastructure != 'off' &&
+        ((github.ref == 'refs/heads/qa' && inputs.target_env == 'qa') ||
+         (github.ref == 'refs/heads/main' && inputs.target_env == 'prod'))) ||
+       (github.event_name == 'push' && vars.TF_BRANCH_PLANS == 'true' &&
+        ((github.ref == 'refs/heads/qa' &&
+          (contains(fromJSON(needs.changes.outputs.terraform_envs), 'qa') ||
+           fromJSON(needs.changes.outputs.cd_qa).terraform ||
+           fromJSON(needs.changes.outputs.cd_qa).services[0] ||
+           vars.QA_PENDING_DEPLOYMENT == 'true' ||
+           vars.QA_IMAGE_DIGESTS != vars.QA_APPLIED_IMAGE_DIGESTS)) ||
+         (github.ref == 'refs/heads/main' &&
+          (contains(fromJSON(needs.changes.outputs.terraform_envs), 'prod') ||
+           fromJSON(needs.changes.outputs.cd_prod).terraform ||
+           fromJSON(needs.changes.outputs.cd_prod).services[0] ||
+           vars.PROD_PENDING_DEPLOYMENT == 'true' ||
+           vars.PROD_IMAGE_DIGESTS != vars.PROD_APPLIED_IMAGE_DIGESTS)))))
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: ${{ github.ref == 'refs/heads/main' && 'prod' || 'qa' }}
+      operation: ${{ inputs.infrastructure || 'plan' }}
+      allow_destroy: ${{ inputs.allow_destroy || false }}
+      digests: ${{ vars[format('{0}_IMAGE_DIGESTS', github.ref == 'refs/heads/main' && 'PROD' || 'QA')] || '{}' }}
+    secrets: inherit
+
   aws-ecr-ecs-deploy:
     name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
-    if: >-
-      !cancelled() && needs.validation.result == 'success' && needs.changes.result == 'success' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/qa' &&
-        (needs.changes.outputs.legacy_identity == 'true' ||
-         needs.changes.outputs.legacy_organization == 'true' ||
-         needs.changes.outputs.legacy_web == 'true')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
+    if: ${{ false }}
     needs: [changes, validation]
     outputs:
       qa_api: ${{ steps.qa-target.outputs.api }}
@@ -1055,7 +1086,7 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, backend, frontend, terraform, e2e-tests, validation, aws-ecr-ecs-deploy]
+    needs: [changes, backend, frontend, terraform, e2e-tests, validation, infrastructure, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -1067,6 +1098,7 @@ jobs:
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
           AWS_DEPLOY: ${{ needs.aws-ecr-ecs-deploy.result }}
+          INFRASTRUCTURE: ${{ needs.infrastructure.result }}
         shell: bash
         run: |
           status=0
@@ -1075,11 +1107,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES BACKEND VALIDATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+          for job in CHANGES BACKEND VALIDATION FRONTEND TERRAFORM E2E INFRASTRUCTURE AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|BACKEND:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+              *:success|BACKEND:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|INFRASTRUCTURE:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
