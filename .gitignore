@@ -125,3 +125,9 @@ release/
 # Configuración local del backend de Terraform
 backend.hcl
 !backend.hcl.example
+
+# Playwright (reports and traces may contain session data)
+frontend/playwright-report/
+frontend/test-results/
+frontend/playwright/.auth/
+frontend/blob-report/

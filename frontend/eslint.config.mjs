@@ -4,6 +4,8 @@ import tseslint from 'typescript-eslint';
 export default [
   {
     ignores: [
+      'playwright-report/**',
+      'test-results/**',
       '**/dist/**',
       'desktop/release/**',
       'mobile/android/app/src/main/assets/public/**',

@@ -1,5 +1,46 @@
 # REBOOT Frontend
 
+## Browser E2E tests (REBOOT-59)
+
+Use Docker Compose V2, Node.js 24 and npm 11. From the repository root, prepare
+the local `.env` from `.env.example` if missing. Complete the service settings
+and include the exact origin `http://localhost:3000` in the local
+`CORS_ALLOWED_ORIGINS`. Keep port 3000 free for Playwright's Vite server.
+Use a disposable local dataset. Each test creates unique records that remain
+in PostgreSQL. The test runner never resets databases or volumes.
+
+In PowerShell, check the existing stack first. Skip both startup commands
+if the four services, their PostgreSQL databases and Kafka are ready.
+
+```powershell
+$stack = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml',
+  '-f', 'tests/e2e/compose.yml', '-f', 'infrastructure/docker/compose.device.yml',
+  '-f', 'infrastructure/docker/compose.publication.yml')
+docker compose @stack ps
+docker compose @stack up -d kafka-topics
+docker compose @stack up -d --build --wait identity-service organization-service device-service publication-service
+```
+
+Once the APIs on localhost ports 8081–8084 are ready, run the following.
+
+```powershell
+Set-Location frontend
+npm ci
+npx playwright install chromium
+npm run test:e2e
+npm run report:e2e
+```
+
+Use `npm run test:e2e -- --grep Kafka` to isolate the asynchronous scenario.
+The suite uses local authentication and real APIs in Chromium, including a
+390 × 844 viewport. It checks the observable cancellation after archiving
+within 30 seconds. It does not inspect Kafka messages or drive native clients.
+
+HTML is in `frontend/playwright-report/index.html` and JUnit XML in
+`frontend/test-results/junit.xml`. Failures retain screenshots and traces
+under `test-results/`. Open a trace with `npx playwright show-trace <path-to-trace.zip>`.
+Keep artifacts private because network traces can contain session tokens.
+
 The frontend uses npm workspaces. Run commands from `frontend/`. The `package-lock.json` file records dependencies for the application and shared packages.
 
 | Path | Responsibility |
