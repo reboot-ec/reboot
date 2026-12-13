@@ -8,6 +8,8 @@
     "packages/*"
   ],
   "scripts": {
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include=\"packages/*/src/**/*.ts\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test \"packages/*/test/*.test.mjs\"",
+    "test:ui": "node --test \"web/test/*.test.mjs\"",
     "test:e2e": "playwright test",
     "report:e2e": "playwright show-report playwright-report",
     "dev": "npm run dev --workspace @reboot/web",
