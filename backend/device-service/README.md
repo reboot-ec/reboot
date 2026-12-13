@@ -42,6 +42,16 @@ El complemento inicia Device y su PostgreSQL. El datasource de la aplicación us
 
 PostgreSQL ejecuta el script de inicialización al crear un volumen vacío. Cambiar las variables de inicialización con datos existentes requiere actualizar los roles y credenciales de forma coordinada.
 
+## CORS
+
+Define `CORS_ALLOWED_ORIGINS` en el entorno o en el archivo `.env` de Compose
+con orígenes exactos separados por comas. El valor predeterminado es
+`http://localhost:3000,http://localhost:5173`. Si copiaste `.env.example`, su lista reemplaza estos valores.
+
+Se permiten GET, POST, PATCH y OPTIONS con las cabeceras `Authorization`,
+`Content-Type` y `X-Request-Id`. El navegador puede leer `X-Request-Id`.
+El preflight se procesa sin token. Las rutas protegidas siguen exigiendo autenticación.
+
 ## Pruebas con PostgreSQL local
 
 Ejecuta Failsafe contra la base local de Device. Usa la contraseña de aplicación configurada en tu `.env`. Ajusta el puerto JDBC si cambiaste el puerto publicado.
@@ -112,7 +122,7 @@ Envía `organizationId` como parámetro de consulta de `POST /api/v1/devices` o 
 | `KAFKA_BOOTSTRAP_SERVERS` | Dirección del broker existente. Predeterminado `localhost:9092` para ejecución en el host. |
 | `DEVICE_OUTBOX_ENABLED` | Activa el publicador. Predeterminado `true`. Los registros se encolan aunque el publicador esté desactivado. |
 
-Los clientes REST usan HTTPS, con HTTP permitido para orígenes locales en loopback. Los clientes propagan el Bearer y el ID de solicitud, rechazan redirecciones y aplican tiempos de espera de 1 s para la conexión y 2 s para la lectura. Para probar el flujo completo desde el host, ejecuta el JAR de Device con PostgreSQL de Compose, los orígenes locales de Identity y Organization y el broker existente publicado en el host. El complemento Compose de Device por sí solo inicia la API y DeviceDB para comprobar el arranque y la salud.
+Por defecto, los clientes REST requieren HTTPS salvo en loopback. El complemento local activa `DEVICE_ALLOW_LOCAL_DOCKER_HTTP=true` exclusivamente para Identity en `http://identity-service:8081` y Organization en `http://organization-service:8082` sobre `services-network`. Para incluir ambas APIs, añade `-f tests/e2e/compose.yml` al Compose base y al complemento de Device. Los clientes propagan el Bearer y el ID de solicitud, rechazan redirecciones y aplican tiempos de espera de 1 s para la conexión y 2 s para la lectura. Para probar el flujo completo desde el host, ejecuta el JAR de Device con PostgreSQL de Compose, los orígenes locales de Identity y Organization y el broker existente publicado en el host. El complemento Compose de Device por sí solo inicia la API y DeviceDB para comprobar el arranque y la salud.
 
 ## Evento de registro
 

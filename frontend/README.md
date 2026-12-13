@@ -74,8 +74,9 @@ Set these variables in `web/.env` using [web/.env.example](web/.env.example) as 
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_API_BASE_URL` | Shared API base URL. In QA use Terraform `api_base_url`. This setting takes precedence for both services. |
+| `VITE_API_BASE_URL` | Shared API base URL. In QA use Terraform `api_base_url`. This setting takes precedence for all services. |
 | `VITE_IDENTITY_API_URL` | Local Identity service URL. Defaults to `http://localhost:8081`. |
 | `VITE_ORGANIZATION_API_URL` | Local Organization service URL. Defaults to `http://localhost:8082`. |
+| `VITE_DEVICE_API_URL` | Local Device service URL. Defaults to `http://localhost:8083`. |
 
 Leave `VITE_API_BASE_URL` blank to use local services. Vite exposes `VITE_*` variables to the browser, so use them only for public configuration. Git ignores `.env` files and their local variants and allows the `.env.example` template to be tracked.

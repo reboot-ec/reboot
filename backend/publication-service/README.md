@@ -48,6 +48,16 @@ Para configurar OIDC en vez de HS256, define `publication.jwt.oidc-enabled`,
 estar codificada en Base64. En HS256 el `sub` debe coincidir con el UUID
 devuelto por Identity. En OIDC la identidad local procede de Identity.
 
+## CORS
+
+Define `CORS_ALLOWED_ORIGINS` en el entorno o en el archivo `.env` de Compose
+con orígenes exactos separados por comas. El valor predeterminado es
+`http://localhost:3000,http://localhost:5173`. Si copiaste `.env.example`, su lista reemplaza estos valores.
+
+Se permiten GET, POST, PATCH y OPTIONS con las cabeceras `Authorization`,
+`Content-Type` y `X-Request-Id`. El navegador puede leer `X-Request-Id`.
+El preflight se procesa sin token. Las rutas protegidas siguen exigiendo autenticación.
+
 ## API y autorización
 
 OpenAPI/Swagger UI está disponible en `/swagger-ui/index.html`; el documento
@@ -72,8 +82,12 @@ el bloqueo optimista (`version`) se comunican como `409`. La API aún no permite
 ## Autorización y comunicación
 
 Configura `PUBLICATION_IDENTITY_BASE_URL`, `PUBLICATION_ORGANIZATION_BASE_URL`
-y `PUBLICATION_DEVICE_BASE_URL` como orígenes HTTPS. HTTP se admite solo en
-loopback del proceso. En Docker usa orígenes HTTPS accesibles desde el contenedor.
+y `PUBLICATION_DEVICE_BASE_URL` como orígenes HTTPS. Por defecto solo se admite HTTP en loopback.
+El complemento local activa `PUBLICATION_ALLOW_LOCAL_DOCKER_HTTP=true` y admite
+únicamente estos destinos HTTP adicionales, cada uno para su dependencia en `services-network`:
+`http://identity-service:8081`, `http://organization-service:8082` y `http://device-service:8083`.
+Para incluirlos, añade `-f tests/e2e/compose.yml -f infrastructure/docker/compose.device.yml`
+a la configuración de Compose de Publication.
 Se propagan el bearer y el ID de solicitud sin redirecciones. Cada consulta
 tiene 1 s para conectar y 2 s de lectura. Un fallo de verificación devuelve
 503. Se rechazan credenciales inválidas con 401 y permisos insuficientes con 403.
