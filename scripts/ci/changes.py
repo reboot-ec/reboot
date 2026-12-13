@@ -95,12 +95,32 @@ def select(paths, *, ci=True):
                 tests=[t for t in SUITES if ci and t in suites])
 
 
+def local_jobs(result, paths, profile):
+    jobs = [{"suite": suite} for suite in result["tests"]]
+    services = set(result["services"])
+    for path in paths or ():
+        if path.startswith("tests/load/") and path.endswith(".js"):
+            services.add("device" if path.startswith("tests/load/device-") else
+                         "publication" if path.startswith("tests/load/publication-") else "identity")
+    for flow, owners, profiles in (
+        ("identity-organization", {"identity", "organization"}, ("smoke", "load", "stress")),
+        ("device", {"device"}, ("smoke", "baseline", "load", "stress", "spike")),
+        ("publication", {"publication"}, ("smoke", "baseline", "load", "stress", "spike")),
+    ):
+        if owners & services:
+            for name in profiles:
+                if profile in (name, "all"):
+                    jobs.append(dict(suite="k6", flow=flow, profile=name))
+    return jobs
+
+
 def outputs(env):
     head = env.get("HEAD_SHA", "")
     event = env.get("GITHUB_EVENT_NAME")
     paths = diff(env.get("BASE_SHA", ""), head, pr=event == "pull_request") if event in (
         "pull_request", "push") else None
     result = select(paths)
+    result["local_jobs"] = local_jobs(result, paths, env.get("LOCAL_PROFILE") or "smoke")
     result.update({s: s in result["services"] for s in CATALOG})
     result.update(terraform=bool(result["terraform_envs"]), e2e="backend" in result["tests"],
                   playwright="playwright" in result["tests"])

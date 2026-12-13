@@ -17,6 +17,11 @@ on:
         description: Deploy and verify QA (disable only to seed QA images in ECR)
         type: boolean
         default: true
+      local_profile:
+        description: Local k6 profile (baseline and spike apply only to Device and Publication)
+        type: choice
+        options: [smoke, baseline, load, stress, spike, all]
+        default: smoke
       run_qa_load_tests:
         description: Run advisory k6 smoke, load, and stress after a full QA deployment
         type: boolean
@@ -58,6 +63,7 @@ jobs:
       e2e: ${{ steps.detect.outputs.e2e }}
       services: ${{ steps.detect.outputs.services }}
       terraform_envs: ${{ steps.detect.outputs.terraform_envs }}
+      local_jobs: ${{ steps.detect.outputs.local_jobs }}
       tests: ${{ steps.detect.outputs.tests }}
       playwright: ${{ steps.detect.outputs.playwright }}
       cd_qa: ${{ steps.detect.outputs.cd_qa }}
@@ -79,6 +85,7 @@ jobs:
       - name: Compute CI matrices and advisory CD candidates
         id: detect
         env:
+          LOCAL_PROFILE: ${{ inputs.local_profile || 'smoke' }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           LAST_SUCCESSFUL_QA_SHA: ${{ vars.LAST_SUCCESSFUL_QA_SHA }}
@@ -129,18 +136,16 @@ jobs:
     with:
       services: ${{ needs.changes.outputs.services }}
 
-  e2e-tests:
-    name: API and browser integration tests
+  local-jars:
+    name: Prepare local test dependencies
     needs: [changes, backend]
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
-      needs.changes.outputs.tests != '[]' &&
+      needs.changes.outputs.local_jobs != '[]' &&
       (needs.backend.result == 'success' ||
        (needs.changes.outputs.services == '[]' && needs.backend.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:scripts/ci/e2e.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,6 +178,46 @@ jobs:
             fi
             test -s "e2e-jars/$jar"
           done < <(jq -r 'to_entries[] | [.key, .value.module] | @tsv' scripts/ci/services.json)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-jars-${{ github.sha }}
+          path: e2e-jars/*.jar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  e2e-tests:
+    name: >-
+      ${{ matrix.suite == 'backend' && 'Backend - End-to-End Tests' ||
+          matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' ||
+          format('Backend - Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}
+    needs: [changes, local-jars]
+    if: >-
+      !cancelled() && needs.local-jars.result == 'success' &&
+      needs.changes.outputs.local_jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.local_jobs) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:scripts/ci/e2e.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: local-jars-${{ github.sha }}
+          path: e2e-jars
       - name: Configure temporary Compose credentials
         shell: bash
         run: |
@@ -255,17 +300,17 @@ jobs:
           done
       - name: Run E2E suite
         id: api
-        if: needs.changes.outputs.e2e == 'true'
+        if: matrix.suite == 'backend'
         run: python tests/e2e/run.py
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.playwright == 'true'
+        if: matrix.suite == 'playwright'
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Run Playwright against the same healthy stack
+      - name: Run Playwright against the local stack
         id: browser
-        if: needs.changes.outputs.playwright == 'true'
+        if: matrix.suite == 'playwright'
         working-directory: frontend
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -281,26 +326,66 @@ jobs:
               raise SystemExit('Missing or skipped browser tests')
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && steps.browser.outcome != 'skipped' && needs.changes.outputs.playwright == 'true'
+        if: always() && steps.browser.outcome != 'skipped' && matrix.suite == 'playwright'
         with:
           name: playwright-${{ github.sha }}
+          overwrite: true
           path: |
             frontend/playwright-report/
             frontend/test-results/
           if-no-files-found: error
           retention-days: 7
-      - name: Check selected suites
+      - uses: grafana/setup-k6-action@v1
+        if: matrix.suite == 'k6'
+        with:
+          k6-version: '1.5.0'
+      - name: Run local k6 with isolated data
+        id: k6
+        if: matrix.suite == 'k6'
+        env:
+          FLOW: ${{ matrix.flow }}
+          PROFILE: ${{ matrix.profile }}
+          IDENTITY_BASE_URL: http://127.0.0.1:8081
+          ORGANIZATION_BASE_URL: http://127.0.0.1:8082
+          DEVICE_BASE_URL: http://127.0.0.1:8083
+          PUBLICATION_BASE_URL: http://127.0.0.1:8084
+        run: |
+          set -euo pipefail
+          script="$PROFILE.js"
+          if [[ "$FLOW" != identity-organization ]]; then
+            script="$FLOW-load.js"
+            user="k6-$(openssl rand -hex 12)"
+            password="$(openssl rand -hex 20)Aa1"
+            echo "::add-mask::$password"
+            jq -n --arg user "$user" --arg password "$password" \
+              '{username:$user,email:($user+"@example.test"),fullName:"CI Load User",password:$password}' |
+              curl -fsS -o /dev/null -H 'Content-Type: application/json' --data-binary @- \
+                "$IDENTITY_BASE_URL/api/v1/identity/register"
+            export "${FLOW^^}_LOAD_USERNAME=$user" "${FLOW^^}_LOAD_PASSWORD=$password" "${FLOW^^}_LOAD_PROFILE=$PROFILE"
+          fi
+          k6 run --summary-export "k6-$FLOW-$PROFILE.json" "tests/load/$script"
+          test -s "k6-$FLOW-$PROFILE.json"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'k6'
+        with:
+          name: k6-local-${{ matrix.flow }}-${{ matrix.profile }}
+          path: k6-*.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Require selected suite
         if: always()
         env:
-          TESTS: ${{ needs.changes.outputs.tests }}
+          SUITE: ${{ matrix.suite }}
           API_RESULT: ${{ steps.api.outcome }}
           BROWSER_RESULT: ${{ steps.browser.outcome }}
+          LOAD_RESULT: ${{ steps.k6.outcome }}
         run: |
-          jq -e --arg api "$API_RESULT" --arg browser "$BROWSER_RESULT" '
-            length > 0 and all(.[];
-              (. == "backend" and $api == "success") or
-              (. == "playwright" and $browser == "success"))
-          ' <<< "$TESTS"
+          case "$SUITE" in
+            backend) test "$API_RESULT" = success ;;
+            playwright) test "$BROWSER_RESULT" = success ;;
+            k6) test "$LOAD_RESULT" = success ;;
+            *) exit 1 ;;
+          esac
       - name: Collect E2E service logs
         if: failure()
         shell: bash
@@ -402,9 +487,12 @@ jobs:
               "backend": bool(json.loads(scope["services"])),
               "frontend": bool(json.loads(scope["frontend_clients"])),
               "terraform": json.loads(scope["terraform"]),
-              "e2e-tests": bool(json.loads(scope["tests"])),
+              "e2e-tests": bool(json.loads(scope["local_jobs"])),
           }
           suites = json.loads(scope["tests"])
+          selected = [job["suite"] for job in json.loads(scope["local_jobs"]) if job["suite"] != "k6"]
+          if selected != suites:
+              raise SystemExit("Missing selected local suites")
           if ("playwright" in suites) != json.loads(scope["playwright"]) or ("backend" in suites) != json.loads(scope["e2e"]):
               raise SystemExit("Inconsistent suite selection")
           if required["frontend"] and jobs["frontend"]["outputs"].get("verified") != "true":
@@ -427,6 +515,9 @@ jobs:
          needs.changes.outputs.legacy_web == 'true')) ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
     needs: [changes, validation]
+    outputs:
+      qa_api: ${{ steps.qa-target.outputs.api }}
+      qa_issuer: ${{ steps.qa-target.outputs.issuer }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -890,42 +981,12 @@ jobs:
             RebootE2E.test_organization_creation_retrieval_and_patch \
             RebootE2E.test_oidc_discovery_and_directory \
             RebootE2E.test_oidc_authenticated_profile_and_memberships
-      - uses: grafana/setup-k6-action@v1
-        id: setup-k6
+      - name: Pass the deployed QA endpoint to advisory load jobs
+        id: qa-target
         if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.RUN_QA_LOAD_TESTS == 'true'
-        continue-on-error: true
-        with:
-          k6-version: '1.5.0'
-      - name: Run k6 smoke, load, and stress against the deployed QA API
-        id: qa-load-tests
-        if: steps.setup-k6.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 18
-        env:
-          OIDC_ISSUER: ${{ env.WEB_OIDC_ISSUER }}
-        shell: bash
         run: |
-          export API_GATEWAY_URL="$VITE_API_BASE_URL"
-          mkdir -p k6-reports
-          result=0
-          printf '\n### QA performance (advisory)\n\n| Profile | Result |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for profile in smoke load stress; do
-            if k6 run --summary-export "k6-reports/$profile.json" "tests/load/$profile.js"; then
-              echo "| $profile | Passed |" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "| $profile | Failed |" >> "$GITHUB_STEP_SUMMARY"
-              result=1
-            fi
-          done
-          exit "$result"
-      - name: Upload k6 summaries
-        if: always() && steps.qa-load-tests.outcome != 'skipped' && steps.qa-load-tests.outcome != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: k6-qa-summary
-          path: k6-reports/*.json
-          if-no-files-found: ignore
+          echo "api=$VITE_API_BASE_URL" >> "$GITHUB_OUTPUT"
+          echo "issuer=$WEB_OIDC_ISSUER" >> "$GITHUB_OUTPUT"
       - name: Record the QA-tested images
         if: env.TARGET_ENV == 'qa' && env.ROLLOUT == 'true' && env.PUBLISH_IDENTITY == 'true' && env.PUBLISH_ORGANIZATION == 'true'
         shell: bash
@@ -945,6 +1006,51 @@ jobs:
           name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa-release.json
           if-no-files-found: error
+
+  qa-load:
+    name: Backend - Load Tests (identity-organization, k6 ${{ matrix.profile }}, AWS QA)
+    needs: aws-ecr-ecs-deploy
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws &&
+      inputs.target_env == 'qa' && inputs.publish_qa_web && inputs.run_qa_load_tests &&
+      needs.aws-ecr-ecs-deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    continue-on-error: true
+    concurrency:
+      group: reboot-qa-k6
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        profile: [smoke, load, stress]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '1.5.0'
+      - name: Run advisory QA profile
+        id: load
+        env:
+          PROFILE: ${{ matrix.profile }}
+          API_GATEWAY_URL: ${{ needs.aws-ecr-ecs-deploy.outputs.qa_api }}
+          OIDC_ISSUER: ${{ needs.aws-ecr-ecs-deploy.outputs.qa_issuer }}
+        run: |
+          test -n "$API_GATEWAY_URL"
+          k6 run --summary-export "$PROFILE.json" "tests/load/$PROFILE.js"
+          test -s "$PROFILE.json"
+      - if: always()
+        run: echo "QA k6 ${{ matrix.profile }} (advisory) — ${{ steps.load.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k6-qa-summary-${{ matrix.profile }}
+          path: ${{ matrix.profile }}.json
+          if-no-files-found: warn
+          overwrite: true
 
   status:
     name: CI status

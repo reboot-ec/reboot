@@ -9,6 +9,7 @@ import com.reboot.identity.repository.RefreshSessionRepository;
 import com.reboot.identity.repository.RoleRepository;
 import com.reboot.identity.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -75,6 +76,59 @@ class IdentityServiceIntegrationTest {
     }
 
     @Test
+    @Tag("functional")
+    void registersLocalUserAndRejectsDuplicateNormalizedEmail() throws Exception {
+        String registration = """
+                {"username":"%s","email":"%s",
+                 "fullName":"New User","password":"new-user-password"}
+                """;
+        mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registration.formatted("new-user", "New-User@example.test")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").isNotEmpty())
+                .andExpect(jsonPath("$.data.email").value("new-user@example.test"))
+                .andExpect(jsonPath("$.data.username").value("new-user"))
+                .andExpect(jsonPath("$.data.roles[0]").value("USER"))
+                .andExpect(jsonPath("$.data.passwordHash").doesNotExist());
+
+        mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registration.formatted("other-user", "new-user@example.test")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("IDENTITY_CONFLICT"));
+    }
+
+    @Test
+    @Tag("functional")
+    void rejectsWrongPasswordWithoutIssuingTokens() throws Exception {
+        mvc.perform(post("/api/v1/identity/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"usernameOrEmail":"qa-user","password":"wrong-password"}
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("INVALID_CREDENTIALS"))
+                .andExpect(jsonPath("$.data").doesNotExist());
+    }
+
+    @Test
+    @Tag("functional")
+    void rejectsInvalidRegistrationAndIncompleteLogin() throws Exception {
+        mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"new-user","email":"invalid","fullName":"New User",
+                                 "password":"new-user-password"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        mvc.perform(post("/api/v1/identity/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"usernameOrEmail":"qa-user"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    @Tag("functional")
     void localCredentialsStillAuthorizeTheExistingProfile() throws Exception {
         mvc.perform(get("/api/v1/identity/me").header("Authorization", "Bearer " + login()))
                 .andExpect(status().isOk())
@@ -83,6 +137,7 @@ class IdentityServiceIntegrationTest {
     }
 
     @Test
+    @Tag("functional")
     void rejectsTheRetiredDirectoryProvider() throws Exception {
         mvc.perform(post("/api/v1/identity/login").contentType(MediaType.APPLICATION_JSON)
                         .content("""

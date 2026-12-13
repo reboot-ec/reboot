@@ -30,6 +30,7 @@ env:
 
 jobs:
   check:
+    name: Frontend - Lint and Typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -52,6 +53,23 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+
+  unit:
+    name: Frontend - Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
       - name: Node tests and LCOV
         run: |
           mkdir -p coverage
@@ -63,15 +81,50 @@ jobs:
           path: frontend/coverage/lcov.info
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
+
+  ui:
+    name: Frontend - UI Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
       - run: npm run test:ui
+
+  native:
+    name: Frontend - Shared Native Assets
+    needs: check
+    if: contains(fromJSON(inputs.clients), 'desktop') || contains(fromJSON(inputs.clients), 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
       - name: Build shared native assets
-        if: contains(fromJSON(inputs.clients), 'desktop') || contains(fromJSON(inputs.clients), 'android')
         env:
           QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
           PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
         run: node ../scripts/ci/frontend.mjs native
       - uses: actions/upload-artifact@v4
-        if: contains(fromJSON(inputs.clients), 'desktop') || contains(fromJSON(inputs.clients), 'android')
         with:
           name: native-${{ inputs.target }}-${{ github.sha }}
           path: frontend/web/dist/
@@ -79,7 +132,12 @@ jobs:
           retention-days: 1
 
   build:
-    needs: check
+    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Desktop Packaging' || 'Android Packaging' }}
+    needs: [check, unit, ui, native]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.unit.result == 'success' &&
+      needs.ui.result == 'success' && (needs.native.result == 'success' ||
+      (inputs.clients == '["web"]' && needs.native.result == 'skipped'))
     outputs:
       web: ${{ steps.done.outputs.web }}
       desktop: ${{ steps.done.outputs.desktop }}
@@ -245,7 +303,7 @@ jobs:
           echo "$CLIENT=true" >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: [check, build]
+    needs: [check, unit, ui, build]
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -258,7 +316,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e --argjson clients "$CLIENTS" '
-            .check.result == "success" and .build.result == "success" and
+            .check.result == "success" and .unit.result == "success" and .ui.result == "success" and .build.result == "success" and
             (.build.outputs as $out | all($clients[]; $out[.] == "true"))
           ' <<< "$RESULTS"
           echo "verified=true" >> "$GITHUB_OUTPUT"
