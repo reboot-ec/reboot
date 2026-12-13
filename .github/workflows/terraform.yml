@@ -9,6 +9,9 @@ on:
       operation:
         type: string
         default: plan
+      selected:
+        type: string
+        default: '[]'
       digests:
         type: string
         default: '{}'
@@ -54,6 +57,7 @@ jobs:
           esac
           case "$GITHUB_EVENT_NAME:$OPERATION" in
             push:plan|workflow_dispatch:plan|workflow_dispatch:apply|workflow_dispatch:initialize) ;;
+            workflow_dispatch:ecr|workflow_dispatch:release) test "$TARGET" = qa ;;
             *) exit 1 ;;
           esac
           cd infrastructure/terraform
@@ -146,6 +150,7 @@ jobs:
         env:
           BACKEND: ${{ needs.bootstrap.outputs.backend }}
           VARIABLES: ${{ secrets.TF_VARS_JSON }}
+          SELECTED: ${{ inputs.selected }}
           DIGESTS: ${{ inputs.digests }}
           PLAN_KEY: ${{ secrets.TF_PLAN_KEY }}
       - uses: actions/upload-artifact@v4
@@ -172,7 +177,7 @@ jobs:
     needs: [bootstrap, plan, review]
     runs-on: ubuntu-latest
     environment: ${{ inputs.target }}
-    if: needs.plan.outputs.changed == 'true' && (inputs.operation == 'apply' || inputs.operation == 'initialize')
+    if: needs.plan.outputs.changed == 'true' && (inputs.operation == 'apply' || inputs.operation == 'initialize' || inputs.operation == 'release' || inputs.operation == 'ecr')
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -193,6 +198,9 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.artifact }}
           path: ${{ runner.temp }}
+      - name: Reject superseded QA release plans
+        if: inputs.operation == 'release' || inputs.operation == 'ecr'
+        run: python3 scripts/ci/release.py current
       - id: run
         run: python3 scripts/ci/terraform.py apply
         env:

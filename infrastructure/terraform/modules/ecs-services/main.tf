@@ -270,6 +270,10 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_tasks" {
 resource "aws_ecs_task_definition" "service" {
   for_each = local.deployable_services
 
+  lifecycle {
+    create_before_destroy = true
+  }
+
   family                   = "${var.project_name}-${var.environment}-${each.key}-service"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"

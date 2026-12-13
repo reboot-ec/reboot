@@ -26,7 +26,9 @@ archive = tmp / "review.zip"
 encrypted = tmp / "review.gpg"
 variables = tmp / "inputs.tfvars.json"
 prefix = f"reboot-{target}-"
-services = {"identity", "organization", "device", "publication"}
+services = set(json.loads(Path(__file__).with_name("services.json").read_text()))
+operation = env["OPERATION"]
+release = operation == "release"
 
 
 def require(ok, message):
@@ -192,39 +194,77 @@ def prepare():
                 "Configure Device and Publication before initialization.")
         config["deploy_ecs"] = False
     config["prepare_cluster"] = True
-    config["image_digests"] = {**pins, **config.get("image_digests", {}), **json.loads(env["DIGESTS"])}
+    incoming = json.loads(env["DIGESTS"])
+    selected = set(json.loads(env["SELECTED"]))
+    config["image_digests"] = {**config.get("image_digests", {}), **incoming, **pins}
+    if release:
+        require(target == "qa" and incoming.keys() == services and selected <= services,
+                "Incomplete release.")
+        require(all(pins.get(s) == incoming[s] for s in services - selected),
+                "Unselected digest changed since release preparation.")
+        config.update(deploy_ecs=True, image_digests=incoming)
+        overrides = config.setdefault("service_overrides", {})
+        require({"device", "publication"} <= overrides.keys(), "Configure all QA services.")
+        for name in services:
+            overrides.setdefault(name, {}).update(enabled=True, image_ready=True, start_stopped=False)
+    if initial:
+        for override in config["service_overrides"].values():
+            override["routes_enabled"] = False
+    targets = ["-target=module.ecs_services.aws_ecr_repository.service",
+               "-target=module.ecs_services.aws_ecr_lifecycle_policy.service"] if operation == "ecr" else []
     variables.write_text(json.dumps(config))
     result = terraform("plan", "-input=false", "-lock-timeout=120s", "-detailed-exitcode",
-                       f"-var-file={variables}", f"-out={plan}")
+                       f"-var-file={variables}", f"-out={plan}", *targets)
     changed = result.returncode == 2
     emit("changed", str(changed).lower())
     report = json.loads(terraform("show", "-json", plan).stdout)
     destructive = rollout = False
     with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
-        print(f"### {target} · {env['GITHUB_SHA']}\n", file=summary)
+        print(f"### {target} - {env['GITHUB_SHA']}\n", file=summary)
         for item in report.get("resource_changes", []):
             actions = item["change"]["actions"]
             if actions == ["no-op"]:
                 continue
-            print(f"- `{item['address']}` · {', '.join(actions)}", file=summary)
-            destructive |= bool({"delete", "forget"} & set(actions))
+            print(f"- `{item['address']}` - {', '.join(actions)}", file=summary)
+            if item["mode"] == "managed":
+                kind = item["type"]
+                if operation == "ecr":
+                    require(kind in {"aws_ecr_repository", "aws_ecr_lifecycle_policy"}
+                            and actions == ["create"], "Only missing ECR resources may be created.")
+                if release and kind in {"aws_ecs_service", "aws_ecs_task_definition"}:
+                    require(item.get("module_address") == "module.ecs_services"
+                            and item.get("index") in selected, "Unexpected ECS change.")
+                    if kind == "aws_ecs_task_definition":
+                        containers = json.loads(item["change"]["after"]["container_definitions"])
+                        name = item["index"]
+                        expected = f"{account}.dkr.ecr.{region}.amazonaws.com/{prefix}{name}-service@{incoming[name]}"
+                        require(len(containers) == 1 and containers[0]["image"] == expected,
+                                "Wrong planned image.")
+                        require(actions in (["create"], ["create", "delete"], ["delete", "create"]),
+                                "Unexpected task revision operation.")
+                        continue
+                destructive |= bool({"delete", "forget"} & set(actions))
             rollout |= item["type"] in {"aws_ecs_service", "aws_ecs_task_definition"}
         for name, change in report.get("output_changes", {}).items():
             if change["actions"] != ["no-op"]:
                 print(f"- Output `{name}`", file=summary)
         if not changed:
             print("No changes.", file=summary)
+    if release:
+        with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+            for name in sorted(services):
+                print(f"- {name} `{incoming[name]}`", file=summary)
     if not changed or env["OPERATION"] == "plan":
         return
     require(not destructive or env["ALLOW_DESTROY"] == "true", "Deletion or replacement denied.")
-    require(not rollout, "ECS rollout disabled during refactor.")
+    require(not rollout or release, "ECS revisions require the QA release workflow.")
     with zipfile.ZipFile(archive, "w") as bundle:
         for path in (plan, lock):
             bundle.write(path, path.name)
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
     crypt()
     emit("checksum", checksum)
-    emit("artifact", f"terraform-{target}-{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}")
+    emit("artifact", f"terraform-{target}-{operation}-{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}")
     with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"\nSHA-256 `{checksum}`", file=summary)
 
@@ -268,7 +308,7 @@ def main():
         fields = {"environment", "ecs_cluster_name", "service_names", "ecs_service_names",
                   "service_task_definition_arns", "service_task_definition_families",
                   "service_ecr_repository_urls", "service_target_group_arns", "service_image_digests",
-                  "service_target_desired_counts", "api_base_url", "web_bucket_name", "web_url"}
+                  "web_https_url", "release_routes", "keycloak_issuer", "service_target_desired_counts", "api_base_url", "web_bucket_name", "web_url"}
         require(values["environment"]["value"] == target, "Unexpected state.")
         emit("deployment", json.dumps({k: v["value"] for k, v in values.items()
                                        if k in fields and not v["sensitive"]}, separators=(",", ":")))

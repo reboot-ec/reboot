@@ -21,10 +21,9 @@ Usa Python 3.12 y Git con historial completo.
   despliegues parciales ni fallos. Esta fase no escribe estas variables.
   Sin un ancestro valido, baseline_valid=false y se enumeran todos los candidatos.
   Las pruebas, Compose local y workflows por si solos no generan artefactos de CD.
-  El job AWS previo conserva sus filtros legacy para QA y la opcion manual.
-  No consume los candidatos nuevos.
+  CD calcula su propio alcance desde el registro persistente de QA.
 
-## Fase 3 · Backend CI
+## Fase 3 - Backend CI
 
 El job backend invoca backend-ci.yml con services en JSON. Cada entrada usa
 un runner independiente con Java 17, Maven Wrapper y JaCoCo 0.8.12.
@@ -45,7 +44,7 @@ del JAR verificado. Conservar la etapa final basada en eclipse-temurin y la
 ruta del JAR al actualizar los Dockerfiles. E2E consume los JAR de la matriz
 y empaqueta los servicios restantes solo para completar el entorno de prueba.
 
-## Fase 4 · Frontend CI
+## Fase 4 - Frontend CI
 
 `frontend-ci.yml` recibe `frontend_clients`, el entorno y la opcion de empaquetado.
 Con Node 24 y npm ci ejecuta lint, typecheck, las pruebas de node:test del
@@ -66,8 +65,7 @@ Definir QA_API_BASE_URL y PROD_API_BASE_URL como origenes HTTPS publicos sin
 puerto ni ruta. Los clientes nativos usan /realms/reboot y reboot-native.
 Web admite las variables publicas VITE_IDENTITY_OIDC_ISSUER,
 VITE_IDENTITY_OIDC_CLIENT_ID y VITE_IDENTITY_OIDC_REDIRECT_URI del flujo actual.
-El artefacto Web de CI no sustituye la compilacion de despliegue que resuelve
-los valores efectivos de Terraform. No incluir secretos en variables VITE_*.
+CD compara el paquete web de CI con los valores de Terraform. No incluir secretos en variables VITE_*.
 
 El job e2e-tests consume tests aunque no haya clientes ni servicios seleccionados.
 Con Playwright ejecuta Chromium sobre Vite local con JWT y los cuatro servicios.
@@ -75,3 +73,32 @@ Los reportes HTML y JUnit incluyen evidencias de fallos (capturas y trazas).
 Usar solo datos sinteticos. Los reportes, LCOV, Web, NSIS, AppImage y APK debug
 se conservan siete dias y el dist intermedio un dia. El control previo al
 despliegue exige resultados de cada suite y de cada cliente seleccionado.
+
+## Fase 6 - CD selectivo QA
+
+En la rama qa, usar CI manual con target_env=qa, deploy_to_aws=true e
+infrastructure=off. CI manual valida los cuatro servicios, sus dependencias
+y clientes. CD solo publica los componentes pendientes. Los pushes no despliegan.
+run_qa_load_tests habilita k6 en QA. Sus umbrales son informativos.
+
+Preparar antes el backend remoto con el flujo initialize si la cuenta es nueva.
+Usar TF_STATE_MODE=remote para CD. Configurar los cuatro servicios en TF_VARS_JSON
+con puertos, rutas, bases, secretos y conteos positivos dentro de la cuota.
+Activar las rutas necesarias para E2E. Proteger qa y qa-terraform-apply con
+revisores y restricciones de rama. Cada plan con cambios requiere aprobacion.
+El primer plan dirigido a ECR solo se usa cuando faltan repositorios.
+Terraform rechaza cambios ECS de servicios fuera de la seleccion. Ante diferencias
+de configuracion no previstas, reconciliar las entradas antes de reintentar.
+
+El bucket privado versionado de Terraform conserva releases/qa/current.json,
+separado del estado. Autorizar lectura, listado de versiones y escritura
+condicional de ese objeto. La primera entrega incluye todo. Las siguientes
+comparan success.commit con el SHA solicitado e incluyen pending aunque se
+haya revertido el cambio. Una rama divergente bloquea la entrega.
+El manifiesto se archiva antes de sustituir success y retirar pending.
+
+Ante expiracion de la sesion, renovar las tres credenciales temporales y
+reintentar los jobs fallidos mientras existan artefactos y el plan siga vigente.
+Si otra entrega tomo el control, el plan quedo obsoleto o faltan artefactos,
+iniciar una nueva entrega manual desde qa. No borrar el registro ni el estado.
+No hay rollback automatico. Comprobar la revision en ejecucion si falla el apply.

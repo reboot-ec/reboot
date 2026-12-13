@@ -131,6 +131,10 @@ jobs:
         with:
           context: ./runtime
           tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=${{ matrix.service }}
           load: true
           push: false
           cache-from: type=gha,scope=backend-${{ matrix.service }}
