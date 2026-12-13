@@ -44,6 +44,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(select(["backend/device-service/src/test/a"], ci=False)["services"], [])
 
     def test_terraform(self):
+        topics = ["infrastructure/terraform/modules/kafka/create-topics.sh"]
+        self.assertEqual(select(topics)["services"], ["device", "publication"])
+        self.assertEqual(select(topics, ci=False)["services"], [])
         for target in ENVIRONMENTS:
             paths = [f"infrastructure/terraform/environments/{target}/main.tf"]
             self.assertEqual(select(paths)["terraform_envs"], [target])

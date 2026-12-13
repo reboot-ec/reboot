@@ -23,3 +23,24 @@ Usa Python 3.12 y Git con historial completo.
   Las pruebas, Compose local y workflows por si solos no generan artefactos de CD.
   El job AWS previo conserva sus filtros legacy para QA y la opcion manual.
   No consume los candidatos nuevos.
+
+## Fase 3 · Backend CI
+
+El job backend invoca backend-ci.yml con services en JSON. Cada entrada usa
+un runner independiente con Java 17, Maven Wrapper y JaCoCo 0.8.12.
+Identity y Organization usan H2 con Surefire para sus integraciones.
+Device y Publication usan PostgreSQL, Kafka y Failsafe. El catalogo declara
+las suites obligatorias. Una suite omitida o cobertura ausente bloquea CI.
+
+Los artefactos por servicio son los XML de pruebas y cobertura, el JAR y
+backend-image-<servicio>-<sha>. Este ultimo contiene image.tar.gz (docker save),
+tag, image-id y SHA256SUMS. Los JAR y las imagenes se conservan siete dias.
+Para reutilizar una imagen en una fase posterior, descargar el artefacto de
+la ejecucion validada del mismo SHA, comprobar sha256sum -c SHA256SUMS,
+cargarlo con docker load -i image.tar.gz y cotejar la etiqueta y el ID.
+El despliegue existente aun no consume estos artefactos.
+
+El contexto temporal sustituye la etapa Maven del Dockerfile por una copia
+del JAR verificado. Conservar la etapa final basada en eclipse-temurin y la
+ruta del JAR al actualizar los Dockerfiles. E2E consume los JAR de la matriz
+y empaqueta los servicios restantes solo para completar el entorno de prueba.

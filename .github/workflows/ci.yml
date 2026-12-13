@@ -122,181 +122,25 @@ jobs:
               - 'frontend/web/**'
               - 'frontend/packages/**'
 
-  identity:
-    name: Identity Service
+  backend:
     needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.identity == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Test and package Identity with Maven
-        run: bash ./mvnw -B -ntp -pl backend/identity-service -am verify
-      - name: Upload test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: identity-test-reports
-          path: |
-            backend/identity-service/target/surefire-reports/
-            backend/identity-service/target/failsafe-reports/
-          if-no-files-found: warn
-
-  organization:
-    name: Organization Service
-    needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.organization == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Test and package Organization with Maven
-        run: bash ./mvnw -B -ntp -pl backend/organization-service -am verify
-      - name: Upload test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: organization-test-reports
-          path: |
-            backend/organization-service/target/surefire-reports/
-            backend/organization-service/target/failsafe-reports/
-          if-no-files-found: warn
-
-  device:
-    name: Device Service
-    needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.device == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Prepare isolated PostgreSQL
-        run: |
-          set -euo pipefail
-          device_password=$(openssl rand -hex 32)
-          device_admin_password=$(openssl rand -hex 32)
-          echo "::add-mask::$device_password"
-          echo "::add-mask::$device_admin_password"
-          export DEVICE_DB_PASSWORD="$device_password"
-          export DEVICE_DB_ADMIN_PASSWORD="$device_admin_password"
-          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
-            -f infrastructure/docker/compose.device.yml config --quiet
-          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
-            -f infrastructure/docker/compose.device.yml up -d --wait device-db
-          {
-            echo 'DEVICE_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
-            echo 'DEVICE_TEST_DB_USER=device_user'
-            echo "DEVICE_TEST_DB_PASSWORD=$device_password"
-          } >> "$GITHUB_ENV"
-      - name: Start Kafka for outbox integration
-        run: |
-          docker compose --env-file .env.example -f infrastructure/docker/compose.yml \
-            up -d --wait kafka kafka-topics
-          echo 'DEVICE_TEST_KAFKA=127.0.0.1:9092' >> "$GITHUB_ENV"
-      - name: Test and package Device with Maven
-        run: bash ./mvnw -B -ntp -pl backend/device-service -am verify
-      - name: Build Device image
-        run: |
-          docker build -t reboot-device-ci -f backend/device-service/Dockerfile .
-          docker run --rm --entrypoint /bin/sh reboot-device-ci -c 'test -r /app/rds/global-bundle.pem'
-      - name: Upload test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: device-test-reports
-          path: backend/device-service/target/failsafe-reports/
-          if-no-files-found: warn
-
-  publication:
-    name: Publication Service
-    needs: changes
-    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.publication == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Prepare isolated PostgreSQL and Kafka topics
-        run: |
-          set -euo pipefail
-          publication_password=$(openssl rand -hex 32)
-          publication_admin_password=$(openssl rand -hex 32)
-          jwt_secret=$(openssl rand -hex 32)
-          echo "::add-mask::$publication_password"
-          echo "::add-mask::$publication_admin_password"
-          echo "::add-mask::$jwt_secret"
-          export PUBLICATION_DB_PASSWORD="$publication_password"
-          export PUBLICATION_DB_ADMIN_PASSWORD="$publication_admin_password"
-          export JWT_SECRET="$jwt_secret"
-          compose=(docker compose --env-file .env.example -f infrastructure/docker/compose.yml
-            -f infrastructure/docker/compose.publication.yml)
-          "${compose[@]}" config --quiet
-          "${compose[@]}" up -d --wait publication-db kafka
-          "${compose[@]}" run --rm --no-deps kafka-topics
-          {
-            echo 'PUBLICATION_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:5435/publication_db?sslmode=disable'
-            echo 'PUBLICATION_TEST_DB_USER=publication_user'
-            echo "PUBLICATION_TEST_DB_PASSWORD=$publication_password"
-            echo 'PUBLICATION_TEST_KAFKA=127.0.0.1:9092'
-          } >> "$GITHUB_ENV"
-      - name: Test and package Publication with Maven
-        run: bash ./mvnw -B -ntp -pl backend/publication-service -am verify
-      - name: Require both Publication integration suites to run
-        run: |
-          for suite in PublicationPersistenceIT PublicationMessagingIT; do
-            report="backend/publication-service/target/failsafe-reports/TEST-com.reboot.publication.$suite.xml"
-            grep -E '<testsuite .*tests="[1-9][0-9]*"' "$report"
-            grep -E '<testsuite .*skipped="0"' "$report"
-          done
-      - name: Build Publication image
-        run: docker build -t reboot-publication-ci -f backend/publication-service/Dockerfile .
-      - name: Upload test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: publication-test-reports
-          path: |
-            backend/publication-service/target/surefire-reports/
-            backend/publication-service/target/failsafe-reports/
-          if-no-files-found: error
+    if: needs.changes.outputs.services != '[]'
+    uses: ./.github/workflows/backend-ci.yml
+    with:
+      services: ${{ needs.changes.outputs.services }}
 
   e2e-tests:
     name: Backend end-to-end tests
-    needs: changes
+    needs: [changes, backend]
     if: >-
-      needs.changes.outputs.all == 'true' ||
-      needs.changes.outputs.identity == 'true' ||
-      needs.changes.outputs.organization == 'true' ||
-      needs.changes.outputs.device == 'true' ||
-      needs.changes.outputs.publication == 'true' ||
-      needs.changes.outputs.e2e == 'true'
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.changes.outputs.e2e == 'true' &&
+      (needs.backend.result == 'success' ||
+       (needs.changes.outputs.services == '[]' && needs.backend.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:scripts/ci/e2e.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -309,6 +153,26 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.services != '[]'
+        with:
+          pattern: backend-jar-*-${{ github.sha }}
+          path: e2e-jars
+          merge-multiple: true
+      - name: Package only unselected E2E dependencies
+        env:
+          SELECTED: ${{ needs.changes.outputs.services }}
+        run: |
+          set -euo pipefail
+          mkdir -p e2e-jars
+          while read -r service module; do
+            jar="$service-service-1.0.0-SNAPSHOT.jar"
+            if ! jq -e --arg s "$service" 'index($s) != null' <<< "$SELECTED" >/dev/null; then
+              bash ./mvnw -B -ntp -pl "$module" -am -DskipTests package
+              cp "$module/target/$jar" e2e-jars/
+            fi
+            test -s "e2e-jars/$jar"
+          done < <(jq -r 'to_entries[] | [.key, .value.module] | @tsv' scripts/ci/services.json)
       - name: Configure temporary Compose credentials
         shell: bash
         run: |
@@ -358,17 +222,15 @@ jobs:
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
         run: |
-          docker compose up -d --build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
+          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
           docker compose run --rm --no-deps kafka-topics
-      - name: Package Device and Publication for E2E
-        run: bash ./mvnw -B -ntp -pl backend/device-service,backend/publication-service -am -DskipTests package
       - name: Start Device Service on the runner
         shell: bash
         run: |
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
           export SPRING_DATASOURCE_USERNAME=device_user
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
-          nohup java -jar backend/device-service/target/device-service-1.0.0-SNAPSHOT.jar \
+          nohup java -jar e2e-jars/device-service-1.0.0-SNAPSHOT.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/device-service.pid"
       - name: Start Publication Service on the runner
@@ -380,7 +242,7 @@ jobs:
           export PUBLICATION_IDENTITY_BASE_URL=http://127.0.0.1:8081
           export PUBLICATION_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
           export PUBLICATION_DEVICE_BASE_URL=http://127.0.0.1:8083
-          nohup java -jar backend/publication-service/target/publication-service-1.0.0-SNAPSHOT.jar \
+          nohup java -jar e2e-jars/publication-service-1.0.0-SNAPSHOT.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
       - name: Wait for all services to report healthy
@@ -620,16 +482,45 @@ jobs:
           done
           exit "$status"
 
+  validation:
+    name: Required CI checks
+    needs: [changes, backend, frontend, terraform, e2e-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject missing validations and unexpected skips
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          scope = jobs["changes"]["outputs"]
+          required = {
+              "changes": True,
+              "backend": bool(json.loads(scope["services"])),
+              "frontend": bool(json.loads(scope["frontend_clients"])),
+              "terraform": json.loads(scope["terraform"]),
+              "e2e-tests": json.loads(scope["e2e"]),
+          }
+          for job, selected in required.items():
+              expected = "success" if selected else "skipped"
+              result = jobs[job]["result"]
+              print(f"{job} expected {expected}, got {result}", flush=True)
+              if result != expected:
+                  raise SystemExit(1)
+          PY
+
   aws-ecr-ecs-deploy:
     name: Deploy to ${{ github.event_name == 'push' && 'qa' || inputs.target_env }}
     if: >-
-      !cancelled() && !failure() && needs.changes.result == 'success' &&
+      !cancelled() && needs.validation.result == 'success' && needs.changes.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/qa' &&
         (needs.changes.outputs.legacy_identity == 'true' ||
          needs.changes.outputs.legacy_organization == 'true' ||
          needs.changes.outputs.legacy_web == 'true')) ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws == true))
-    needs: [changes, identity, organization, device, publication, frontend, terraform, e2e-tests]
+    needs: [changes, validation]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1152,16 +1043,14 @@ jobs:
   status:
     name: CI status
     if: always()
-    needs: [changes, identity, organization, device, publication, frontend, terraform, e2e-tests, aws-ecr-ecs-deploy]
+    needs: [changes, backend, frontend, terraform, e2e-tests, validation, aws-ecr-ecs-deploy]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
         env:
           CHANGES: ${{ needs.changes.result }}
-          IDENTITY: ${{ needs.identity.result }}
-          ORGANIZATION: ${{ needs.organization.result }}
-          DEVICE: ${{ needs.device.result }}
-          PUBLICATION: ${{ needs.publication.result }}
+          BACKEND: ${{ needs.backend.result }}
+          VALIDATION: ${{ needs.validation.result }}
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
@@ -1174,11 +1063,11 @@ jobs:
             echo '| Job | Result |'
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for job in CHANGES IDENTITY ORGANIZATION DEVICE PUBLICATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
+          for job in CHANGES BACKEND VALIDATION FRONTEND TERRAFORM E2E AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|IDENTITY:skipped|ORGANIZATION:skipped|DEVICE:skipped|PUBLICATION:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
+              *:success|BACKEND:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."

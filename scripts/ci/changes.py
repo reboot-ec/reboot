@@ -60,6 +60,8 @@ def select(paths, *, ci=True):
                     f"infrastructure/docker/{k}-db/", f"infrastructure/docker/compose.{k}."))), None)
                 services.update([local] if local else CATALOG)
         elif path.startswith("infrastructure/terraform/"):
+            if ci and path == "infrastructure/terraform/modules/kafka/create-topics.sh":
+                services.update(k for k, v in CATALOG.items() if v.get("kafka"))
             target = next((e for e in ENVIRONMENTS if path.startswith(
                 f"infrastructure/terraform/environments/{e}/")), None)
             environments.update([target] if target else ENVIRONMENTS)
