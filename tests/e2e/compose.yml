@@ -17,6 +17,7 @@ services:
       - "127.0.0.1:8081:8081"
     networks:
       - identity-network
+      - services-network
 
   organization-service:
     build:
@@ -34,6 +35,7 @@ services:
       - "127.0.0.1:8082:8082"
     networks:
       - organization-network
+      - services-network
 
 # Publish only the HTTP ports to the host, including on Docker Desktop.
 networks:

@@ -129,6 +129,9 @@ volumes:
 # ==========================================
 
 networks:
+  services-network:
+    driver: bridge
+
   kafka-host:
     driver: bridge
 

@@ -25,9 +25,10 @@ public class DeviceAccessClient {
     private final RestClient organization;
 
     public DeviceAccessClient(@Value("${device.identity-url:}") String identityUrl,
-                              @Value("${device.organization-url:}") String organizationUrl) {
-        identity = client(identityUrl);
-        organization = client(organizationUrl);
+                              @Value("${device.organization-url:}") String organizationUrl,
+                              @Value("${device.allow-local-docker-http:false}") boolean allowLocalDockerHttp) {
+        identity = client(identityUrl, allowLocalDockerHttp, "http://identity-service:8081");
+        organization = client(organizationUrl, allowLocalDockerHttp, "http://organization-service:8082");
     }
 
     public Profile profile(String token) {
@@ -100,16 +101,17 @@ public class DeviceAccessClient {
         }
     }
 
-    private static RestClient client(String value) {
+    private static RestClient client(String value, boolean allowLocalDockerHttp, String dockerOrigin) {
         if (value.isBlank()) {
             return null;
         }
         URI origin = URI.create(value);
         boolean loopback = "localhost".equals(origin.getHost()) || "127.0.0.1".equals(origin.getHost());
+        boolean localDocker = allowLocalDockerHttp && dockerOrigin.equals(value);
         if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
                 || origin.getFragment() != null || !(origin.getPath().isEmpty() || "/".equals(origin.getPath()))
-                || !("https".equals(origin.getScheme()) || (loopback && "http".equals(origin.getScheme())))) {
-            throw new IllegalArgumentException("Service URL must be an HTTPS origin or a loopback HTTP origin.");
+                || !("https".equals(origin.getScheme()) || ((loopback || localDocker) && "http".equals(origin.getScheme())))) {
+            throw new IllegalArgumentException("Service URL must use HTTPS or an authorized local HTTP origin.");
         }
 
         var requests = new SimpleClientHttpRequestFactory() {
