@@ -427,7 +427,7 @@ jobs:
           exit "$status"
 
   validation:
-    name: Required CI checks
+    name: Required Validation
     needs: [changes, backend, frontend, terraform, e2e-tests]
     if: always()
     runs-on: ubuntu-latest

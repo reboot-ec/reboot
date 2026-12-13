@@ -10,71 +10,93 @@ permissions:
   contents: read
 
 jobs:
-  tests:
-    name: Backend - ${{ matrix.category }} Tests (${{ matrix.service }})
+  unit:
+    name: Backend - Unit Tests
     if: inputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        service: ${{ fromJSON(inputs.services) }}
-        category: [Unit, Functional, Integration]
     env:
-      CATEGORY: ${{ matrix.category }}
-      SERVICE: ${{ matrix.service }}
+      CATEGORY: Unit
+      SERVICES: ${{ inputs.services }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Resolve service
-        run: python3 -B scripts/ci/backend.py configure
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-          cache-dependency-path: |
-            pom.xml
-            ${{ env.MODULE }}/pom.xml
-      - name: Run selected Maven suite
+      - name: Run unit tests for selected services
         run: bash scripts/ci/backend.sh
-      - name: Remove process properties and logs from XML reports
-        if: always() && env.MODULE != ''
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          for path in list(Path(os.environ["MODULE"]).glob("target/*-reports/TEST-*.xml")):
-              tree = ET.parse(path)
-              for elem in tree.iter():
-                  for child in list(elem):
-                      if child.tag in ("properties", "system-err", "system-out"):
-                          elem.remove(child)
-                      elif child.tag in ("error", "failure"):
-                          child.attrib.pop("message", None)
-                          child.text = None
-              tree.write(path, encoding="utf-8", xml_declaration=True)
-              # Tagged methods share a class with integration tests. Preserve both XML files.
-              if os.environ["CATEGORY"] == "Functional":
-                  path.rename(path.with_name("TEST-functional-" + path.name[5:]))
-          PY
-        id: sanitize
       - uses: actions/upload-artifact@v4
-        if: always() && steps.sanitize.outcome == 'success'
+        if: always()
         with:
-          name: suite-${{ matrix.service }}-${{ matrix.category }}-reports
-          path: |
-            ${{ env.MODULE }}/target/surefire-reports/TEST-*.xml
-            ${{ env.MODULE }}/target/failsafe-reports/TEST-*.xml
-            ${{ env.MODULE }}/target/${{ matrix.category }}.exec
+          name: suite-Unit-reports
+          path: backend-evidence/
           if-no-files-found: error
+          retention-days: 7
           overwrite: true
 
-  verify:
+  functional:
+    name: Backend - Functional Tests
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CATEGORY: Functional
+      SERVICES: ${{ inputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run functional tests for selected services
+        run: bash scripts/ci/backend.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-Functional-reports
+          path: backend-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  integration:
+    name: Backend - Integration Tests
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CATEGORY: Integration
+      SERVICES: ${{ inputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run integration tests for selected services
+        run: bash scripts/ci/backend.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-Integration-reports
+          path: backend-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  package:
     name: Backend - Package and Docker Build (${{ matrix.service }})
-    needs: tests
+    needs: [unit, functional, integration]
     if: inputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -98,22 +120,31 @@ jobs:
           cache: maven
           cache-dependency-path: |
             pom.xml
-            ${{ env.MODULE }}/pom.xml
+            backend/**/pom.xml
       - uses: actions/download-artifact@v4
         with:
-          pattern: suite-${{ matrix.service }}-*-reports
-          path: ${{ env.MODULE }}/target
-          merge-multiple: true
+          pattern: suite-*-reports
+          path: backend-evidence
+          merge-multiple: false
       - name: Package without repeating tests and combine JaCoCo execution streams
+        shell: bash
         run: |
           set -euo pipefail
-          cd "$MODULE/target"
+          target="$MODULE/target"
+          mkdir -p "$target"
           for suite in Unit Functional Integration; do
-            test -s "$suite.exec"
-            cat "$suite.exec" >> jacoco.exec
+            evidence="backend-evidence/suite-$suite-reports/$SERVICE/target"
+            test -d "$evidence"
+            test -s "$evidence/$suite.exec"
+            test -s "$evidence/site/jacoco/$suite/jacoco.xml"
+            cp -a "$evidence/." "$target/"
           done
-          cd ../..
-          bash ./mvnw -B -ntp -pl "$MODULE" -am -DskipTests verify org.jacoco:jacoco-maven-plugin:0.8.12:report
+          : > "$target/jacoco.exec"
+          for suite in Unit Functional Integration; do
+            cat "$target/$suite.exec" >> "$target/jacoco.exec"
+          done
+          bash ./mvnw -B -ntp -pl "$MODULE" -am -DskipTests verify \
+            org.jacoco:jacoco-maven-plugin:0.8.12:report
       - name: Require complete test evidence and stage the verified JAR
         run: python3 -B scripts/ci/backend.py verify
       - uses: actions/upload-artifact@v4

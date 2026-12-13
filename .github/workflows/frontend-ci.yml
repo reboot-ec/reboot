@@ -79,6 +79,8 @@ jobs:
           mkdir -p coverage
           npm run test:coverage
           grep -Eq '^LH:[1-9]' coverage/lcov.info
+      - name: Web UI unit tests
+        run: npm run test:ui
       - uses: actions/upload-artifact@v4
         with:
           name: frontend-lcov-${{ github.sha }}
@@ -86,24 +88,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
-
-  ui:
-    name: Frontend - UI Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - run: npm run test:ui
 
   native:
     name: Frontend - Shared Native Assets
@@ -136,11 +120,11 @@ jobs:
           retention-days: 1
 
   build:
-    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Electron Desktop Packaging' || 'Android Packaging' }}
-    needs: [check, unit, ui, native]
+    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Desktop Packaging' || 'Android Packaging' }}
+    needs: [check, unit, native]
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.unit.result == 'success' &&
-      needs.ui.result == 'success' && (needs.native.result == 'success' ||
+      (needs.native.result == 'success' ||
       (inputs.clients == '["web"]' && needs.native.result == 'skipped'))
     outputs:
       web: ${{ steps.done.outputs.web }}
@@ -311,7 +295,7 @@ jobs:
           echo "$CLIENT=true" >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: [check, unit, ui, build]
+    needs: [check, unit, build]
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -324,7 +308,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e --argjson clients "$CLIENTS" '
-            .check.result == "success" and .unit.result == "success" and .ui.result == "success" and .build.result == "success" and
+            .check.result == "success" and .unit.result == "success" and .build.result == "success" and
             (.build.outputs as $out | all($clients[]; $out[.] == "true"))
           ' <<< "$RESULTS"
           echo "verified=true" >> "$GITHUB_OUTPUT"

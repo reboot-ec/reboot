@@ -49,15 +49,30 @@ def runtime(module, context):
 
 
 if __name__ == "__main__":
-    service = os.environ["SERVICE"]
-    item = CATALOG[service]
-    module = Path(item["module"])
-    if sys.argv[1] == "configure":
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf8") as env:
-            print(f"MODULE={module}", f"POSTGRES_PORT={item.get('postgresPort', '')}",
-                  f"KAFKA={str(item.get('kafka', False)).lower()}", sep="\n", file=env)
-    elif sys.argv[1] == "verify":
-        check_reports(module / "target", item["integration"])
-        runtime(module, Path("runtime"))
+    operation = sys.argv[1]
+    if operation == "selected":
+        selected = json.loads(os.environ["SERVICES"])
+        if (not isinstance(selected, list) or not selected or
+                any(not isinstance(name, str) for name in selected) or
+                len(selected) != len(set(selected))):
+            raise ValueError("SERVICES must be a non-empty list without duplicates")
+        unknown = set(selected) - CATALOG.keys()
+        if unknown:
+            raise ValueError(f"Unknown services: {sorted(unknown)}")
+        for name, item in CATALOG.items():
+            if name in selected:
+                print(name, item["module"], item.get("postgresPort", ""),
+                      str(item.get("kafka", False)).lower(), sep="\t")
+    elif operation in ("configure", "verify"):
+        service = os.environ["SERVICE"]
+        item = CATALOG[service]
+        module = Path(item["module"])
+        if operation == "configure":
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf8") as env:
+                print(f"MODULE={module}", f"POSTGRES_PORT={item.get('postgresPort', '')}",
+                      f"KAFKA={str(item.get('kafka', False)).lower()}", sep="\n", file=env)
+        else:
+            check_reports(module / "target", item["integration"])
+            runtime(module, Path("runtime"))
     else:
         raise ValueError("Unexpected backend operation")

@@ -25,11 +25,21 @@ Usa Python 3.12 y Git con historial completo.
 
 ## Fase 3 - Backend CI
 
-El job backend invoca backend-ci.yml con services en JSON. Cada entrada usa
-un runner independiente con Java 17, Maven Wrapper y JaCoCo 0.8.12.
-Identity y Organization usan H2 con Surefire para sus integraciones.
-Device y Publication usan PostgreSQL, Kafka y Failsafe. El catalogo declara
-las suites obligatorias. Una suite omitida o cobertura ausente bloquea CI.
+El job backend invoca backend-ci.yml con services en JSON. Unit, Functional e
+Integration son jobs independientes que recorren dinamicamente los servicios
+seleccionados en services.json; cada categoria puede ejecutarse en paralelo y
+cada servicio aparece identificado en los logs. Cada job usa Java 17, el
+Maven Wrapper desde la raiz y JaCoCo 0.8.12. Identity y Organization usan H2
+con Surefire para sus integraciones. Device y Publication usan PostgreSQL,
+Kafka y Failsafe. Las credenciales y los proyectos Compose son efimeros y
+aislados por servicio, ejecucion y categoria.
+
+Cada artefacto suite-<categoria>-reports conserva JUnit y los datos y XML
+JaCoCo independientes por servicio y categoria. El empaquetado espera las tres
+categorias, verifica la evidencia, combina la cobertura y compila sin repetir
+pruebas. Solo el empaquetado conserva matriz por servicio para publicar los
+JAR y las imagenes individuales que consume CD. Los nombres backend-jar-<servicio>-<sha>
+y backend-image-<servicio>-<sha> no cambian.
 
 Los artefactos por servicio son los XML de pruebas y cobertura, el JAR y
 backend-image-<servicio>-<sha>. Este ultimo contiene image.tar.gz (docker save),
@@ -67,7 +77,7 @@ Web admite las variables publicas VITE_IDENTITY_OIDC_ISSUER,
 VITE_IDENTITY_OIDC_CLIENT_ID y VITE_IDENTITY_OIDC_REDIRECT_URI del flujo actual.
 CD compara el paquete web de CI con los valores de Terraform. No incluir secretos en variables VITE_*.
 
-El job e2e-tests consume tests aunque no haya clientes ni servicios seleccionados.
+Los jobs e2e-tests consumen tests aunque no haya clientes ni servicios seleccionados.
 Con Playwright ejecuta Chromium sobre Vite local con JWT y los cuatro servicios.
 Los reportes HTML y JUnit incluyen evidencias de fallos (capturas y trazas).
 Usar solo datos sinteticos. Los reportes, LCOV, Web, NSIS, AppImage y APK debug

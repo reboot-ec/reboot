@@ -43,7 +43,7 @@ def verify_qa():
     jobs = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
         f"repos/{repository}/actions/runs/{number}/attempts/{qa['attempt']}/jobs?per_page=100"]))
     passed = {j["name"] for page in jobs for j in page["jobs"] if j["conclusion"] == "success"}
-    require("Required CI checks" in passed and
+    require("Required Validation" in passed and
             any(name.endswith("QA manifest SHA256 " + digest) for name in passed),
             "Missing independent QA evidence. Run a fresh QA release.")
     required = "scope resolve apply stable health qa required_ci backend_e2e playwright".split()
