@@ -18,6 +18,9 @@ bucket = env["BUCKET"]
 key = env["STATE_KEY"]
 mode = env["STATE_MODE"]
 initial = env["OPERATION"] == "initialize"
+if target == "prod" and env["OPERATION"] in ("ecr", "release") and mode == "new":
+    # The promotion initialized the backend earlier in this dispatch.
+    mode = "remote"
 root = Path("infrastructure/terraform/environments") / target
 tmp = Path(env["RUNNER_TEMP"])
 plan = tmp / "review.tfplan"
@@ -198,15 +201,19 @@ def prepare():
     selected = set(json.loads(env["SELECTED"]))
     config["image_digests"] = {**config.get("image_digests", {}), **incoming, **pins}
     if release:
-        require(target == "qa" and incoming.keys() == services and selected <= services,
+        require(incoming.keys() == services and selected <= services,
                 "Incomplete release.")
         require(all(pins.get(s) == incoming[s] for s in services - selected),
                 "Unselected digest changed since release preparation.")
         config.update(deploy_ecs=True, image_digests=incoming)
         overrides = config.setdefault("service_overrides", {})
-        require({"device", "publication"} <= overrides.keys(), "Configure all QA services.")
+        require({"device", "publication"} <= overrides.keys(), "Configure all services.")
         for name in services:
             overrides.setdefault(name, {}).update(enabled=True, image_ready=True, start_stopped=False)
+            if target == "prod":
+                overrides[name]["routes_enabled"] = True
+                require(overrides[name].get("desired_count", config.get("ecs_desired_count", 2)) > 0,
+                        "Set positive PROD capacity.")
     if initial:
         for override in config["service_overrides"].values():
             override["routes_enabled"] = False
@@ -218,6 +225,9 @@ def prepare():
     changed = result.returncode == 2
     emit("changed", str(changed).lower())
     report = json.loads(terraform("show", "-json", plan).stdout)
+    revised = {item.get("index") for item in report.get("resource_changes", [])
+               if item.get("module_address") == "module.ecs_services"
+               and item["type"] == "aws_ecs_task_definition" and "create" in item["change"]["actions"]}
     destructive = rollout = False
     with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"### {target} - {env['GITHUB_SHA']}\n", file=summary)
@@ -232,8 +242,22 @@ def prepare():
                     require(kind in {"aws_ecr_repository", "aws_ecr_lifecycle_policy"}
                             and actions == ["create"], "Only missing ECR resources may be created.")
                 if release and kind in {"aws_ecs_service", "aws_ecs_task_definition"}:
+                    name = item.get("index")
                     require(item.get("module_address") == "module.ecs_services"
-                            and item.get("index") in selected, "Unexpected ECS change.")
+                            and name in services, "Unexpected ECS resource.")
+                    if name not in selected:
+                        # A reviewed PROD configuration change can require a revision
+                        # even when its previously verified image is unchanged.
+                        before, after = item["change"]["before"], item["change"]["after"]
+                        require(target == "prod" and before and after and pins.get(name) == incoming[name],
+                                "Unexpected ECS change.")
+                        if kind == "aws_ecs_service":
+                            require(actions == ["update"] and (before["desired_count"] != after["desired_count"]
+                                    or name in revised), "Unexpected service update.")
+                        else:
+                            require(any(before.get(k) != after.get(k) for k in
+                                    ("container_definitions", "cpu", "memory", "execution_role_arn", "task_role_arn")),
+                                    "Unnecessary task replacement.")
                     if kind == "aws_ecs_task_definition":
                         containers = json.loads(item["change"]["after"]["container_definitions"])
                         name = item["index"]
@@ -257,7 +281,7 @@ def prepare():
     if not changed or env["OPERATION"] == "plan":
         return
     require(not destructive or env["ALLOW_DESTROY"] == "true", "Deletion or replacement denied.")
-    require(not rollout or release, "ECS revisions require the QA release workflow.")
+    require(not rollout or release, "ECS revisions require the release workflow.")
     with zipfile.ZipFile(archive, "w") as bundle:
         for path in (plan, lock):
             bundle.write(path, path.name)
@@ -273,7 +297,8 @@ def main():
     require(target in {"qa", "prod"} and region == "us-east-1" and
             not list(root.glob("*.tfstate*")) and not (root / ".terraform").exists() and
             re.fullmatch(r"\d{12}", account) and bucket and key and
-            key != "bootstrap/terraform.tfstate" and
+            key != "bootstrap/terraform.tfstate" and not key.startswith("releases/") and
+            (target != "prod" or key == "prod/terraform.tfstate") and
             not key.startswith(("prod/" if target == "qa" else "qa/")) and
             mode == ("new" if initial else "remote"), "Check backend settings and migration status.")
     require(all(env[k] for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))

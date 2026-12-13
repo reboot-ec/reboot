@@ -15,7 +15,8 @@ run = env["GITHUB_RUN_ID"]
 attempt = env["GITHUB_RUN_ATTEMPT"]
 account = env["ACCOUNT"]
 bucket = env["BUCKET"]
-key = "releases/qa/current.json"
+target = env.get("TARGET", "qa")
+key = f"releases/{target}/current.json"
 registry = f"{account}.dkr.ecr.us-east-1.amazonaws.com"
 services = set(CATALOG)
 deployment = json.loads(env.get("DEPLOYMENT") or "{}")
@@ -63,7 +64,7 @@ def save(data, condition):
 
 
 def repo(name):
-    return f"reboot-qa-{name}-service"
+    return f"reboot-{target}-{name}-service"
 
 
 def prepare():
@@ -157,7 +158,7 @@ def stable():
     pins = json.loads(env["PINS"])
     cluster = deployment["ecs_cluster_name"]
     names = deployment["service_names"]
-    require(deployment["environment"] == "qa" and names.keys() == services and
+    require(deployment["environment"] == target and names.keys() == services and
             deployment["service_image_digests"] == pins, "Unexpected Terraform outputs.")
     args = ["--cluster", cluster, "--services", *names.values()]
     aws("ecs", "wait", "services-stable", *args)
@@ -182,6 +183,9 @@ def health():
     origin = deployment["api_base_url"].rstrip("/")
     require(re.fullmatch(r"https://[A-Za-z0-9.-]+", origin), "Invalid API Gateway origin.")
     routes = deployment["release_routes"]
+    if target == "prod":
+        require(routes.keys() == services and len(set(routes.values())) == len(services),
+                "Four distinct PROD routes required.")
     require({"identity", "organization"} <= routes.keys(), "Missing API routes.")
     for name in services:
         group = deployment["service_target_group_arns"][name]
@@ -198,14 +202,15 @@ def health():
 def current_release():
     current, condition = journal()
     pending = current["pending"]
-    require((pending["run"], pending["commit"]) == (run, sha),
+    require((pending["run"], pending["commit"]) == (run, sha)
+            and (target == "qa" or pending["attempt"] == attempt),
             "Superseded attempt. Start a new manual release.")
     return condition
 
 
 def finish():
-    condition = current_release()
     release = json.loads(Path("release.json").read_text())
+    condition = current_release()
     save({"success": release}, condition)
 
 

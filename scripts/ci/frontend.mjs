@@ -14,7 +14,13 @@ const release = BUILD_CLIENT_ARTIFACTS === 'true';
 const native = action !== 'web';
 const variable = TARGET.toUpperCase() + '_API_BASE_URL';
 const origin = release ? process.env[variable]?.trim().replace(/\/$/, '') : '';
-const issuer = !release ? '' : native ? origin + '/realms/reboot' : WEB_ISSUER || '';
+const production = JSON.parse(process.env.PRODUCTION_CONFIG || '{}');
+if (production.api_base_url) {
+  assert(release && TARGET === 'prod' && production.api_base_url === origin);
+  assert(!production.keycloak_issuer || production.keycloak_issuer === origin + '/realms/reboot');
+}
+const issuer = !release ? '' : production.api_base_url ? production.keycloak_issuer :
+  native ? origin + '/realms/reboot' : WEB_ISSUER || '';
 const client = !issuer ? '' : native ? 'reboot-native' : WEB_CLIENT || 'reboot-web';
 const redirect = issuer && !native ? WEB_REDIRECT || '' : '';
 

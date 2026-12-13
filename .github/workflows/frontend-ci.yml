@@ -3,6 +3,9 @@ name: Frontend CI
 on:
   workflow_call:
     inputs:
+      production:
+        type: string
+        default: '{}'
       clients:
         type: string
         required: true
@@ -25,6 +28,7 @@ defaults:
     shell: bash
 
 env:
+  PRODUCTION_CONFIG: ${{ inputs.production }}
   BUILD_CLIENT_ARTIFACTS: ${{ inputs.artifacts }}
   TARGET: ${{ inputs.target }}
 
@@ -122,7 +126,7 @@ jobs:
       - name: Build shared native assets
         env:
           QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
-          PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
+          PROD_API_BASE_URL: ${{ fromJSON(inputs.production).api_base_url || vars.PROD_API_BASE_URL }}
         run: node ../scripts/ci/frontend.mjs native
       - uses: actions/upload-artifact@v4
         with:
@@ -132,7 +136,7 @@ jobs:
           retention-days: 1
 
   build:
-    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Desktop Packaging' || 'Android Packaging' }}
+    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Electron Desktop Packaging' || 'Android Packaging' }}
     needs: [check, unit, ui, native]
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.unit.result == 'success' &&
@@ -151,7 +155,7 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.client != 'desktop' && '1' || '' }}
       QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
-      PROD_API_BASE_URL: ${{ vars.PROD_API_BASE_URL }}
+      PROD_API_BASE_URL: ${{ fromJSON(inputs.production).api_base_url || vars.PROD_API_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,9 +177,9 @@ jobs:
         id: web
         if: matrix.client == 'web'
         env:
-          WEB_ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
-          WEB_CLIENT: ${{ vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
-          WEB_REDIRECT: ${{ vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
+          WEB_ISSUER: ${{ fromJSON(inputs.production).keycloak_issuer || vars.VITE_IDENTITY_OIDC_ISSUER }}
+          WEB_CLIENT: ${{ fromJSON(inputs.production).client || vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
+          WEB_REDIRECT: ${{ fromJSON(inputs.production).web_https_url || vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
         run: node ../scripts/ci/frontend.mjs web
       - uses: actions/upload-artifact@v4
         if: matrix.client == 'web' && inputs.artifacts
@@ -221,7 +225,9 @@ jobs:
             web="desktop/release/$platform/resources/web-dist"
             diff -qr web/dist "$web"
             grep -F -l -- "$VITE_API_BASE_URL" "$web"/assets/*.js
-            grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
+            if [[ -n "$VITE_IDENTITY_OIDC_CLIENT_ID" ]]; then
+              grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
+            fi
           done
       - name: Upload Linux AppImage
         if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
@@ -277,7 +283,9 @@ jobs:
           "$build_tools/apksigner" verify "$apk"
           "$build_tools/aapt" dump badging "$apk" | grep -F "package: name='com.reboot.mobile'"
           unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_API_BASE_URL" > /dev/null
-          unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
+          if [[ -n "$VITE_IDENTITY_OIDC_CLIENT_ID" ]]; then
+            unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
+          fi
       - name: Upload Android debug APK
         if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v4

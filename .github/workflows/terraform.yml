@@ -57,7 +57,8 @@ jobs:
           esac
           case "$GITHUB_EVENT_NAME:$OPERATION" in
             push:plan|workflow_dispatch:plan|workflow_dispatch:apply|workflow_dispatch:initialize) ;;
-            workflow_dispatch:ecr|workflow_dispatch:release) test "$TARGET" = qa ;;
+            workflow_dispatch:ecr|workflow_dispatch:release)
+              [[ "$TARGET" == qa || "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/promote.yml@refs/heads/main" ]] ;;
             *) exit 1 ;;
           esac
           cd infrastructure/terraform
@@ -198,9 +199,17 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.artifact }}
           path: ${{ runner.temp }}
-      - name: Reject superseded QA release plans
-        if: inputs.operation == 'release' || inputs.operation == 'ecr'
-        run: python3 scripts/ci/release.py current
+      - name: Reject superseded release plans
+        if: inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.target == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$TARGET" == prod ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            if [[ "$OPERATION" == initialize || "$OPERATION" == apply ]]; then exit 0; fi
+            if [[ "$STATE_MODE" == new ]]; then export STATE_MODE=remote; fi
+          fi
+          python3 scripts/ci/release.py current
       - id: run
         run: python3 scripts/ci/terraform.py apply
         env:

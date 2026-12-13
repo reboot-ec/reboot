@@ -340,6 +340,8 @@ jobs:
 
   manifest:
     name: QA release manifest and successful deployment checkpoint
+    outputs:
+      checksum: ${{ steps.checksum.outputs.value }}
     needs: [scope, bootstrap, publish, resolve, apply, stable, health, web, qa, load]
     if: >-
       !cancelled() && needs.qa.result == 'success' && needs.health.result == 'success' &&
@@ -373,6 +375,18 @@ jobs:
           name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: release.json
           if-no-files-found: error
+      - id: checksum
+        run: echo "value=$(jq -cS . release.json | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Advance persistent QA checkpoint
         env: *academy
         run: python3 scripts/ci/release.py finish
+
+  evidence:
+    name: QA manifest SHA256 ${{ needs.manifest.outputs.checksum }}
+    needs: manifest
+    if: "!cancelled() && needs.manifest.result == 'success'"
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHECKSUM: ${{ needs.manifest.outputs.checksum }}
+        run: '[[ "$CHECKSUM" =~ ^[a-f0-9]{64}$ ]]'

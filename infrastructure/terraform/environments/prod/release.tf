@@ -25,3 +25,7 @@ variable "image_digests" {
 output "service_image_digests" {
   value = module.ecs_services.service_image_digests
 }
+
+output "release_routes" {
+  value = { for name, service in local.service_definitions : name => service.path_prefix if service.routes_enabled }
+}
