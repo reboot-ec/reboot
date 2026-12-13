@@ -1,5 +1,6 @@
 """Resolve catalog entries and check Maven evidence before packaging the runtime."""
 import os
+import json
 from pathlib import Path
 import shutil
 import sys
