@@ -1,0 +1,340 @@
+name: Protected production release
+
+on:
+  workflow_call:
+    inputs:
+      qa_run:
+        required: true
+        type: string
+      initialize:
+        required: true
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  INITIALIZED: ${{ inputs.initialize }}
+  AWS_REGION: us-east-1
+  AWS_RETRY_MODE: standard
+  AWS_MAX_ATTEMPTS: '4'
+
+jobs:
+
+  verify:
+    name: Promotion - Verify QA provenance, results and Git tree
+    if: github.workflow_ref == format('{0}/.github/workflows/promote.yml@refs/heads/main', github.repository) && github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: qa
+    outputs:
+      source: ${{ steps.run.outputs.source }}
+    env:
+      TARGET: qa
+      QA_RUN: ${{ inputs.qa_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: &credentials
+          ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          STATE_KEY: ${{ vars.TF_STATE_KEY }}
+          STATE_MODE: ${{ vars.TF_STATE_MODE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/promote.py verify
+
+  initialize:
+    name: Terraform - Initial PROD provisioning without service tasks
+    needs: [verify]
+    if: "!cancelled() && needs.verify.result == 'success' && inputs.initialize"
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: prod
+      operation: initialize
+    secrets: inherit
+
+  scope:
+    name: Promotion - Compare QA pins and last successful PROD deployment
+    needs: [verify, initialize]
+    if: "!cancelled() && needs.verify.result == 'success' && (!inputs.initialize || needs.initialize.result == 'success')"
+    runs-on: ubuntu-latest
+    environment: prod
+    outputs:
+      services: ${{ steps.run.outputs.services }}
+      transfer: ${{ steps.run.outputs.transfer }}
+      bootstrap: ${{ steps.run.outputs.bootstrap }}
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py scope
+
+  bootstrap:
+    name: Terraform - Provision missing PROD ECR repositories
+    needs: [scope]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.bootstrap == 'true'"
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: prod
+      operation: ecr
+    secrets: inherit
+
+  export:
+    name: ECR - Export exact QA digest for ${{ matrix.service }}
+    needs: [verify, scope]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.transfer != '[]'"
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        service: ${{ fromJSON(needs.scope.outputs.transfer) }}
+    runs-on: ubuntu-latest
+    environment: qa
+    env:
+      TARGET: qa
+      SOURCE: ${{ needs.verify.outputs.source }}
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install digest-preserving ECR transport
+        run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py transfer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-${{ matrix.service }}
+          path: bundle/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: ECR publication - Preserve PROD digest for ${{ matrix.service }}
+    needs: [verify, scope, bootstrap, export]
+    if: "!cancelled() && needs.export.result == 'success' && (needs.scope.outputs.bootstrap == 'false' || needs.bootstrap.result == 'success')"
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        service: ${{ fromJSON(needs.scope.outputs.transfer) }}
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install digest-preserving ECR transport
+        run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-${{ matrix.service }}
+          path: bundle
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py transfer
+
+  resolve:
+    name: ECR - Verify all four PROD digests
+    needs: [verify, scope, bootstrap, publish]
+    if: "!cancelled() && needs.scope.result == 'success' && (needs.scope.outputs.bootstrap == 'false' || needs.bootstrap.result == 'success') && (needs.scope.outputs.transfer == '[]' || needs.publish.result == 'success')"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py resolve
+
+  apply:
+    name: Terraform - Review infrastructure changes and deploy selected PROD ECS services
+    needs: [verify, scope, resolve]
+    if: "!cancelled() && needs.resolve.result == 'success'"
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: prod
+      operation: release
+      selected: ${{ needs.scope.outputs.services }}
+      digests: ${{ toJSON(fromJSON(needs.verify.outputs.source).digests) }}
+    secrets: inherit
+
+  stable:
+    name: ECS stability - Verify PROD revisions, capacity and running digests
+    needs: [verify, apply]
+    if: "!cancelled() && needs.apply.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+      PINS: ${{ toJSON(fromJSON(needs.verify.outputs.source).digests) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py stable
+
+  health:
+    name: Health checks - PROD API Gateway and four microservices
+    needs: [verify, apply, stable]
+    if: "!cancelled() && needs.stable.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py health
+
+  clients:
+    name: Promotion - Select PROD packages by code and configuration
+    needs: [verify, apply, health]
+    if: "!cancelled() && needs.health.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: prod
+    outputs:
+      clients: ${{ steps.run.outputs.clients }}
+      config: ${{ steps.run.outputs.config }}
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+      WEB_CLIENT: ${{ vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py clients
+
+  package:
+    name: PROD packaging - Web, Electron and Android
+    needs: clients
+    if: "!cancelled() && needs.clients.result == 'success' && needs.clients.outputs.clients != '[]'"
+    uses: ./.github/workflows/frontend-ci.yml
+    with:
+      clients: ${{ needs.clients.outputs.clients }}
+      production: ${{ needs.clients.outputs.config }}
+      target: prod
+      artifacts: true
+
+  web:
+    name: Web - Publish verified PROD assets and index last
+    needs: [verify, apply, clients, package]
+    if: "!cancelled() && needs.package.result == 'success' && needs.package.outputs.verified == 'true' && contains(fromJSON(needs.clients.outputs.clients), 'web')"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-prod-${{ github.sha }}
+          path: site
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py current
+      - env: *credentials
+        run: |
+          set -euo pipefail
+          bucket=$(jq -er .web_bucket_name <<< "$DEPLOYMENT")
+          url=$(jq -er .web_https_url <<< "$DEPLOYMENT")
+          test "$bucket" = "reboot-prod-web-$ACCOUNT"
+          test -s site/index.html
+          grep -Fl -- "$(jq -er .api_base_url <<< "$DEPLOYMENT")" site/assets/*.js
+          aws s3 sync site "s3://$bucket/" --exclude index.html --only-show-errors
+          aws s3 cp site/index.html "s3://$bucket/index.html" --cache-control no-cache --content-type text/html
+          curl -fsS --retry 4 "$url" | cmp - site/index.html
+
+  smoke:
+    name: Smoke tests - Read-only PROD website and anonymous API access
+    needs: [verify, apply, clients, package, web]
+    if: "!cancelled() && needs.clients.result == 'success' && (needs.clients.outputs.clients == '[]' || (needs.package.result == 'success' && needs.package.outputs.verified == 'true')) && (!contains(fromJSON(needs.clients.outputs.clients), 'web') || needs.web.result == 'success')"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py smoke
+
+  manifest:
+    name: Manifest - Generate verified PROD release and advance S3 checkpoint
+    needs: [verify, initialize, scope, bootstrap, export, publish, resolve, apply, stable, health, clients, package, web, smoke]
+    if: "!cancelled() && needs.smoke.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      TARGET: prod
+      SOURCE: ${{ needs.verify.outputs.source }}
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+      JOBS: ${{ toJSON(needs) }}
+      PINS: ${{ toJSON(fromJSON(needs.verify.outputs.source).digests) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - id: run
+        env: *credentials
+        run: python3 scripts/ci/promote.py manifest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prod-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release.json
+          if-no-files-found: error
+      - name: Commit successful deployment with conditional S3 write
+        env: *credentials
+        run: python3 scripts/ci/promote.py finish

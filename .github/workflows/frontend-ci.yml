@@ -1,0 +1,304 @@
+name: Frontend CI
+
+on:
+  workflow_call:
+    inputs:
+      production:
+        type: string
+        default: '{}'
+      clients:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      artifacts:
+        type: boolean
+        required: true
+    outputs:
+      verified:
+        value: ${{ jobs.verify.outputs.verified }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: frontend
+    shell: bash
+
+env:
+  PRODUCTION_CONFIG: ${{ inputs.production }}
+  BUILD_CLIENT_ARTIFACTS: ${{ inputs.artifacts }}
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  check:
+    name: Frontend - Lint and Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Validate selection
+        env:
+          CLIENTS: ${{ inputs.clients }}
+        run: |
+          [[ "$TARGET" == qa || "$TARGET" == prod ]]
+          jq -e 'length > 0 and length == (unique | length) and (. - ["web","desktop","android"] == [])' <<< "$CLIENTS"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+
+  unit:
+    name: Frontend - Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Node package tests
+        run: npm run test
+      - name: Web UI unit tests
+        run: npm run test:ui
+
+  native:
+    name: Frontend - Shared Native Assets
+    needs: check
+    if: contains(fromJSON(inputs.clients), 'desktop') || contains(fromJSON(inputs.clients), 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Build shared native assets
+        env:
+          QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
+          PROD_API_BASE_URL: ${{ fromJSON(inputs.production).api_base_url || vars.PROD_API_BASE_URL }}
+        run: node ../scripts/ci/frontend.mjs native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ inputs.target }}-${{ github.sha }}
+          path: frontend/web/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Frontend - ${{ matrix.client == 'web' && 'Web Build' || matrix.client == 'desktop' && 'Desktop Packaging' || 'Android Packaging' }}
+    needs: [check, unit, native]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.unit.result == 'success' &&
+      (needs.native.result == 'success' ||
+      (inputs.clients == '["web"]' && needs.native.result == 'skipped'))
+    outputs:
+      web: ${{ steps.done.outputs.web }}
+      desktop: ${{ steps.done.outputs.desktop }}
+      android: ${{ steps.done.outputs.android }}
+    strategy:
+      fail-fast: false
+      matrix:
+        client: ${{ fromJSON(inputs.clients) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.client != 'desktop' && '1' || '' }}
+      QA_API_BASE_URL: ${{ vars.QA_API_BASE_URL }}
+      PROD_API_BASE_URL: ${{ fromJSON(inputs.production).api_base_url || vars.PROD_API_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache@v4
+        if: matrix.client == 'desktop'
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.artifacts }}-${{ hashFiles('frontend/package-lock.json') }}
+      - run: npm ci
+      - name: Build and verify Web
+        id: web
+        if: matrix.client == 'web'
+        env:
+          WEB_ISSUER: ${{ fromJSON(inputs.production).keycloak_issuer || vars.VITE_IDENTITY_OIDC_ISSUER }}
+          WEB_CLIENT: ${{ fromJSON(inputs.production).client || vars.VITE_IDENTITY_OIDC_CLIENT_ID }}
+          WEB_REDIRECT: ${{ fromJSON(inputs.production).web_https_url || vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
+        run: node ../scripts/ci/frontend.mjs web
+      - uses: actions/upload-artifact@v4
+        if: matrix.client == 'web' && inputs.artifacts
+        with:
+          name: web-${{ inputs.target }}-${{ github.sha }}
+          path: frontend/web/dist/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        if: matrix.client != 'web'
+        with:
+          name: native-${{ inputs.target }}-${{ github.sha }}
+          path: frontend/web/dist
+      - name: Verify downloaded assets
+        if: matrix.client != 'web'
+        run: node ../scripts/ci/frontend.mjs verify
+      - name: Package Electron for Linux
+        id: unpacked
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS != 'true'
+        run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --dir
+      - name: Install Wine for Windows packaging
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 wine32
+      - name: Build Linux and Windows desktop installers
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: npm exec --no --workspace=@reboot/desktop -- electron-builder --linux --win --x64 --publish never
+      - name: Verify desktop installers and bundled API URL
+        id: installers
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          appimages=(desktop/release/*.AppImage)
+          installers=(desktop/release/*.exe)
+          [[ ${#appimages[@]} -eq 1 && ${#installers[@]} -eq 1 ]]
+          file -b "${appimages[0]}" | grep -F 'ELF 64-bit'
+          file -b "${installers[0]}" | grep -F 'Nullsoft Installer'
+          [[ "$(od -An -tx1 -j8 -N3 "${appimages[0]}" | tr -d ' \n')" == 414902 ]]
+          for platform in linux-unpacked win-unpacked; do
+            web="desktop/release/$platform/resources/web-dist"
+            diff -qr web/dist "$web"
+            grep -F -l -- "$VITE_API_BASE_URL" "$web"/assets/*.js
+            if [[ -n "$VITE_IDENTITY_OIDC_CLIENT_ID" ]]; then
+              grep -F -l -- "$VITE_IDENTITY_OIDC_CLIENT_ID" "$web"/assets/*.js
+            fi
+          done
+      - name: Upload Linux AppImage
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-appimage
+          path: frontend/desktop/release/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Windows installer
+        if: matrix.client == 'desktop' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-nsis
+          path: frontend/desktop/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Sync Capacitor for CI
+        id: sync
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS != 'true'
+        run: npm exec --no --workspace=@reboot/mobile -- cap sync android
+      - name: Set up Java for Android
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            frontend/mobile/android/**/*.gradle
+            frontend/mobile/android/gradle/wrapper/gradle-wrapper.properties
+      - name: Set up Android SDK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Build Android debug APK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        run: |
+          npm exec --no --workspace=@reboot/mobile -- cap sync android
+          node mobile/build-android.mjs
+      - name: Verify APK signature, package ID and bundled API URL
+        id: apk
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        shell: bash
+        run: |
+          apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          unzip -q "$apk" 'assets/public/*' -d "$RUNNER_TEMP/apk"
+          for asset in web/dist/index.html web/dist/assets/*; do
+            cmp "$asset" "$RUNNER_TEMP/apk/assets/public/${asset#web/dist/}"
+          done
+          "$build_tools/apksigner" verify "$apk"
+          "$build_tools/aapt" dump badging "$apk" | grep -F "package: name='com.reboot.mobile'"
+          unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_API_BASE_URL" > /dev/null
+          if [[ -n "$VITE_IDENTITY_OIDC_CLIENT_ID" ]]; then
+            unzip -p "$apk" 'assets/public/assets/*.js' | grep -F -- "$VITE_IDENTITY_OIDC_CLIENT_ID" > /dev/null
+          fi
+      - name: Upload Android debug APK
+        if: matrix.client == 'android' && env.BUILD_CLIENT_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: frontend/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - id: done
+        env:
+          CLIENT: ${{ matrix.client }}
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          case "$CLIENT:$BUILD_CLIENT_ARTIFACTS" in
+            web:*) required=web ;;
+            desktop:true) required=installers ;;
+            desktop:false) required=unpacked ;;
+            android:true) required=apk ;;
+            android:false) required=sync ;;
+            *) exit 1 ;;
+          esac
+          jq -e --arg key "$required" '.[$key].outcome == "success"' <<< "$OUTCOMES"
+          echo "$CLIENT=true" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: [check, unit, build]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      verified: ${{ steps.gate.outputs.verified }}
+    steps:
+      - id: gate
+        working-directory: .
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e --argjson clients "$CLIENTS" '
+            .check.result == "success" and .unit.result == "success" and .build.result == "success" and
+            (.build.outputs as $out | all($clients[]; $out[.] == "true"))
+          ' <<< "$RESULTS"
+          echo "verified=true" >> "$GITHUB_OUTPUT"

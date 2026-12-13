@@ -8,6 +8,8 @@
     "packages/*"
   ],
   "scripts": {
+    "test": "node --test --test-reporter=spec \"packages/*/test/*.test.mjs\"",
+    "test:ui": "node --test \"web/test/*.test.mjs\"",
     "test:e2e": "playwright test",
     "report:e2e": "playwright show-report playwright-report",
     "dev": "npm run dev --workspace @reboot/web",

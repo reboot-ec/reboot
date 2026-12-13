@@ -328,7 +328,9 @@ function thresholds(errorRate, loginMs, readMs, writeMs) {
     'http_req_duration{operation:device_create}': [`p(95)<${writeMs}`],
     'http_req_duration{operation:publication_create}': [`p(95)<${writeMs}`],
     'http_req_duration{operation:publication_publish}': [`p(95)<${writeMs}`],
-    'http_req_duration{operation:publication_unique_race}': [`p(95)<${writeMs}`],
+    // Latencia bajo contención concurrente (race) para múltiples VUs compitiendo
+    // por el índice único del dispositivo, superior a una escritura individual aislada.
+    'http_req_duration{operation:publication_unique_race}': ['p(95)<2500'],
     publication_concurrency_accepted: ['count==1'],
     publication_concurrency_conflicts: [`count==${concurrentVus - 1}`],
     publication_concurrency_unexpected: ['count==0'],

@@ -1,0 +1,199 @@
+name: Backend CI
+on:
+  workflow_call:
+    inputs:
+      services:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Backend - Unit Tests
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CATEGORY: Unit
+      SERVICES: ${{ inputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run unit tests for selected services
+        run: bash scripts/ci/backend.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-Unit-reports
+          path: backend-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  functional:
+    name: Backend - Functional Tests
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CATEGORY: Functional
+      SERVICES: ${{ inputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run functional tests for selected services
+        run: bash scripts/ci/backend.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-Functional-reports
+          path: backend-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  integration:
+    name: Backend - Integration Tests
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CATEGORY: Integration
+      SERVICES: ${{ inputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run integration tests for selected services
+        run: bash scripts/ci/backend.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-Integration-reports
+          path: backend-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  package:
+    name: "Backend - Package and Docker Build (${{ matrix.service }})"
+    needs: [unit, functional, integration]
+    if: inputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(inputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      IMAGE: reboot-${{ matrix.service }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve service
+        run: python3 -B scripts/ci/backend.py configure
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: |
+            pom.xml
+            backend/**/pom.xml
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: suite-*-reports
+          path: backend-evidence
+          merge-multiple: false
+      - name: Package without repeating tests and require suite evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$MODULE/target"
+          mkdir -p "$target"
+          for suite in Unit Functional Integration; do
+            evidence="backend-evidence/suite-$suite-reports/$SERVICE/target"
+            test -d "$evidence"
+            test -n "$(find "$evidence" -type f \( \
+              -path '*/surefire-reports/TEST-*.xml' -o \
+              -path '*/failsafe-reports/TEST-*.xml' \
+            \) -print -quit)"
+            cp -a "$evidence/." "$target/"
+          done
+          bash ./mvnw -B -ntp -pl "$MODULE" -am -DskipTests verify
+      - name: Require complete test evidence and stage the verified JAR
+        run: python3 -B scripts/ci/backend.py verify
+      - uses: actions/upload-artifact@v4
+        if: always() && env.MODULE != ''
+        with:
+          name: ${{ matrix.service }}-test-reports
+          path: |
+            ${{ env.MODULE }}/target/surefire-reports/TEST-*.xml
+            ${{ env.MODULE }}/target/failsafe-reports/TEST-*.xml
+          if-no-files-found: error
+          overwrite: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./runtime
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=${{ matrix.service }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=backend-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=backend-${{ matrix.service }}
+      - name: Verify image contents and archive for later reuse
+        run: |
+          set -euo pipefail
+          expected=$(sha256sum runtime/app.jar | cut -d' ' -f1)
+          docker run --rm --network none --entrypoint /bin/sh "$IMAGE" -ec '
+            test "$(id -u)" != 0
+            echo "$1  /app/app.jar" | sha256sum -c -
+            if [ "$2" = device ] || [ "$2" = publication ]; then
+              test -r /app/rds/global-bundle.pem
+            fi
+          ' sh "$expected" "$SERVICE"
+          mkdir bundle
+          docker save "$IMAGE" | gzip -1 > bundle/image.tar.gz
+          docker image inspect --format '{{.Id}}' "$IMAGE" > bundle/image-id
+          echo "$IMAGE" > bundle/tag
+          (cd bundle && sha256sum image.tar.gz image-id tag > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-image-${{ matrix.service }}-${{ github.sha }}
+          path: bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-jar-${{ matrix.service }}-${{ github.sha }}
+          path: ${{ env.MODULE }}/target/*.jar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
