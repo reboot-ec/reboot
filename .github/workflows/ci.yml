@@ -145,10 +145,7 @@ jobs:
           overwrite: true
 
   e2e-tests:
-    name: >-
-      ${{ matrix.suite == 'backend' && 'Backend - End-to-End Tests' ||
-          matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' ||
-          format('Backend - Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}
+    name: "${{ matrix.suite == 'backend' && 'Backend - End-to-End Tests' || matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' || format('Backend - Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}"
     needs: [changes, local-jars]
     if: >-
       !cancelled() && needs.local-jars.result == 'success' &&

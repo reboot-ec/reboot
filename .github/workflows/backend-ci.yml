@@ -95,7 +95,7 @@ jobs:
           overwrite: true
 
   package:
-    name: Backend - Package and Docker Build (${{ matrix.service }})
+    name: "Backend - Package and Docker Build (${{ matrix.service }})"
     needs: [unit, functional, integration]
     if: inputs.services != '[]'
     runs-on: ubuntu-latest

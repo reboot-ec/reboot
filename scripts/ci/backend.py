@@ -10,6 +10,20 @@ from zipfile import ZipFile
 from changes import CATALOG
 
 
+def read_xml(path, description):
+    try:
+        return ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as error:
+        raise ValueError(f"Missing or invalid {description}: {path}") from error
+
+
+def report_count(suite, report, key):
+    try:
+        return int(suite.attrib.get(key, 0))
+    except ValueError as error:
+        raise ValueError(f"Invalid {key} count in Maven test report {report}") from error
+
+
 def check_test_reports(target):
     reports = [
         report
@@ -21,9 +35,9 @@ def check_test_reports(target):
 
     totals = {"tests": 0, "errors": 0, "failures": 0, "skipped": 0}
     for report in reports:
-        suite = ET.parse(report).getroot()
+        suite = read_xml(report, "Maven test report")
         for key in totals:
-            totals[key] += int(suite.attrib.get(key, 0))
+            totals[key] += report_count(suite, report, key)
 
     if totals["tests"] <= 0:
         raise ValueError(f"No tests were recorded in Maven reports under {target}")
@@ -40,20 +54,33 @@ def check_test_reports(target):
 
 
 def check_reports(target, required):
-    passed = set()
+    executed = set()
     for kind in ("surefire", "failsafe"):
         for report in (target / f"{kind}-reports").glob("TEST-*.xml"):
-            suite = ET.parse(report).getroot()
-            passed.add(suite.attrib["name"].split(".")[-1])
+            suite = read_xml(report, "Maven test report")
+            name = suite.get("name")
+            if not name:
+                raise ValueError(f"Missing test suite name in Maven test report {report}")
+            tests = report_count(suite, report, "tests")
+            skipped = report_count(suite, report, "skipped")
+            if tests > skipped:
+                executed.add(name.split(".")[-1])
     check_test_reports(target)
     expected = set(required)
     for src in (target.parent / "src/test/java").rglob("*.java"):
         if src.stem.endswith(("Test", "Tests", "IT")):
             expected.add(src.stem)
-    if expected - passed or not passed.difference(required):
-        raise ValueError(f"Missing integration or unit tests: {expected - passed}")
-    coverage = ET.parse(target / "site/jacoco/jacoco.xml")
-    if not any(int(c.get("covered")) > 0 for c in coverage.findall("./counter[@type='INSTRUCTION']")):
+    if expected - executed or not executed.difference(required):
+        raise ValueError(f"Missing integration or unit tests: {expected - executed}")
+    coverage = read_xml(target / "site/jacoco/jacoco.xml", "JaCoCo coverage report")
+    try:
+        covered = [
+            int(counter.attrib["covered"])
+            for counter in coverage.findall("./counter[@type='INSTRUCTION']")
+        ]
+    except (KeyError, ValueError) as error:
+        raise ValueError("Invalid JaCoCo instruction coverage counter") from error
+    if not any(count > 0 for count in covered):
         raise ValueError("Missing JaCoCo instruction coverage")
 
 
