@@ -34,7 +34,9 @@ export function Navbar() {
               ? <NavLink to={organizationStatus === 'ACTIVE' ? '/org-dashboard' : `/organizations/${organizationId}`}>Overview</NavLink>
               : <NavLink to="/organizations/new">Register organization</NavLink>)}
           {representative && <NavLink to="/organizations/mine">My organizations</NavLink>}
-          <NavLink to="/devices">My devices</NavLink>
+          {user && <NavLink to="/devices">My devices</NavLink>}
+          <NavLink end to="/publications">Explore</NavLink>
+          {user && <NavLink to="/publications/mine">My publications</NavLink>}
           <NavLink end to="/organizations">Directory</NavLink>
         </div>
         {user ? (

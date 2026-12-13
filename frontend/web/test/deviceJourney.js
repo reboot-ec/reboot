@@ -14,6 +14,8 @@ const fail = (status, message, details = []) => Response.json({ error: {
 let device = { id: 'one', deviceType: 'Laptop', brand: 'Example', model: 'A1', status: 'ACTIVE',
   condition: 'UNKNOWN', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
 let registered = scenario !== 'lifecycle';
+let publication = { id: 'post', title: 'Reusable laptop', publicationType: 'DONATION',
+  deviceId: 'one', status: 'PUBLISHED', updatedAt: device.updatedAt };
 let token = 'initial';
 let expired = false;
 let role = 'MEMBER';
@@ -44,6 +46,33 @@ globalThis.fetch = async (url, init = {}) => {
   if (path === 'organizations' || path === 'organizations/mine') return ok(page([team]));
   if (path === 'organizations/team') return ok(team);
   if (path === 'organizations/team/members') return ok([{ userId: user.id, role, status: 'ACTIVE' }]);
+  if (path.startsWith('publications')) {
+    if (new URL(url).port !== '18084') errors.push('Wrong Publication Service URL');
+    const bearer = init.headers.get('Authorization');
+    const publicRead = method === 'GET' && (path === 'publications' || scenario === 'catalog');
+    if (bearer !== (publicRead ? null : 'Bearer ' + token)) errors.push('Wrong publication authentication');
+    if (method === 'GET') {
+      if (path === 'publications/mine') return ok(page(publication.status === 'PUBLISHED' ? [] : [publication]));
+      if (path === 'publications') return ok(page(searchParams.get('category') === 'empty' ? [] : [publication]));
+      return ok(publication);
+    }
+    writes++;
+    if (path === 'publications') {
+      if (body.ownerUserId || body.aiGenerated || body.organizationId !== (scenario === 'organization' ? 'team' : undefined))
+        errors.push('Unexpected draft ownership');
+      publication = { ...body, id: 'post', status: 'DRAFT', updatedAt: device.updatedAt };
+    } else if (method === 'PATCH') {
+      if (body.publicationType || body.deviceId !== 'one') errors.push('Incorrect patch');
+      Object.assign(publication, body);
+    } else if (path.endsWith('/publish')) {
+      if (failure) return failure();
+      publication.status = 'PUBLISHED';
+    } else if (path.endsWith('/close')) publication.status = 'CLOSED';
+    else if (path.endsWith('/cancel')) publication.status = 'CANCELLED';
+    else if (path.endsWith('/confirm-ai-draft')) publication.userConfirmed = true;
+    else errors.push('Unexpected action');
+    return ok(publication);
+  }
   if (path.startsWith('devices')) {
     if (init.headers.get('Authorization') !== 'Bearer ' + token) errors.push('Missing or stale bearer token');
     if (scenario === 'authentication' && (token === 'initial' || expired)) return fail(401, 'Unauthorized');
@@ -53,6 +82,10 @@ globalThis.fetch = async (url, init = {}) => {
     if (path === 'devices') {
       const scoped = searchParams.get('organizationId') === team.id;
       if (scoped !== (scenario === 'organization')) errors.push('Wrong device scope');
+      if (method === 'GET' && scenario === 'publications') {
+        if (searchParams.get('status') !== 'ACTIVE') errors.push('Missing active filter');
+        return ok(page([device, { ...device, id: 'old', status: 'ARCHIVED' }]));
+      }
       if (method === 'GET') return ok(page(registered && device.status === searchParams.get('status') ? [device] : []));
       if (body.brand === 'Invalid') return fail(422, 'Invalid input', ['brand: Check brand']);
       if (body.deviceType !== 'Tablet' || body.serialNumber !== 'PRIVATE' || body.ownerUserId) errors.push('Invalid registration');
@@ -189,13 +222,90 @@ async function authentication() {
   await wait(() => find('[name=usernameOrEmail]'), 'login after failed refresh');
 }
 
+function choose(name, value) {
+  const field = find('[name=' + name + ']');
+  field.value = value;
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function catalog() {
+  history.replaceState(null, '', '/publications');
+  await import('../src/main.tsx');
+  await see('Reusable laptop');
+  fill('category', 'empty');
+  await click('Apply filters');
+  await see('No publications found.');
+  await click('Reset');
+  await click('Reusable laptop');
+  await wait(() => location.pathname === '/publications/post', 'public detail');
+  await see('Reusable laptop');
+  check(!control('Retire') && !control('Edit draft'), 'Public write controls');
+}
+
+async function publications() {
+  await click('My publications');
+  await click('New draft');
+  await wait(() => find('[name=deviceId]'), 'picker');
+  check(!find('option[value=old]'), 'Archived device offered');
+  check(document.documentElement.scrollWidth <= globalThis.innerWidth, 'Draft overflows viewport');
+  await click('Save draft');
+  await see('Select an option.');
+  choose('publicationType', 'SALE');
+  fill('title', 'Laptop sale');
+  fill('price', '-1');
+  await click('Save draft');
+  await see('Check the value');
+  check(!writes, 'Invalid draft submitted');
+  fill('price', '12.50');
+  await click('Save draft');
+  await see('Draft saved.');
+  check(!control('Publish'), 'Missing device');
+  await click('Edit draft');
+  await wait(() => find('[name=deviceId]'), 'picker');
+  choose('deviceId', 'one');
+  await click('Save changes');
+  await click('Publish');
+  await click('Go back');
+  check(publication.status === 'DRAFT', 'No confirmation');
+  failure = () => fail(409, 'Device changed.');
+  await click('Publish');
+  await click('Confirm');
+  await see('Device changed.');
+  failure = null;
+  await click('Publish');
+  await click('Confirm');
+  await see('Published');
+  check(!control('Edit draft'), 'Editable after publication');
+  await click('Retire');
+  await click('Confirm');
+  await see('Closed');
+  check(!control('Cancel publication') && !control('Retire'), 'Closed state');
+  publication = { ...publication, status: 'PENDING_CONFIRMATION', aiGenerated: true };
+  await click('My publications');
+  await wait(() => find('[name=status]'), 'status filter');
+  choose('status', 'PENDING_CONFIRMATION');
+  choose('type', 'SALE');
+  await click('Apply filters');
+  await wait(() => location.search.includes('status=PENDING_CONFIRMATION') && location.search.includes('type=SALE'), 'mine filters');
+  await click('Laptop sale');
+  await see('Confirm reviewed draft');
+  check(!control('Publish'), 'Unconfirmed draft');
+  await click('Confirm reviewed draft');
+  await click('Confirm');
+  await see('Draft confirmed.');
+  await click('Cancel publication');
+  await click('Confirm');
+  await see('Cancelled');
+  check(!control('Publish') && !control('Edit draft'), 'Cancelled state');
+}
+
 async function organization() {
   await click('Overview');
   await see('Team overview');
   const link = await wait(() => find('a[href="/organizations/team/devices"]'), 'organization devices');
   link.click();
   await see('Example A1');
-  check(!control('Register device'), 'Member can register');
+  check(!control('Register device') && !control('New draft'), 'Member can write');
   await click('View details');
   await see('Model: A1');
   check(!control('Edit details') && !control('Archive'), 'Member can write');
@@ -210,6 +320,14 @@ async function organization() {
   await click('Register device');
   await see('Device registered.');
   await see('Test Lab · Devices');
+  await click('Back to devices');
+  await click('New draft');
+  await wait(() => find('[name=deviceId]'), 'team picker');
+  choose('publicationType', 'DONATION');
+  choose('deviceId', 'one');
+  await click('Save draft');
+  await see('Draft saved.');
+  check(location.pathname === '/organizations/team/publications/post', 'Wrong organization management URL');
 }
 
 async function oidc() {
@@ -230,6 +348,10 @@ async function oidc() {
   await click('My devices');
   await see('Example A1');
   check(location.hash === '#/devices', 'Hash navigation failed');
+  await click('My publications');
+  await see('No publications found.');
+  await click('My devices');
+  await see('Example A1');
   failure = () => fail(401, 'Expired');
   await click('View details');
   await click('Sign out to sign in again');
@@ -237,6 +359,11 @@ async function oidc() {
 }
 
 async function run() {
+  if (scenario === 'catalog') {
+    await catalog();
+    check(!errors.length, errors.join(', '));
+    return;
+  }
   if (scenario === 'oidc') {
     await oidc();
     check(!errors.length, errors.join(', '));
@@ -251,7 +378,7 @@ async function run() {
   fill('password', 'mock');
   await click('Sign in');
   await see(scenario === 'organization' ? 'Test Lab' : 'Welcome, Test User');
-  await ({ lifecycle, authentication, organization })[scenario]();
+  await ({ lifecycle, authentication, organization, publications })[scenario]();
   check(!errors.length, errors.join(', '));
 }
 

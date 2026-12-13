@@ -23,7 +23,8 @@ before(async () => {
     root: fileURLToPath(new URL('../', import.meta.url)),
     envFile: false,
     define: {
-      'import.meta.env.VITE_API_BASE_URL': JSON.stringify('http://localhost'),
+      'import.meta.env.VITE_API_BASE_URL': '""',
+      'import.meta.env.VITE_PUBLICATION_API_URL': JSON.stringify('http://localhost:18084'),
       'import.meta.env.VITE_IDENTITY_OIDC_ISSUER': '""',
       'import.meta.env.VITE_IDENTITY_OIDC_CLIENT_ID': '""',
     },
@@ -47,8 +48,8 @@ before(async () => {
 });
 after(async () => server?.close());
 
-for (const scenario of ['lifecycle', 'authentication', 'organization', 'oidc']) {
-  test('Device UI / ' + scenario, async () => {
+for (const scenario of ['lifecycle', 'authentication', 'organization', 'oidc', 'publications', 'catalog']) {
+  test('Shared UI / ' + scenario, async () => {
     const profile = await mkdtemp(join(tmpdir(), 'reboot-test-'));
     const result = new Promise(resolve => { report = resolve; });
     const browser = spawn(chrome, [

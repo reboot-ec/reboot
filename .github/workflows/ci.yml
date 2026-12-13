@@ -274,10 +274,13 @@ jobs:
           set -euo pipefail
           publication_password=$(openssl rand -hex 32)
           publication_admin_password=$(openssl rand -hex 32)
+          jwt_secret=$(openssl rand -hex 32)
           echo "::add-mask::$publication_password"
           echo "::add-mask::$publication_admin_password"
+          echo "::add-mask::$jwt_secret"
           export PUBLICATION_DB_PASSWORD="$publication_password"
           export PUBLICATION_DB_ADMIN_PASSWORD="$publication_admin_password"
+          export JWT_SECRET="$jwt_secret"
           compose=(docker compose --env-file .env.example -f infrastructure/docker/compose.yml
             -f infrastructure/docker/compose.publication.yml)
           "${compose[@]}" config --quiet
