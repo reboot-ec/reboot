@@ -34,6 +34,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -51,6 +52,35 @@ class PublicationControllerSecurityTest {
 
     @MockBean
     private PublicationService publicationService;
+
+    @Test
+    void allowsPreflightWithoutBearer() throws Exception {
+        mockMvc.perform(options("/api/v1/publications/" + UUID.randomUUID())
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PATCH")
+                        .header("Access-Control-Request-Headers", "Authorization, Content-Type, X-Request-Id"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS"))
+                .andExpect(header().string("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id"));
+    }
+
+    @Test
+    void rejectsUnlistedOrigin() throws Exception {
+        mockMvc.perform(options("/api/v1/publications")
+                        .header("Origin", "https://unlisted.example")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+    }
+
+    @Test
+    void allowedOriginStillRequiresAuthentication() throws Exception {
+        mockMvc.perform(post("/api/v1/publications").header("Origin", "http://localhost:3000"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:3000"))
+                .andExpect(header().string("Access-Control-Expose-Headers", "X-Request-Id"));
+    }
 
     @Test
     void permitsAnonymousAccessOnlyToPublicListings() throws Exception {
