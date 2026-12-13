@@ -1,0 +1,21 @@
+.devices, .devices .card {
+  display: grid;
+  gap: var(--space);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  align-content: start;
+}
+
+.devices .field { min-width: 0; }
+.devices .device-description { grid-column: 1 / -1; }
+.devices textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) / 2);
+  padding: .75rem;
+}
+.devices small:not(.field-error) { color: var(--muted); }
+.devices [role="status"] { color: var(--accent); font-weight: 600; }

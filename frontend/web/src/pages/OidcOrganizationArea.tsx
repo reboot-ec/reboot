@@ -21,7 +21,11 @@ import { MyOrganizationsPage } from './MyOrganizationsPage';
 import { OrganizationDashboardPage } from './OrganizationDashboardPage';
 import { CitizenDashboardPage } from './CitizenDashboardPage';
 
+import { DevicesPage } from './devices/DevicesPage';
+
 export const organizationRoutes = <>
+  <Route path="/devices" element={<DevicesPage />} />
+  <Route path="/organizations/:organizationId/devices" element={<DevicesPage />} />
   <Route path="/org-dashboard" element={<OrganizationDashboardPage />} />
   <Route path="/organizations" element={<OrganizationsPage />} />
   <Route path="/organizations/new" element={<CreateOrganizationPage />} />

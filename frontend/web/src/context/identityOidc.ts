@@ -12,6 +12,7 @@ const profileApi = createApiClient({
   VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
   VITE_IDENTITY_API_URL: import.meta.env.VITE_IDENTITY_API_URL,
   VITE_ORGANIZATION_API_URL: import.meta.env.VITE_ORGANIZATION_API_URL,
+  VITE_DEVICE_API_URL: import.meta.env.VITE_DEVICE_API_URL,
 });
 
 export function oidcRequest<T>(user: User, ...[path, options]: Parameters<typeof profileApi.request>) {
