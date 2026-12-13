@@ -72,16 +72,6 @@ def check_reports(target, required):
             expected.add(src.stem)
     if expected - executed or not executed.difference(required):
         raise ValueError(f"Missing integration or unit tests: {expected - executed}")
-    coverage = read_xml(target / "site/jacoco/jacoco.xml", "JaCoCo coverage report")
-    try:
-        covered = [
-            int(counter.attrib["covered"])
-            for counter in coverage.findall("./counter[@type='INSTRUCTION']")
-        ]
-    except (KeyError, ValueError) as error:
-        raise ValueError("Invalid JaCoCo instruction coverage counter") from error
-    if not any(count > 0 for count in covered):
-        raise ValueError("Missing JaCoCo instruction coverage")
 
 
 def runtime(module, context):

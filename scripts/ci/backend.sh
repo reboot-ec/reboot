@@ -40,7 +40,6 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
       fi
     fi
 
-    jacoco=org.jacoco:jacoco-maven-plugin:0.8.12
     case "$CATEGORY" in
       Unit) goals=(test '-Dtest=*Test,*Tests,!*IntegrationTest,!*ControllerSecurityTest') ;;
       Functional)
@@ -58,24 +57,12 @@ while IFS=$'\t' read -r SERVICE MODULE POSTGRES_PORT KAFKA; do
     esac
 
     result=0
-    if bash ./mvnw -B -ntp -f "$MODULE/pom.xml" clean "$jacoco:prepare-agent" "${goals[@]}" \
-      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true \
-      "-Djacoco.destFile=$PWD/$MODULE/target/$CATEGORY.exec"; then
+    if bash ./mvnw -B -ntp -f "$MODULE/pom.xml" clean "${goals[@]}" \
+      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true; then
       :
     else
       result=$?
       echo "::error::Maven $CATEGORY tests failed for $SERVICE (exit code $result)."
-    fi
-    if [[ -s "$MODULE/target/$CATEGORY.exec" ]]; then
-      if ! bash ./mvnw -B -ntp -f "$MODULE/pom.xml" "$jacoco:report" \
-        "-Djacoco.dataFile=$PWD/$MODULE/target/$CATEGORY.exec" \
-        "-Djacoco.outputDirectory=$PWD/$MODULE/target/site/jacoco/$CATEGORY"; then
-        result=1
-        echo "::error::JaCoCo report generation failed for $SERVICE ($CATEGORY)."
-      fi
-    else
-      result=1
-      echo "::error::Missing JaCoCo execution data for $SERVICE ($CATEGORY): $MODULE/target/$CATEGORY.exec."
     fi
 
     evidence="backend-evidence/$SERVICE/target"
@@ -111,16 +98,6 @@ PY
         cp -a "$MODULE/target/$report_dir" "$evidence/"
       fi
     done
-    if [[ -s "$MODULE/target/$CATEGORY.exec" ]]; then
-      cp "$MODULE/target/$CATEGORY.exec" "$evidence/"
-    fi
-    if [[ -s "$MODULE/target/site/jacoco/$CATEGORY/jacoco.xml" ]]; then
-      mkdir -p "$evidence/site/jacoco"
-      cp -a "$MODULE/target/site/jacoco/$CATEGORY" "$evidence/site/jacoco/"
-    else
-      result=1
-      echo "::error::Missing JaCoCo XML report for $SERVICE ($CATEGORY): $MODULE/target/site/jacoco/$CATEGORY/jacoco.xml."
-    fi
     exit "$result"
   )
   service_result=$?

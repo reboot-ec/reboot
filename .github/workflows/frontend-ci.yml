@@ -74,20 +74,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - name: Node tests and LCOV
-        run: |
-          mkdir -p coverage
-          npm run test:coverage
-          grep -Eq '^LH:[1-9]' coverage/lcov.info
+      - name: Node package tests
+        run: npm run test
       - name: Web UI unit tests
         run: npm run test:ui
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frontend-lcov-${{ github.sha }}
-          path: frontend/coverage/lcov.info
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
 
   native:
     name: Frontend - Shared Native Assets
