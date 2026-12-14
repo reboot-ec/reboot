@@ -19,7 +19,7 @@ on:
         type: boolean
         default: true
       deploy_to_aws:
-        description: Deploy validated artifacts to QA (qa branch only)
+        description: Deploy validated artifacts to QA (qa or explicitly authorized dev)
         type: boolean
         default: false
       local_profile:
@@ -374,7 +374,7 @@ jobs:
       target: ${{ github.event_name == 'workflow_dispatch' && inputs.target_env || (github.ref == 'refs/heads/main' && 'prod' || 'qa') }}
       artifacts: >-
         ${{ (github.event_name == 'workflow_dispatch' &&
-             (inputs.build_client_artifacts ||
+             (!(inputs.target_env == 'qa' && inputs.infrastructure == 'initialize') && inputs.build_client_artifacts ||
               inputs.deploy_to_aws)) ||
             (github.event_name == 'push' &&
              (github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/main')) }}
@@ -465,7 +465,7 @@ jobs:
     if: >-
       !cancelled() && needs.validation.result == 'success' &&
       ((github.event_name == 'workflow_dispatch' && !inputs.deploy_to_aws && inputs.infrastructure != 'off' &&
-        ((github.ref == 'refs/heads/qa' && inputs.target_env == 'qa') ||
+        (((github.ref == 'refs/heads/qa' || (github.ref == 'refs/heads/dev' && vars.QA_ALLOW_DEV_DEPLOY == 'true')) && inputs.target_env == 'qa') ||
          (github.ref == 'refs/heads/main' && inputs.target_env == 'prod'))) ||
        (github.event_name == 'push' && vars.TF_BRANCH_PLANS == 'true' &&
         ((github.ref == 'refs/heads/qa' &&
@@ -496,7 +496,8 @@ jobs:
     needs: [changes, validation]
     if: >-
       !cancelled() && needs.validation.result == 'success' &&
-      github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws
+      github.event_name == 'workflow_dispatch' && inputs.deploy_to_aws && inputs.target_env == 'qa' &&
+      (github.ref == 'refs/heads/qa' || (github.ref == 'refs/heads/dev' && vars.QA_ALLOW_DEV_DEPLOY == 'true'))
     uses: ./.github/workflows/cd.yml
     with:
       target: ${{ inputs.target_env }}

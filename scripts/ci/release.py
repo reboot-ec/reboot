@@ -69,7 +69,9 @@ def repo(name):
 
 def prepare():
     require(json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["inputs"]["deploy_to_aws"] == "true"
-            and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/qa"
+            and target == "qa" and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+            and (env["GITHUB_REF"] == "refs/heads/qa" or
+                 (env["GITHUB_REF"] == "refs/heads/dev" and env.get("QA_ALLOW_DEV_DEPLOY") == "true"))
             and set(json.loads(env["VALIDATED"])) == services, "Full manual QA validation required.")
     previous, condition = journal()
     last = previous.get("success", {})
@@ -80,6 +82,9 @@ def prepare():
     pending = previous.get("pending", {})
     selected = set(scope["services"]) | set(pending.get("services", []))
     web = "web" in scope["frontend_clients"] or pending.get("web", False)
+    if not base:
+        selected.update(services)
+        web = True
     repos = {x["repositoryName"] for x in aws("ecr", "describe-repositories")["repositories"]}
     missing = {s for s in services if repo(s) not in repos}
     selected.update(missing)
@@ -215,6 +220,9 @@ def finish():
 
 
 if __name__ == "__main__":
+    if target == "qa":
+        require(account == "553205503252" and env["STATE_KEY"] == "qa/terraform.tfstate"
+                and bucket.startswith("reboot-terraform-state-"), "Unexpected QA backend.")
     require(env["AWS_REGION"] == "us-east-1" and re.fullmatch(r"\d{12}", account)
             and all(env[x] for x in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
             and aws("sts", "get-caller-identity")["Account"] == account, "Check Academy credentials.")

@@ -196,24 +196,35 @@ def prepare():
         require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
                 "Configure Device and Publication before initialization.")
         config["deploy_ecs"] = False
+        if target == "qa":
+            config.update(deploy_keycloak=False, enable_organization_oidc=False, image_digests={})
     config["prepare_cluster"] = True
-    incoming = json.loads(env["DIGESTS"])
+    if target == "qa":
+        from qa_bootstrap import configure
+        configure(config, operation, pins, terraform, aws)
+        if operation == "keycloak" and pins:
+            require(pins.keys() == services, "Reconcile the partial ECS deployment before retrying.")
+    incoming = {} if initial and target == "qa" else json.loads(env["DIGESTS"])
     selected = set(json.loads(env["SELECTED"]))
     config["image_digests"] = {**config.get("image_digests", {}), **incoming, **pins}
+    if release or (target == "qa" and pins.keys() == services):
+        require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
+                "Configure all services.")
+        config["deploy_ecs"] = True
+        for name in services:
+            config["service_overrides"].setdefault(name, {}).update(
+                enabled=True, image_ready=True, start_stopped=False, routes_enabled=True)
     if release:
         require(incoming.keys() == services and selected <= services,
                 "Incomplete release.")
+        if target == "qa" and not pins:
+            require(selected == services, "The first QA release requires all four validated images.")
         require(all(pins.get(s) == incoming[s] for s in services - selected),
                 "Unselected digest changed since release preparation.")
-        config.update(deploy_ecs=True, image_digests=incoming)
-        overrides = config.setdefault("service_overrides", {})
-        require({"device", "publication"} <= overrides.keys(), "Configure all services.")
+        config["image_digests"] = incoming
         for name in services:
-            overrides.setdefault(name, {}).update(enabled=True, image_ready=True, start_stopped=False)
-            if target == "prod":
-                overrides[name]["routes_enabled"] = True
-                require(overrides[name].get("desired_count", config.get("ecs_desired_count", 2)) > 0,
-                        "Set positive PROD capacity.")
+            require(config["service_overrides"][name].get("desired_count", config.get("ecs_desired_count", 2)) > 0,
+                    "Set positive deployment capacity.")
     if initial:
         for override in config["service_overrides"].values():
             override["routes_enabled"] = False
@@ -268,6 +279,12 @@ def prepare():
                                 "Unexpected task revision operation.")
                         continue
                 destructive |= bool({"delete", "forget"} & set(actions))
+            if (target == "qa" and operation == "keycloak" and not pins
+                    and item.get("module_address") == "module.keycloak[0]"
+                    and item["type"] in {"aws_ecs_service", "aws_ecs_task_definition"}
+                    and actions == ["create"]):
+                # Reviewed first Keycloak startup before the four-service release.
+                continue
             rollout |= item["type"] in {"aws_ecs_service", "aws_ecs_task_definition"}
         for name, change in report.get("output_changes", {}).items():
             if change["actions"] != ["no-op"]:
@@ -294,6 +311,11 @@ def prepare():
 
 
 def main():
+    require(operation != "keycloak" or (target == "qa" and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"),
+            "Only a manual QA release can start Keycloak.")
+    if target == "qa":
+        require(account == "553205503252" and key == "qa/terraform.tfstate"
+                and bucket.startswith("reboot-terraform-state-"), "Unexpected QA backend.")
     require(target in {"qa", "prod"} and region == "us-east-1" and
             not list(root.glob("*.tfstate*")) and not (root / ".terraform").exists() and
             re.fullmatch(r"\d{12}", account) and bucket and key and
@@ -335,6 +357,11 @@ def main():
                   "service_ecr_repository_urls", "service_target_group_arns", "service_image_digests",
                   "web_https_url", "release_routes", "keycloak_issuer", "service_target_desired_counts", "api_base_url", "web_bucket_name", "web_url"}
         require(values["environment"]["value"] == target, "Unexpected state.")
+        if target == "qa":
+            with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+                for field in ("api_base_url", "web_https_url", "keycloak_issuer"):
+                    if field in values and not values[field]["sensitive"]:
+                        print(f"- {field} `{values[field]['value']}`", file=summary)
         emit("deployment", json.dumps({k: v["value"] for k, v in values.items()
                                        if k in fields and not v["sensitive"]}, separators=(",", ":")))
 

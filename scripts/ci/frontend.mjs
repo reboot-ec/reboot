@@ -20,6 +20,7 @@ if (production.api_base_url) {
   assert(!production.keycloak_issuer || production.keycloak_issuer === origin + '/realms/reboot');
 }
 const issuer = !release ? '' : production.api_base_url ? production.keycloak_issuer :
+  TARGET === 'qa' ? origin + '/realms/reboot' :
   native ? origin + '/realms/reboot' : WEB_ISSUER || '';
 const client = !issuer ? '' : native ? 'reboot-native' : WEB_CLIENT || 'reboot-web';
 const redirect = issuer && !native ? WEB_REDIRECT || '' : '';
@@ -33,6 +34,12 @@ function https(value) {
 
 if (release) {
   assert(origin, 'Missing ' + variable);
+  if (TARGET === 'qa') {
+    assert(!WEB_ISSUER || WEB_ISSUER === issuer, 'Unexpected QA issuer');
+    assert(native || client === 'reboot-web', 'Unexpected QA web client');
+    assert(!redirect || redirect === 'https://reboot-qa-web-553205503252.s3.us-east-1.amazonaws.com/index.html',
+      'Unexpected QA callback');
+  }
   const url = https(origin);
   assert(!url.port && origin === url.origin, variable + ' must be a canonical HTTPS origin');
   if (issuer) https(issuer);

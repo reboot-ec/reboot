@@ -86,7 +86,7 @@ despliegue exige resultados de cada suite y de cada cliente seleccionado.
 
 ## Fase 6 - CD selectivo QA
 
-En la rama qa, usar CI manual con target_env=qa, deploy_to_aws=true e
+En qa o dev con QA_ALLOW_DEV_DEPLOY=true, usar CI manual con target_env=qa, deploy_to_aws=true e
 infrastructure=off. CI manual valida los cuatro servicios, sus dependencias
 y clientes. CD solo publica los componentes pendientes. Los pushes no despliegan.
 run_qa_load_tests habilita k6 en QA. Sus umbrales son informativos.
@@ -94,7 +94,7 @@ run_qa_load_tests habilita k6 en QA. Sus umbrales son informativos.
 Preparar antes el backend remoto con el flujo initialize si la cuenta es nueva.
 Usar TF_STATE_MODE=remote para CD. Configurar los cuatro servicios en TF_VARS_JSON
 con puertos, rutas, bases, secretos y conteos positivos dentro de la cuota.
-Activar las rutas necesarias para E2E. Proteger qa y qa-terraform-apply con
+El release activa las rutas después de preparar [PostgreSQL y Keycloak](../../infrastructure/terraform/environments/qa/README.md). Proteger qa y qa-terraform-apply con
 revisores y restricciones de rama. Cada plan con cambios requiere aprobacion.
 El primer plan dirigido a ECR solo se usa cuando faltan repositorios.
 Terraform rechaza cambios ECS de servicios fuera de la seleccion. Ante diferencias

@@ -37,7 +37,7 @@ jobs:
       web: ${{ steps.scope.outputs.web }}
     steps:
       - name: Require explicit QA dispatch and separate infrastructure operations
-        if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/qa' || inputs.target != 'qa' || inputs.infrastructure != 'off'
+        if: github.event_name != 'workflow_dispatch' || (github.ref != 'refs/heads/qa' && (github.ref != 'refs/heads/dev' || vars.QA_ALLOW_DEV_DEPLOY != 'true')) || inputs.target != 'qa' || inputs.infrastructure != 'off'
         run: echo 'Start a fresh manual QA deployment with infrastructure off.' && exit 1
       - uses: actions/checkout@v4
         with:
@@ -45,6 +45,7 @@ jobs:
           persist-credentials: false
       - id: scope
         env: &academy
+          QA_ALLOW_DEV_DEPLOY: ${{ vars.QA_ALLOW_DEV_DEPLOY }}
           ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
           BUCKET: ${{ vars.TF_STATE_BUCKET }}
           STATE_MODE: ${{ vars.TF_STATE_MODE }}
@@ -92,10 +93,10 @@ jobs:
           api="repos/$GITHUB_REPOSITORY/actions"
           name="backend-image-$SERVICE-$GITHUB_SHA"
           meta=$(gh api "$api/runs/$GITHUB_RUN_ID/artifacts?name=$name" |
-            jq -e --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '
+            jq -e --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg branch "$GITHUB_REF_NAME" '
               .artifacts | select(length == 1) | .[0] |
               select(.name == $name and .expired == false and .workflow_run.head_sha == $sha
-              and (.workflow_run.id|tostring) == $run and .workflow_run.head_branch == "qa")')
+              and (.workflow_run.id|tostring) == $run and .workflow_run.head_branch == $branch)')
           digest=$(jq -er '.digest' <<< "$meta")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           gh api "$api/artifacts/$(jq -er '.id' <<< "$meta")/zip" > image.zip
@@ -143,10 +144,23 @@ jobs:
         env: *academy
         run: python3 scripts/ci/release.py resolve
 
+  keycloak:
+    name: QA database readiness and reviewed Keycloak activation
+    needs: [scope, resolve]
+    if: "!cancelled() && needs.resolve.result == 'success' && needs.scope.outputs.pins == '{}'"
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: qa
+      operation: keycloak
+    secrets: inherit
+
   apply:
     name: Terraform - Authorized QA plan and apply
-    needs: [scope, resolve]
-    if: "!cancelled() && needs.resolve.result == 'success'"
+    needs: [scope, resolve, keycloak]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      (needs.keycloak.result == 'success' ||
+       (needs.scope.outputs.pins != '{}' && needs.keycloak.result == 'skipped'))
     uses: ./.github/workflows/terraform.yml
     with:
       target: qa
@@ -215,6 +229,7 @@ jobs:
           set -euo pipefail
           test -s frontend/web/dist/index.html
           test "${ORIGIN%/}" = "${VITE_API_BASE_URL%/}"
+          ISSUER="${ISSUER:-${ORIGIN%/}/realms/reboot}"
           test "${ISSUER%/}" = "${VITE_IDENTITY_OIDC_ISSUER%/}"
           grep -Fl -- "${VITE_API_BASE_URL%/}" frontend/web/dist/assets/*.js
           if [[ -n "$ISSUER" ]]; then
@@ -342,7 +357,7 @@ jobs:
     name: QA release manifest and successful deployment checkpoint
     outputs:
       checksum: ${{ steps.checksum.outputs.value }}
-    needs: [scope, bootstrap, publish, resolve, apply, stable, health, web, qa, load]
+    needs: [scope, bootstrap, publish, resolve, keycloak, apply, stable, health, web, qa, load]
     if: >-
       !cancelled() && needs.qa.result == 'success' && needs.health.result == 'success' &&
       needs.stable.result == 'success' && needs.apply.result == 'success' &&
