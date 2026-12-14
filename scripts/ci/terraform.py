@@ -61,11 +61,40 @@ def terraform(action, *args):
     return result
 
 
+def _ecs_cluster_is_empty_inactive(cluster_arn):
+    response = aws("ecs", "describe-clusters", "--clusters", cluster_arn)
+    clusters = response.get("clusters")
+    if not isinstance(clusters, list) or response.get("failures") != [] or len(clusters) != 1:
+        return False
+    cluster = clusters[0]
+    counters = ("activeServicesCount", "pendingTasksCount", "runningTasksCount",
+                "registeredContainerInstancesCount")
+    return (isinstance(cluster, dict) and cluster.get("clusterArn") == cluster_arn
+            and cluster.get("status") == "INACTIVE"
+            and all(type(cluster.get(counter)) is int and cluster[counter] == 0
+                    for counter in counters))
+
+
 def inventory_guard(managed=None):
+    verified_residuals = []
     if managed is None:
         tags = aws("resourcegroupstaggingapi", "get-resources", "--tag-filters",
                    f"Key=Environment,Values={target}", "Key=Project,Values=REBOOT")
-        require(not tags["ResourceTagMappingList"], "Tagged infrastructure without state.")
+        blockers = []
+        for mapping in tags["ResourceTagMappingList"]:
+            resource = mapping.get("ResourceARN", "<missing ResourceARN>")
+            if (isinstance(resource, str) and
+                    re.fullmatch(r"arn:[^:]+:ecs:[^:]+:\d{12}:cluster/.+", resource)):
+                if _ecs_cluster_is_empty_inactive(resource):
+                    verified_residuals.append(resource)
+                    continue
+                blockers.append(f"{resource} (not verified inactive and empty)")
+            else:
+                blockers.append(resource)
+        if blockers and verified_residuals:
+            print("Verified residual inactive ECS cluster references: "
+                  + ", ".join(sorted(set(verified_residuals))))
+        require(not blockers, "Tagged infrastructure without state: " + ", ".join(blockers))
     tracked = {(r["type"], i["attributes"].get(field))
                for r in managed or [] for i in r["instances"]
                for field in ("id", "name", "identifier", "arn")
@@ -77,12 +106,23 @@ def inventory_guard(managed=None):
     found = {("aws_vpc", v["VpcId"]) for v in vpcs["Vpcs"]}
     found.update(("aws_ecr_repository", r["repositoryName"]) for r in repos
                  if r["repositoryName"].startswith(prefix))
-    found.update(("aws_ecs_cluster", c) for c in clusters if c.split("/")[-1].startswith(prefix))
+    for cluster_arn in clusters:
+        if not cluster_arn.split("/")[-1].startswith(prefix):
+            continue
+        if _ecs_cluster_is_empty_inactive(cluster_arn):
+            verified_residuals.append(cluster_arn)
+        else:
+            found.add(("aws_ecs_cluster", cluster_arn))
     for database in databases:
         name = database["DBInstanceIdentifier"]
         if name.startswith(prefix) or (name.startswith("reboot-") and name.endswith(f"-{target}")):
             found.add(("aws_db_instance", name))
-    require(found <= tracked, "Existing infrastructure missing from state. Reconcile manually.")
+    if verified_residuals:
+        print("Verified residual inactive ECS cluster references: "
+              + ", ".join(sorted(set(verified_residuals))))
+    missing = sorted(f"{kind}:{identifier}" for kind, identifier in found - tracked)
+    require(not missing, "Existing infrastructure missing from state: "
+            + ", ".join(missing) + ". Reconcile manually.")
 
 
 def bootstrap():
