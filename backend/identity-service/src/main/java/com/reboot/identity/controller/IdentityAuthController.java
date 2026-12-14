@@ -58,7 +58,7 @@ public class IdentityAuthController {
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Authenticate using local or Active Directory credentials")
+    @Operation(summary = "Authenticate using local credentials")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Tokens and user profile issued"),
             @ApiResponse(responseCode = "400", description = "Malformed request"),
@@ -120,7 +120,7 @@ public class IdentityAuthController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Password reset completed"),
             @ApiResponse(responseCode = "400", description = "Malformed request"),
-            @ApiResponse(responseCode = "403", description = "Password is managed by Active Directory"),
+            @ApiResponse(responseCode = "403", description = "Password is managed by Keycloak"),
             @ApiResponse(responseCode = "422", description = "Reset token or password invalid"),
             @ApiResponse(responseCode = "500", description = "Unexpected server error")
     })
