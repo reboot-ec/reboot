@@ -67,7 +67,7 @@ module "api_gateway" {
   vpc_link_security_group_id = aws_security_group.vpc_link.id
   alb_security_group_id      = module.alb.alb_security_group_id
   alb_listener_arn           = module.alb.http_listener_arn
-  enable_keycloak            = var.enable_keycloak
+  enable_keycloak            = var.deploy_keycloak
   allow_origins              = local.web_cors_origins
   service_routes = {
     for name, service in local.service_definitions : name => service.path_prefix
@@ -175,7 +175,12 @@ module "ecs_services" {
   service_network = {
     for name, service in local.service_definitions : name => { port = service.port }
   }
-  services                = local.service_runtime_configs
+  services = local.service_runtime_configs
+
+  public_task_subnets = {
+    for name in ["device", "publication"] : name => module.networking.public_subnet_ids
+  }
+
   task_execution_role_arn = var.task_execution_role_arn
   force_delete_ecr        = true
   deploy_ecs              = var.deploy_ecs
@@ -186,7 +191,7 @@ module "ecs_services" {
     s3_route_table_ids = [module.networking.private_route_table_id]
   }
 
-  identity_oidc_issuer     = local.keycloak_issuer
+  identity_oidc_issuer     = var.identity_oidc_public_key == null ? null : local.keycloak_issuer
   identity_oidc_public_key = var.identity_oidc_public_key
   organization_oidc = var.enable_organization_oidc ? {
     issuer            = local.keycloak_issuer

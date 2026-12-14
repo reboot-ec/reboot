@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+%{ if install_docker ~}
+dnf -y --setopt=retries=5 install docker
+systemctl enable --now docker
+for delay in 5 15 30 60; do
+  docker pull confluentinc/cp-kafka:7.6.0 && break
+  sleep "$delay"
+done
+docker image inspect confluentinc/cp-kafka:7.6.0 >/dev/null
+%{ endif ~}
 install -d /opt/reboot-kafka /var/lib/kafka/data
 cat > /opt/reboot-kafka/create-topics.sh <<'TOPICS'
 ${topics_script}

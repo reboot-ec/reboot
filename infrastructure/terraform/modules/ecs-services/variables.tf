@@ -21,7 +21,7 @@ variable "vpc_id" {
 }
 
 variable "vpc_cidr" {
-  description = "VPC CIDR used to restrict optional directory-service egress."
+  description = "VPC CIDR retained for compatibility with existing callers."
   type        = string
 }
 
@@ -48,6 +48,12 @@ variable "target_group_arns" {
 variable "database_security_group_ids" {
   description = "Database security group IDs keyed by microservice name."
   type        = map(string)
+}
+
+variable "public_task_subnets" {
+  description = "Services that need direct outbound HTTPS. Ingress remains limited to the ALB."
+  type        = map(list(string))
+  default     = {}
 }
 
 variable "service_network" {
@@ -174,36 +180,6 @@ variable "organization_oidc" {
     condition     = var.organization_oidc == null || try(startswith(var.organization_oidc.issuer, "https://") && trimspace(var.organization_oidc.public_key) != "", false)
     error_message = "Organization OIDC requires Keycloak and a pinned public signing certificate."
   }
-}
-
-variable "ad_bind_password_secret_arn" {
-  description = "Secrets Manager ARN containing the Active Directory bind password."
-  type        = string
-  default     = null
-}
-
-variable "ad_enabled" {
-  description = "Whether Active Directory authentication is enabled for Identity."
-  type        = bool
-  default     = false
-}
-
-variable "ad_ldap_url" {
-  description = "LDAP or LDAPS URL for Active Directory."
-  type        = string
-  default     = ""
-}
-
-variable "ad_base_dn" {
-  description = "Active Directory base distinguished name."
-  type        = string
-  default     = ""
-}
-
-variable "ad_bind_dn" {
-  description = "Active Directory bind distinguished name."
-  type        = string
-  default     = ""
 }
 
 variable "cors_allowed_origins" {

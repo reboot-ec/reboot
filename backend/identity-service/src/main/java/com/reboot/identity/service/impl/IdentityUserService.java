@@ -87,10 +87,10 @@ public class IdentityUserService {
     @Transactional
     public void changePassword(UUID authenticatedUserId, PasswordChangeRequestDto request) {
         User user = findUser(authenticatedUserId);
-        if (user.getAuthProvider() == AuthProvider.ACTIVE_DIRECTORY) {
-            log.warn("Local password change blocked for Active Directory identity: userId={}", user.getId());
-            throw new ApiException(HttpStatus.FORBIDDEN, "DIRECTORY_PASSWORD_MANAGED_EXTERNALLY",
-                    "Active Directory passwords must be changed through the directory service.");
+        if (user.getAuthProvider() == AuthProvider.OIDC) {
+            log.warn("Local password change blocked for Keycloak identity: userId={}", user.getId());
+            throw new ApiException(HttpStatus.FORBIDDEN, "OIDC_PASSWORD_MANAGED_EXTERNALLY",
+                    "Keycloak passwords must be changed through Keycloak.");
         }
         if (user.getPasswordHash() == null
                 || !passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {

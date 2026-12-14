@@ -117,7 +117,7 @@ public class IdentityAuthService {
         String identifier = request.getUsernameOrEmail().trim();
         User user = userRepository.findByUsername(identifier)
                 .or(() -> userRepository.findByEmail(identifier.toLowerCase())).orElse(null);
-        if (request.getAuthProvider() == AuthProvider.ACTIVE_DIRECTORY || user == null
+        if ((request.getAuthProvider() != null && request.getAuthProvider() != AuthProvider.LOCAL) || user == null
                 || user.getAuthProvider() != AuthProvider.LOCAL || user.getStatus() != UserStatus.ACTIVE
                 || user.getPasswordHash() == null
                 || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
@@ -189,10 +189,10 @@ public class IdentityAuthService {
         }
 
         User user = resetToken.getUser();
-        if (user.getAuthProvider() == AuthProvider.ACTIVE_DIRECTORY) {
-            log.warn("Password reset rejected for an Active Directory identity: userId={}", user.getId());
-            throw new ApiException(HttpStatus.FORBIDDEN, "DIRECTORY_PASSWORD_MANAGED_EXTERNALLY",
-                    "Active Directory passwords must be changed through the directory service.");
+        if (user.getAuthProvider() == AuthProvider.OIDC) {
+            log.warn("Password reset rejected for an OIDC identity: userId={}", user.getId());
+            throw new ApiException(HttpStatus.FORBIDDEN, "OIDC_PASSWORD_MANAGED_EXTERNALLY",
+                    "Keycloak passwords must be changed through Keycloak.");
         }
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));

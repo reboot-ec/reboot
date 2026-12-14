@@ -30,6 +30,7 @@ defaults:
 env:
   PRODUCTION_CONFIG: ${{ inputs.production }}
   BUILD_CLIENT_ARTIFACTS: ${{ inputs.artifacts }}
+  WEB_ISSUER: ${{ inputs.target == 'qa' && vars.VITE_IDENTITY_OIDC_ISSUER || '' }}
   TARGET: ${{ inputs.target }}
 
 jobs:

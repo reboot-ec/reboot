@@ -2,7 +2,8 @@
 
 El workflow reutilizable `terraform.yml` recibe `target`, `operation`, `digests` y
 `allow_destroy`. CI lo invoca después de los controles obligatorios. QA usa la rama
-`qa` y PROD usa `main`. Protege ambas ramas y limita los GitHub Environments a su rama.
+`qa` y PROD usa `main`. La [excepción manual para dev](environments/qa/README.md)
+requiere QA_ALLOW_DEV_DEPLOY=true en el repositorio y autorización de los entornos QA.
 
 ## Configuración previa
 

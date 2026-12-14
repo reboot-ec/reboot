@@ -138,11 +138,11 @@ class IdentityServiceIntegrationTest {
 
     @Test
     @Tag("functional")
-    void rejectsTheRetiredDirectoryProvider() throws Exception {
+    void rejectsOidcOnLocalLogin() throws Exception {
         mvc.perform(post("/api/v1/identity/login").contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"usernameOrEmail":"qa-user","password":"qa-password",
-                                 "clientType":"WEB","authProvider":"ACTIVE_DIRECTORY"}
+                                 "clientType":"WEB","authProvider":"OIDC"}
                                 """))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("INVALID_CREDENTIALS"));

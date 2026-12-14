@@ -50,12 +50,16 @@ jobs:
           terraform_version: '1.13.5'
           terraform_wrapper: false
       - shell: bash
+        env:
+          ALLOW_DEV: ${{ vars.QA_ALLOW_DEV_DEPLOY }}
         run: |
           case "$TARGET:$GITHUB_REF" in
             qa:refs/heads/qa|prod:refs/heads/main) ;;
+            qa:refs/heads/dev) [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$ALLOW_DEV" == true ]] ;;
             *) exit 1 ;;
           esac
           case "$GITHUB_EVENT_NAME:$OPERATION" in
+            workflow_dispatch:keycloak) [[ "$TARGET" == qa ]] ;;
             push:plan|workflow_dispatch:plan|workflow_dispatch:apply|workflow_dispatch:initialize) ;;
             workflow_dispatch:ecr|workflow_dispatch:release)
               [[ "$TARGET" == qa || "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/promote.yml@refs/heads/main" ]] ;;
@@ -146,9 +150,23 @@ jobs:
         with:
           terraform_version: '1.13.5'
           terraform_wrapper: false
+      - name: Prepare SSM port forwarding and PostgreSQL client
+        if: inputs.target == 'qa' && inputs.operation == 'keycloak'
+        run: |
+          set -euo pipefail
+          if ! command -v session-manager-plugin >/dev/null; then
+            curl -fsS --retry 3 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb -o "$RUNNER_TEMP/ssm.deb"
+            sudo dpkg -i "$RUNNER_TEMP/ssm.deb"
+          fi
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
       - id: run
         run: python3 scripts/ci/terraform.py plan
         env:
+          QA_PROFILE: ${{ vars.QA_SSM_INSTANCE_PROFILE }}
+          QA_KEYCLOAK_SOURCE: ${{ vars.QA_KEYCLOAK_SOURCE }}
           BACKEND: ${{ needs.bootstrap.outputs.backend }}
           VARIABLES: ${{ secrets.TF_VARS_JSON }}
           SELECTED: ${{ inputs.selected }}
@@ -178,7 +196,7 @@ jobs:
     needs: [bootstrap, plan, review]
     runs-on: ubuntu-latest
     environment: ${{ inputs.target }}
-    if: needs.plan.outputs.changed == 'true' && (inputs.operation == 'apply' || inputs.operation == 'initialize' || inputs.operation == 'release' || inputs.operation == 'ecr')
+    if: needs.plan.outputs.changed == 'true' && (inputs.operation == 'apply' || inputs.operation == 'initialize' || inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.operation == 'keycloak')
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -200,7 +218,7 @@ jobs:
           name: ${{ needs.plan.outputs.artifact }}
           path: ${{ runner.temp }}
       - name: Reject superseded release plans
-        if: inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.target == 'prod'
+        if: inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.operation == 'keycloak' || inputs.target == 'prod'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

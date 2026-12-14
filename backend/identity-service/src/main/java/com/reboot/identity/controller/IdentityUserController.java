@@ -73,7 +73,7 @@ public class IdentityUserController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Password changed"),
             @ApiResponse(responseCode = "401", description = "Authentication or current password invalid"),
-            @ApiResponse(responseCode = "403", description = "Password is managed by Active Directory"),
+            @ApiResponse(responseCode = "403", description = "Password is managed by Keycloak"),
             @ApiResponse(responseCode = "404", description = "User not found"),
             @ApiResponse(responseCode = "422", description = "Validation failed"),
             @ApiResponse(responseCode = "500", description = "Unexpected server error")

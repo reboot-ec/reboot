@@ -85,7 +85,6 @@ variable "cors_allowed_origins" {
 variable "task_execution_role_arn" {
   description = "Existing ECS execution role ARN, such as the AWS Academy LabRole."
   type        = string
-  default     = "arn:aws:iam::619322575028:role/LabRole"
 }
 
 variable "identity_image_tag" {
