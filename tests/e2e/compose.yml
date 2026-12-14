@@ -9,7 +9,6 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${IDENTITY_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?Set a shared local JWT_SECRET in .env}
       MANAGEMENT_HEALTH_MAIL_ENABLED: "false"
-      MANAGEMENT_HEALTH_LDAP_ENABLED: "false"
     depends_on:
       identity-db:
         condition: service_healthy

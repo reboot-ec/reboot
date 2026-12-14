@@ -21,7 +21,7 @@ docker compose @localCompose up -d --wait publication-db
 docker compose @localCompose up -d kafka-topics
 ```
 
-The E2E overlays build Identity and Organization and start the local Kafka broker/topics from Compose. They disable Identity's SMTP and LDAP health indicators because this stack omits those dependencies. Device and Publication use their isolated PostgreSQL databases. Set the `PUBLICATION_DB_*` variables in `.env` before starting `publication-db`; its initialization role is created only for an empty volume.
+The E2E overlays build Identity and Organization and start the local Kafka broker/topics from Compose. They disable Identity's SMTP health indicator because this stack omits SMTP. Device and Publication use their isolated PostgreSQL databases. Set the `PUBLICATION_DB_*` variables in `.env` before starting `publication-db`; its initialization role is created only for an empty volume.
 
 Run Device and Publication on the host in separate PowerShell windows. Their access clients permit HTTP only to loopback addresses, so the upstream URLs must be `127.0.0.1`/`localhost`, not Compose service names. Supply the local database passwords and the same JWT secret used by Compose without putting them in the command history:
 
