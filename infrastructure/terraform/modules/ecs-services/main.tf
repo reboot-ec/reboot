@@ -53,7 +53,7 @@ locals {
         JWT_SECRET                 = var.jwt_secret_arn
         }, var.login_notification_webhook == null ? {} : {
         N8N_LOGIN_WEBHOOK_KEY = var.login_notification_webhook.secret_arn
-      }) : name == "organization" ? {
+        }) : name == "organization" ? {
         SPRING_DATASOURCE_PASSWORD = "${var.organization_db_secret_arn}:password::"
         JWT_SECRET                 = var.jwt_secret_arn
       } : {}
