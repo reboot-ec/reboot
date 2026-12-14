@@ -1,11 +1,13 @@
-project_name = "reboot"
-environment  = "qa"
-deploy_ecs   = true # Keep existing Identity and Organization services managed; new services remain image-gated.
+project_name    = "reboot"
+environment     = "qa"
+deploy_ecs      = false
+prepare_cluster = true
 
 aws_region = "us-east-1"
 
-# Enable Kafka with a Linux x86_64 AMI containing Docker and confluentinc/cp-kafka:7.6.0.
-# kafka_ami_id = "ami-..."
+enable_kafka    = true
+enable_keycloak = true
+oidc_audience   = "reboot-api"
 
 vpc_cidr = "10.30.0.0/16"
 
@@ -36,6 +38,16 @@ ecs_desired_count      = 1
 ecs_log_retention_days = 7
 
 service_overrides = {
+  identity = {
+    image_ready    = false
+    start_stopped  = true
+    routes_enabled = false
+  }
+  organization = {
+    image_ready    = false
+    start_stopped  = true
+    routes_enabled = false
+  }
   device = {
     enabled           = true
     image_ready       = false
@@ -81,34 +93,27 @@ additional_database_configs = {
   }
 }
 
-# Existing EC2 instance profile with AmazonSSMManagedInstanceCore.
-# bastion_instance_profile_name = "LabInstanceProfile"
+# Supply QA_SSM_INSTANCE_PROFILE in the qa environment or set the verified
+# bastion_instance_profile_name here. Keycloak credentials are generated.
+deploy_keycloak          = false
+enable_organization_oidc = false
 
-# For a release with -WithKeycloak, also set:
-# keycloak_bootstrap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example"
-# Supply TF_VAR_keycloak_database_password through your secret store.
-
-# Override the execution role if using another lab account.
-# task_execution_role_arn = "arn:aws:iam::123456789012:role/LabRole"
+# Set task_execution_role_arn to the verified LabRole ARN for this QA account.
 
 # Override either tag with a fixed release, for example "v1.0.0".
 identity_image_tag     = "qa"
 organization_image_tag = "qa"
 
 cors_allowed_origins = [
-  "http://localhost:5173",
+  "http://localhost:3000",
   "http://localhost",
-  "null" # Packaged Electron file origin
 ]
 
 # Opt in to n8n, then configure its workflow before enabling login notifications.
 # enable_n8n                     = true
-# n8n_admin_cidr                 = "192.0.2.10/32"
-# n8n_key_name                   = "vockey"
-# n8n_allow_direct_editor        = false # Lab-only HTTP access from n8n_admin_cidr
-# n8n_instance_profile_name      = "LabInstanceProfile" # Optional for Session Manager
+# n8n_allow_direct_editor        = false
 # enable_n8n_login_notifications = false
-# n8n_webhook_key_secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example"
+# Set n8n_webhook_key_secret_arn after configuring the workflow.
 
 # Provide database and application passwords through the approved secret store as
 # TF_VAR_additional_database_passwords and

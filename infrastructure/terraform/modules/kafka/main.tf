@@ -47,17 +47,36 @@ resource "aws_ebs_volume" "data" {
   }
 }
 
+variable "bootstrap_al2023" {
+  type    = bool
+  default = false
+}
+
+resource "aws_vpc_security_group_egress_rule" "bootstrap_https" {
+  count             = var.bootstrap_al2023 ? 1 : 0
+  security_group_id = aws_security_group.broker.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
 resource "aws_instance" "broker" {
   ami                         = var.ami_id
   instance_type               = var.instance_type
   subnet_id                   = var.private_subnet_id
-  associate_public_ip_address = false
+  associate_public_ip_address = var.bootstrap_al2023
+  depends_on                  = [aws_vpc_security_group_egress_rule.bootstrap_https]
   vpc_security_group_ids      = [aws_security_group.broker.id]
   monitoring                  = var.enable_snapshots
   user_data_replace_on_change = true
   user_data = templatefile("${path.module}/bootstrap.sh.tftpl", {
-    volume_serial = replace(aws_ebs_volume.data.id, "-", "")
-    topics_script = replace(file("${path.module}/create-topics.sh"), "\r\n", "\n")
+    install_docker = var.bootstrap_al2023
+    volume_serial  = replace(aws_ebs_volume.data.id, "-", "")
+    topics_script = join("\n", concat(
+      [replace(file("${path.module}/create-topics.sh"), "\r\n", "\n")],
+      [for topic in var.extra_topics : "kafka-topics --bootstrap-server \"$1\" --create --if-not-exists --topic ${topic} --partitions 1 --replication-factor 1"]
+    ))
   })
 
   metadata_options {

@@ -22,10 +22,6 @@ locals {
         SPRING_DATASOURCE_URL          = var.identity_datasource_url
         SPRING_DATASOURCE_USERNAME     = var.identity_datasource_username
         MANAGEMENT_HEALTH_MAIL_ENABLED = tostring(var.identity_mail_health_enabled)
-        AD_ENABLED                     = tostring(var.ad_enabled)
-        AD_LDAP_URL                    = var.ad_ldap_url
-        AD_BASE_DN                     = var.ad_base_dn
-        AD_BIND_DN                     = var.ad_bind_dn
         CORS_ALLOWED_ORIGINS           = join(",", var.cors_allowed_origins)
         }, var.identity_oidc_issuer == null ? {} : {
         IDENTITY_OIDC_ENABLED     = "true"
@@ -55,8 +51,6 @@ locals {
       name == "identity" ? merge({
         SPRING_DATASOURCE_PASSWORD = "${var.identity_db_secret_arn}:password::"
         JWT_SECRET                 = var.jwt_secret_arn
-        }, var.ad_enabled ? {
-        AD_BIND_PASSWORD = var.ad_bind_password_secret_arn
         } : {}, var.login_notification_webhook == null ? {} : {
         N8N_LOGIN_WEBHOOK_KEY = var.login_notification_webhook.secret_arn
         }) : name == "organization" ? {
@@ -213,28 +207,6 @@ resource "aws_vpc_security_group_egress_rule" "service_to_database" {
   description                  = "Allow ${each.key} to reach its database only."
 }
 
-resource "aws_vpc_security_group_egress_rule" "to_ldap" {
-  for_each = var.ad_enabled ? { identity = var.service_network["identity"] } : {}
-
-  security_group_id = aws_security_group.tasks[each.key].id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 389
-  to_port           = 389
-  ip_protocol       = "tcp"
-  description       = "Allow Identity LDAP connections within the VPC."
-}
-
-resource "aws_vpc_security_group_egress_rule" "to_ldaps" {
-  for_each = var.ad_enabled ? { identity = var.service_network["identity"] } : {}
-
-  security_group_id = aws_security_group.tasks[each.key].id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 636
-  to_port           = 636
-  ip_protocol       = "tcp"
-  description       = "Allow Identity LDAPS connections within the VPC."
-}
-
 resource "aws_vpc_security_group_egress_rule" "to_aws_services" {
   for_each = var.private_aws_endpoints == null ? var.service_network : {}
 
@@ -354,12 +326,12 @@ resource "aws_ecs_service" "service" {
   ]
 
   network_configuration {
-    subnets = var.private_subnet_ids
+    subnets = contains(keys(var.public_task_subnets), each.key) ? var.public_task_subnets[each.key] : var.private_subnet_ids
     security_groups = concat(
       [aws_security_group.tasks[each.key].id],
       each.key == "organization" ? aws_security_group.organization_identity[*].id : []
     )
-    assign_public_ip = false
+    assign_public_ip = contains(keys(var.public_task_subnets), each.key)
   }
 
   load_balancer {
@@ -422,26 +394,6 @@ moved {
 moved {
   from = aws_vpc_security_group_egress_rule.to_postgresql
   to   = aws_vpc_security_group_egress_rule.service_to_database["identity"]
-}
-
-moved {
-  from = aws_vpc_security_group_egress_rule.to_ldap
-  to   = aws_vpc_security_group_egress_rule.to_ldap[0]
-}
-
-moved {
-  from = aws_vpc_security_group_egress_rule.to_ldap[0]
-  to   = aws_vpc_security_group_egress_rule.to_ldap["identity"]
-}
-
-moved {
-  from = aws_vpc_security_group_egress_rule.to_ldaps
-  to   = aws_vpc_security_group_egress_rule.to_ldaps[0]
-}
-
-moved {
-  from = aws_vpc_security_group_egress_rule.to_ldaps[0]
-  to   = aws_vpc_security_group_egress_rule.to_ldaps["identity"]
 }
 
 moved {

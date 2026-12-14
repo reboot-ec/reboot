@@ -135,6 +135,30 @@ locals {
           SPRING_DATASOURCE_URL = "jdbc:postgresql://${module.databases[name].endpoint}:${module.databases[name].port}/${local.database_configs[name].database_name}"
           CORS_ALLOWED_ORIGINS  = join(",", local.web_cors_origins)
         },
+        contains(["device", "publication"], name) ? {
+          "${upper(name)}_IDENTITY_BASE_URL"     = module.api_gateway.api_endpoint
+          "${upper(name)}_ORGANIZATION_BASE_URL" = module.api_gateway.api_endpoint
+        } : {},
+        name == "publication" ? {
+          PUBLICATION_DEVICE_BASE_URL   = module.api_gateway.api_endpoint
+          PUBLICATION_MESSAGING_ENABLED = tostring(var.enable_kafka)
+        } : {},
+        var.enable_organization_oidc && name == "device" ? {
+          DEVICE_OIDC_ENABLED    = "true"
+          DEVICE_OIDC_ISSUER     = local.keycloak_issuer
+          DEVICE_OIDC_PUBLIC_KEY = var.identity_oidc_public_key
+          DEVICE_OIDC_AUDIENCE   = var.oidc_audience
+        } : {},
+        var.enable_organization_oidc && name == "publication" ? {
+          PUBLICATION_JWT_OIDC_ENABLED = "true"
+          PUBLICATION_JWT_ISSUER       = local.keycloak_issuer
+          PUBLICATION_JWT_PUBLIC_KEY   = var.identity_oidc_public_key
+          PUBLICATION_JWT_AUDIENCE     = var.oidc_audience
+        } : {},
+        name == "device" ? { DEVICE_OUTBOX_ENABLED = tostring(var.enable_kafka) } : {},
+        var.enable_kafka && contains(["device", "publication"], name) ? {
+          KAFKA_BOOTSTRAP_SERVERS = module.kafka[0].kafka_broker_endpoint
+        } : {},
         service.environment
       )
       secrets = merge(
@@ -145,6 +169,7 @@ locals {
           SPRING_DATASOURCE_PASSWORD = "${module.databases[name].secret_arn}:password::"
           JWT_SECRET                 = aws_secretsmanager_secret_version.jwt.secret_arn
           } : {
+          JWT_SECRET                 = aws_secretsmanager_secret_version.jwt.secret_arn
           SPRING_DATASOURCE_USERNAME = "${aws_secretsmanager_secret.database_application[name].arn}:username::"
           SPRING_DATASOURCE_PASSWORD = "${aws_secretsmanager_secret.database_application[name].arn}:password::"
         },

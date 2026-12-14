@@ -1,3 +1,13 @@
+variable "extra_topics" {
+  type    = set(string)
+  default = []
+
+  validation {
+    condition     = alltrue([for name in var.extra_topics : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]*$", name))])
+    error_message = "Invalid Kafka topic name."
+  }
+}
+
 variable "project_name" {
   type = string
 }

@@ -1,24 +1,36 @@
-variable "kafka_ami_id" {
-  description = "Optional Linux x86_64 AMI with cloud-init, systemd, Docker and confluentinc/cp-kafka:7.6.0 preloaded. Set it to provision Kafka."
-  type        = string
-  default     = null
+variable "enable_kafka" {
+  type    = bool
+  default = true
+}
+
+data "aws_ssm_parameter" "kafka_ami" {
+  count = var.enable_kafka ? 1 : 0
+  name  = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
 
 module "kafka" {
-  count  = var.kafka_ami_id == null ? 0 : 1
+  count  = var.enable_kafka ? 1 : 0
   source = "../../modules/kafka"
 
-  project_name               = var.project_name
-  environment                = var.environment
-  vpc_id                     = module.networking.vpc_id
-  private_subnet_id          = module.networking.private_subnet_ids[0]
-  allowed_security_group_ids = module.ecs_services.service_security_group_ids
-  ami_id                     = var.kafka_ami_id
-  instance_type              = "t3.small"
-  volume_size                = 20
+  project_name      = var.project_name
+  environment       = var.environment
+  vpc_id            = module.networking.vpc_id
+  private_subnet_id = module.networking.public_subnet_ids[0]
+  bootstrap_al2023  = true
+  ami_id            = data.aws_ssm_parameter.kafka_ami[0].value
+  instance_type     = "t3.small"
+  volume_size       = 20
+  allowed_security_group_ids = {
+    for name, id in module.ecs_services.service_security_group_ids : name => id if contains(["device", "publication"], name)
+  }
+  extra_topics = [
+    "device.archived.v1", "device.condition-updated.v1", "publication.device-events.dlt.v1",
+    "publication.published.v1", "publication.closed.v1", "publication.cancelled.v1",
+    "reboot.publication.events.v1"
+  ]
 }
 
 output "kafka_broker_endpoint" {
   description = "Private Kafka bootstrap address when Kafka is enabled."
-  value       = var.kafka_ami_id == null ? null : module.kafka[0].kafka_broker_endpoint
+  value       = one(module.kafka[*].kafka_broker_endpoint)
 }
