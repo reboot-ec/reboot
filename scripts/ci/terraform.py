@@ -46,7 +46,8 @@ def emit(name, value):
 
 def aws(service, action, *args):
     result = subprocess.run(["aws", service, action, *args, "--output", "json",
-                             "--no-cli-pager"], stdout=subprocess.PIPE, check=True)
+                             "--no-cli-pager"], capture_output=True)
+    require(result.returncode == 0, f"AWS {service} {action} failed. Check session and permissions.")
     return json.loads(result.stdout or b"{}")
 
 
@@ -56,8 +57,25 @@ def s3(action, *args):
 
 def terraform(action, *args):
     result = subprocess.run(["terraform", action, *args], cwd=root, capture_output=True)
-    require(result.returncode in ((0, 2) if action == "plan" else (0,)),
-            f"Terraform {action} failed. Inspect privately and check Academy session expiry.")
+    if result.returncode not in ((0, 2) if action == "plan" else (0,)):
+        # Match privately. Only fixed labels may cross the CI log boundary.
+        diagnostic = (result.stdout + result.stderr).lower()
+        categories = {
+            b"instance profile": "EC2 profile",
+            b"invalidparametervalue": "invalid AWS parameter",
+            b"createlogstream": "CloudWatch stream",
+            b"getbucketobjectlockconfiguration": "S3 Object Lock read",
+            b"putbucketpolicy": "S3 bucket policy",
+            b"accessdenied": "authorization",
+            b"explicit deny": "explicit deny",
+            b"expiredtoken": "expired session",
+            b"acquiring the state lock": "state lock",
+            b"saved plan is stale": "stale plan",
+            b"prevent_destroy": "protected resource",
+            b"quota": "quota",
+        }
+        labels = [label for marker, label in categories.items() if marker in diagnostic]
+        raise SystemExit(f"Terraform {action} failed. " + (", ".join(labels) or "Review privately."))
     return result
 
 
@@ -91,10 +109,7 @@ def inventory_guard(managed=None):
                 blockers.append(f"{resource} (not verified inactive and empty)")
             else:
                 blockers.append(resource)
-        if blockers and verified_residuals:
-            print("Verified residual inactive ECS cluster references: "
-                  + ", ".join(sorted(set(verified_residuals))))
-        require(not blockers, "Tagged infrastructure without state: " + ", ".join(blockers))
+        require(not blockers, "Tagged infrastructure without state. Reconcile privately.")
     tracked = {(r["type"], i["attributes"].get(field))
                for r in managed or [] for i in r["instances"]
                for field in ("id", "name", "identifier", "arn")
@@ -118,9 +133,8 @@ def inventory_guard(managed=None):
         if name.startswith(prefix) or (name.startswith("reboot-") and name.endswith(f"-{target}")):
             found.add(("aws_db_instance", name))
     if verified_residuals:
-        print("Verified residual inactive ECS cluster references: "
-              + ", ".join(sorted(set(verified_residuals))))
-    missing = sorted(f"{kind}:{identifier}" for kind, identifier in found - tracked)
+        print("Verified inactive, empty ECS cluster references.")
+    missing = sorted({kind for kind, _ in found - tracked})
     require(not missing, "Existing infrastructure missing from state: "
             + ", ".join(missing) + ". Reconcile manually.")
 
@@ -186,17 +200,24 @@ def init():
 def existing_pins():
     state = json.loads(terraform("state", "pull").stdout)
     outputs = state["outputs"]
-    require(state.get("lineage") and outputs["environment"]["value"] == target,
+    require(state.get("lineage") and outputs.get("environment", {}).get("value") == target,
             "Wrong state lineage or environment.")
     managed = [r for r in state["resources"] if r["mode"] == "managed" and r["instances"]]
     inventory_guard(managed)
     require(any(r["type"] == "aws_vpc" and r.get("module") == "module.networking"
-                and r["instances"][0]["attributes"]["id"] == outputs["vpc_id"]["value"]
+                and r["instances"][0]["attributes"]["id"] == outputs.get("vpc_id", {}).get("value")
                 for r in managed), "Incomplete state. Reconcile manually.")
     vpc = aws("ec2", "describe-vpcs", "--vpc-ids", outputs["vpc_id"]["value"])["Vpcs"]
     require(len(vpc) == 1 and vpc[0]["OwnerId"] == account and
             any(t["Key"] == "Environment" and t["Value"] == target for t in vpc[0]["Tags"]),
             "VPC ownership mismatch.")
+    if target == "qa":
+        web = f"{prefix}web-{account}"
+        if any(b["Name"] == web for b in aws("s3api", "list-buckets")["Buckets"]):
+            require(any(r["type"] == "aws_s3_bucket" and r["name"] == "qa_web"
+                        and not r.get("module") and i["attributes"].get("id") == web
+                        for r in managed for i in r["instances"]),
+                    "Existing QA frontend bucket outside expected state address. Stop for reconciliation.")
     pins = outputs.get("service_image_digests", {}).get("value", {}).copy()
     for resource in managed:
         if resource["type"] != "aws_ecs_service" or resource.get("module") != "module.ecs_services":
@@ -208,13 +229,18 @@ def existing_pins():
             require(len(live) == 1 and live[0]["status"] == "ACTIVE", "Missing ECS service.")
             task = aws("ecs", "describe-task-definition",
                        "--task-definition", live[0]["taskDefinition"])["taskDefinition"]
+            matched = False
             for container in task["containerDefinitions"]:
                 repo, _, digest = container["image"].partition("@")
                 name = repo.split("/")[-1].removeprefix(prefix).removesuffix("-service")
                 if name in services:
+                    matched = True
                     require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
                             "Resolve mutable ECS images manually before continuing.")
                     pins[name] = digest
+            require(target != "qa" or matched, "Unrecognized QA service image. Reconcile manually.")
+    if target == "qa":
+        require(not pins or pins.keys() == services, "Partial QA image pins. Reconcile manually.")
     return pins
 
 
@@ -242,8 +268,6 @@ def prepare():
     if target == "qa":
         from qa_bootstrap import configure
         configure(config, operation, pins, terraform, aws)
-        if operation == "keycloak" and pins:
-            require(pins.keys() == services, "Reconcile the partial ECS deployment before retrying.")
     incoming = {} if initial and target == "qa" else json.loads(env["DIGESTS"])
     selected = set(json.loads(env["SELECTED"]))
     config["image_digests"] = {**config.get("image_digests", {}), **incoming, **pins}
@@ -286,9 +310,19 @@ def prepare():
             actions = item["change"]["actions"]
             if actions == ["no-op"]:
                 continue
-            print(f"- `{item['address']}` - {', '.join(actions)}", file=summary)
+            # Never include arbitrary resource indices, diagnostics or plan values.
+            kind = item["type"]
+            label = kind if re.fullmatch(r"(?:aws|random|terraform)_[a-z0-9_]+", kind) else "resource"
+            verbs = [a if a in {"create", "update", "read", "delete", "forget"} else "other"
+                     for a in actions]
+            module = item.get("module_address", "").removeprefix("module.").removesuffix("[0]")
+            scope = module if module in {"networking", "kafka", "bastion", "web", "n8n", "alb",
+                                         "api_gateway", "ecs_services", "keycloak"} else "infrastructure"
+            index = item.get("index")
+            if index in services:
+                scope += "/" + index
+            print(f"- {scope} / {label} - {', '.join(verbs)}", file=summary)
             if item["mode"] == "managed":
-                kind = item["type"]
                 if operation == "ecr":
                     require(kind in {"aws_ecr_repository", "aws_ecr_lifecycle_policy"}
                             and actions == ["create"], "Only missing ECR resources may be created.")
@@ -326,14 +360,14 @@ def prepare():
                 # Reviewed first Keycloak startup before the four-service release.
                 continue
             rollout |= item["type"] in {"aws_ecs_service", "aws_ecs_task_definition"}
-        for name, change in report.get("output_changes", {}).items():
-            if change["actions"] != ["no-op"]:
-                print(f"- Output `{name}`", file=summary)
+        if any(c["actions"] != ["no-op"] for c in report.get("output_changes", {}).values()):
+            print("- Outputs changed", file=summary)
         if not changed:
             print("No changes.", file=summary)
     if release:
         with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
             for name in sorted(services):
+                require(re.fullmatch(r"sha256:[0-9a-f]{64}", incoming[name]), "Invalid image digest.")
                 print(f"- {name} `{incoming[name]}`", file=summary)
     if not changed or env["OPERATION"] == "plan":
         return
@@ -400,7 +434,9 @@ def main():
         if target == "qa":
             with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
                 for field in ("api_base_url", "web_https_url", "keycloak_issuer"):
-                    if field in values and not values[field]["sensitive"]:
+                    if (field in values and not values[field]["sensitive"] and
+                            re.fullmatch(r"https://(?:[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com(?:/realms/reboot)?|reboot-qa-web-553205503252\.s3\.us-east-1\.amazonaws\.com/index\.html)",
+                                         values[field]["value"] or "")):
                         print(f"- {field} `{values[field]['value']}`", file=summary)
         emit("deployment", json.dumps({k: v["value"] for k, v in values.items()
                                        if k in fields and not v["sensitive"]}, separators=(",", ":")))
@@ -408,6 +444,8 @@ def main():
 
 try:
     main()
+except Exception:
+    raise SystemExit("Infrastructure job failed. Check input format, state completeness and dependencies privately.") from None
 finally:
     for temporary in (variables, plan, archive):
         temporary.unlink(missing_ok=True)

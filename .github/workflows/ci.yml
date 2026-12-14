@@ -397,7 +397,7 @@ jobs:
         with:
           terraform_wrapper: false
       - name: Check formatting
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive >/dev/null 2>&1 || { echo "::error::Terraform formatting check failed."; exit 1; }
       - name: Initialize and validate Terraform directories
         if: success() || failure()
         shell: bash
@@ -414,8 +414,8 @@ jobs:
           status=0
           for directory in "${directories[@]}"; do
             echo "::group::Terraform $directory"
-            if ! terraform -chdir="$directory" init -backend=false -input=false -no-color ||
-               ! terraform -chdir="$directory" validate -no-color; then
+            if ! terraform -chdir="$directory" init -backend=false -input=false -no-color >/dev/null 2>&1 ||
+               ! terraform -chdir="$directory" validate -no-color >/dev/null 2>&1; then
               echo "::error::Terraform validation failed in $directory."
               status=1
             fi

@@ -97,18 +97,41 @@ def databases(config, outputs):
             tunnel.wait(timeout=15)
 
 
+def profile_name(value):
+    if value is None:
+        return None
+    require(isinstance(value, str), "Expected an EC2 instance profile name.")
+    value = value.strip()
+    require(re.fullmatch(r"[A-Za-z0-9_+=,.@-]{1,128}", value),
+            "Invalid EC2 instance profile name. Check QA inputs for whitespace, paths or ARNs.")
+    return value
+
+
 def configure(config, operation, pins, terraform, aws):
-    profile = config.get("bastion_instance_profile_name") or os.environ.get("QA_PROFILE")
-    require(profile and config.get("enable_keycloak") and config.get("enable_kafka")
+    fallback = profile_name(os.environ.get("QA_PROFILE") or None)
+    profile = profile_name(config.get("bastion_instance_profile_name")) or fallback
+    config["n8n_instance_profile_name"] = profile_name(config.get("n8n_instance_profile_name"))
+    require(profile and config.get("enable_keycloak") is True and config.get("enable_kafka") is True
             and config.get("oidc_audience") == "reboot-api", "Set the QA SSM profile, Keycloak, audience and Kafka.")
     config["bastion_instance_profile_name"] = profile
+    if not pins:
+        require(config.get("enable_n8n_login_notifications", False) is False,
+                "Keep login notifications disabled during QA bootstrap.")
+    if not pins and operation != "release":
+        overrides = config.get("service_overrides", {})
+        require({"device", "publication"} <= overrides.keys(), "Configure all QA services.")
+        for name in ("identity", "organization"):
+            overrides.setdefault(name, {})
+        for service in overrides.values():
+            service["routes_enabled"] = False
+        config.update(deploy_ecs=False, deploy_keycloak=False, enable_organization_oidc=False)
     if operation == "initialize":
         return
     outputs = {k: v["value"] for k, v in json.loads(terraform("output", "-json").stdout).items()
                if not v["sensitive"]}
     if operation == "keycloak" and not pins:
         require(not config["deploy_ecs"], "Keycloak bootstrap requires an idle cluster.")
-        publish_keycloak(aws, outputs, config["keycloak_image_tag"])
+        publish_keycloak(aws, outputs, config.get("keycloak_image_tag", "qa"))
         databases(config, outputs)
         config["deploy_keycloak"] = True
         return

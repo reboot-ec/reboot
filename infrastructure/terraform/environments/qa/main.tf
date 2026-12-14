@@ -59,8 +59,16 @@ resource "aws_security_group" "vpc_link" {
   vpc_id = module.networking.vpc_id
 }
 
+variable "enable_api_access_logs" {
+  description = "Keep enabled unless a documented QA lab restriction prevents stage logging."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 module "api_gateway" {
   source                     = "../../modules/api-gateway"
+  enable_access_logs         = var.enable_api_access_logs
   project_name               = var.project_name
   environment                = var.environment
   private_subnet_ids         = module.networking.private_subnet_ids
@@ -230,11 +238,11 @@ module "n8n" {
   public_subnet_id          = module.networking.public_subnet_ids[0]
   allowed_ssh_cidr          = var.n8n_admin_cidr
   key_name                  = var.n8n_key_name
-  instance_profile_name     = var.n8n_instance_profile_name
+  instance_profile_name     = var.n8n_instance_profile_name == null ? null : trimspace(var.n8n_instance_profile_name)
   allocate_elastic_ip       = true
   allow_direct_editor       = var.n8n_allow_direct_editor
   bastion_security_group_id = var.bastion_instance_profile_name == null ? null : module.bastion.security_group_id
-  use_bastion               = var.bastion_instance_profile_name != null
+  use_bastion               = true
   webhook_access = {
     security_group_id = module.ecs_services.service_security_group_ids["identity"]
   }

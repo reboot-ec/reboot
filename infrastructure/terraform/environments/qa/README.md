@@ -1,5 +1,51 @@
 # QA
 
+## REBOOT-61 · Recuperar una inicialización parcial
+
+Si ya existe historial en `qa/terraform.tfstate`, usa **remote** incluso si falló la primera aplicación. Omite la sección de inicialización. Conserva la cuenta, región, bucket original, clave de cifrado del plan, revisores y protección de ramas. No cambies el estado, el bloqueo, el cifrado, el versionado ni el bloqueo de acceso público del backend.
+
+1. En el entorno GitHub `qa` establece `TF_STATE_MODE=remote`, `TF_STATE_KEY=qa/terraform.tfstate`, `TF_STATE_BUCKET` original y `AWS_ACCOUNT_ID=553205503252`. Renueva juntos los tres secretos temporales si expiran. Mantén `TF_PLAN_KEY` y la aprobación en `qa-terraform-apply`.
+2. Usa en `QA_SSM_INSTANCE_PROFILE` el nombre existente verificado en EC2. El flujo lo pasa como `QA_PROFILE`. El JSON tiene prioridad si define `bastion_instance_profile_name`. Usa null para delegar en la variable. Elimina saltos de línea. No uses el ARN ni el nombre del rol. Verifica que se permite asociar el perfil y pasar su rol.
+3. Actualiza estos campos **dentro del secreto completo** `TF_VARS_JSON`. Conserva las redes, bases, contraseñas, roles existentes, imágenes y los cuatro servicios. Mantén `routes_enabled=false` en cada override durante la recuperación inicial.
+
+```json
+{
+  "environment": "qa",
+  "aws_region": "us-east-1",
+  "bastion_instance_profile_name": null,
+  "prepare_cluster": true,
+  "deploy_ecs": false,
+  "enable_kafka": true,
+  "enable_keycloak": true,
+  "deploy_keycloak": false,
+  "enable_organization_oidc": false,
+  "oidc_audience": "reboot-api",
+  "enable_api_access_logs": true,
+  "enable_n8n": true,
+  "n8n_instance_profile_name": null,
+  "n8n_allow_direct_editor": false,
+  "enable_n8n_login_notifications": false
+}
+```
+
+4. En **Actions → CI → Run workflow** elige la rama revisada `qa`. Solo usa `dev` con la excepción autorizada descrita abajo. Para las tres ejecuciones usa `target_env=qa`, `allow_destroy=false`, `build_client_artifacts=true`, `local_profile=smoke` y `run_qa_load_tests=false`.
+
+| Orden | infrastructure | deploy_to_aws | Condición |
+|---|---|---|---|
+| 1 | plan | false | Revisar el resumen y detenerse ante sustituciones, duplicados o cambios inesperados |
+| 2 | apply | false | Se genera otro plan. Revisar de nuevo y aprobar exclusivamente el plan cifrado de esa ejecución con su SHA-256 |
+| 3 | off | true | Solo después de la recuperación, con SSM operativo y los orígenes HTTPS configurados según Primera entrega |
+
+Ante un error o cambios de configuración vuelve al paso 1. Si faltan el linaje, los outputs de entorno o VPC, la propiedad del inventario o parte de los digests, detente para conciliación privada. No autorices destrucción para resolver diferencias. El resumen es limitado y no sustituye la revisión privada de cambios ambiguos.
+
+### Condiciones de recuperación
+
+- **Bastión**. Comprueba que EC2 esté operativo y figure Online en Systems Manager. Revisa agente, confianza EC2, permisos del perfil, DNS, ruta pública y salida HTTPS a los servicios de SSM. El operador necesita autorización para abrir el túnel con `AWS-StartPortForwardingSessionToRemoteHost`. El bastión no recibe conexiones entrantes. El flujo de Keycloak usa PostgreSQL privado 5432 y TLS verify-full para Device y Publication. El plan de infraestructura no ejecuta SQL.
+- **Kafka**. El parámetro público SSM solo selecciona la AMI. El broker no necesita registrarse en Session Manager. Si cambió la AMI más reciente, fija `kafka_ami_id` al ID exacto de la instancia existente en EC2 antes de planificar. No cambies user data durante la recuperación. Comprueba con acceso autorizado la instalación de Docker por HTTPS, el montaje del EBS cifrado, `reboot-kafka.service`, la salud del contenedor y los tópicos. Verifica metadatos desde Device o Publication por la IP privada y TCP 9092. La existencia de EC2 no demuestra disponibilidad.
+- **Logs**. Identifica el principal y el grupo afectados por `CreateLogStream`. Solo si la restricción corresponde al stage HTTP y se admite una excepción temporal de observabilidad, configura `enable_api_access_logs=false` en QA y revisa otro plan. Se conserva el grupo. Restablece true al resolver el permiso. Esto no resuelve errores de logs de ECS ni de creación del grupo.
+- **Web**. El bucket existente debe estar registrado como `aws_s3_bucket.qa_web`. Si el refresco funciona y la cuenta permite la política, Terraform puede agregar la lectura HTTPS de `index.html` y `assets/*`. Si la SCP deniega una lectura requerida como `s3:GetBucketObjectLockConfiguration`, detente y consulta al administrador del laboratorio. Si se prohíbe la política pública, evalúa alojamiento HTTPS aprobado con origen privado y actualiza CORS, callbacks y orígenes de Keycloak. No uses la web HTTP de S3 ni omitas el refresco.
+- **n8n**. Confirma cuota de EC2 y EIP. Usa el documento SSM anterior con destino bastión, host `n8n_private_ip`, puerto remoto y local 5678. Abre `http://localhost:5678` y configura el propietario. Los volúmenes Docker de PostgreSQL y n8n y la clave local en `/opt/n8n/.env` residen en el disco raíz cifrado. Persisten tras reinicios. Antes de reemplazar la instancia exige respaldo protegido y restauración comprobada de datos y clave. No publiques el editor. Identity comparte el puerto privado 5678 con el editor, sin filtrado por ruta en el grupo de seguridad. La salida específica desde Identity se habilita al activar las notificaciones. Configura primero SMTP, el [workflow](../../../n8n/workflows/login-email-notification.json), autenticación de cabecera y el secreto de Secrets Manager. Activa las notificaciones en una entrega posterior revisada de Identity.
+
 QA usa `qa/terraform.tfstate` y la red `10.30.0.0/16` con los valores de ejemplo. Es un ambiente desechable. RDS omite el snapshot final y ECR permite eliminar repositorios con imágenes.
 
 ## Primer despliegue con GitHub Actions
@@ -31,7 +77,7 @@ En Settings → Environments → qa configura estas variables y secretos.
 1. IAM → Roles → LabRole. Contrasta el ARN del JSON, la confianza de ECS Tasks y el acceso a ECR, Logs y Secrets Manager. El ejecutor debe poder pasar el rol. En EC2 → Launch instance → Advanced details → IAM instance profile consulta el nombre real sin lanzar instancias. Confirma confianza EC2, acceso SSM y permiso del ejecutor para usar el documento AWS-StartPortForwardingSessionToRemoteHost.
 2. Confirma disponibilidad de las dos zonas, cinco RDS PostgreSQL, cinco tareas Fargate, EC2, VPC endpoints, ALB, API Gateway y lectura del parámetro público de Amazon Linux 2023. El laboratorio debe permitir descargar imágenes de Quay y Docker Hub desde el runner y el broker respectivamente. Terraform reutiliza los roles existentes.
 3. S3 → Block Public Access settings for this account. Comprueba que se admite lectura pública HTTPS de index.html y assets. Mantén privado el bucket de estado. El flujo crea ambos buckets, por lo que no debes crear previamente el de la web.
-4. Actions → CI → Run workflow → dev. Usa `target_env=qa`, `infrastructure=initialize`, `deploy_to_aws=false`, `allow_destroy=false` y `build_client_artifacts=false`. Revisa el plan antes de aprobar. Se preparan los repositorios y el clúster sin tareas ni imágenes de ECR. Se generan las credenciales de Keycloak en Secrets Manager si no existen. Ante un fallo parcial, concilia el inventario y el estado antes de volver a inicializar.
+4. Solo sin historial ni infraestructura existente, usa Actions → CI → Run workflow → dev con `target_env=qa`, `infrastructure=initialize`, `deploy_to_aws=false`, `allow_destroy=false` y `build_client_artifacts=false`. Revisa el plan antes de aprobar. Ante un fallo parcial con estado remoto sigue la recuperación REBOOT-61.
 
 ### Primera entrega
 
