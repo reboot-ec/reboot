@@ -99,6 +99,8 @@ override.tf.json
 terraform.rc
 tfplan
 *.tfvars
+*.tfvars.json
+**/$plan
 
 # Keep Terraform dependency lock files under version control.
 
