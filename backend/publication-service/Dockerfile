@@ -5,8 +5,11 @@ WORKDIR /workspace
 
 COPY pom.xml pom.xml
 COPY backend/publication-service/pom.xml backend/publication-service/pom.xml
-COPY backend/publication-service/src/main/ backend/publication-service/src/main/
 COPY scripts/maven-package.sh scripts/maven-package.sh
+# Resolve the compile classpath before source changes invalidate packaging.
+RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
+    sh scripts/maven-package.sh backend/publication-service/pom.xml compile
+COPY backend/publication-service/src/main/ backend/publication-service/src/main/
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
     sh scripts/maven-package.sh backend/publication-service/pom.xml
 

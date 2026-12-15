@@ -111,11 +111,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/backend-java
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
+          services: ${{ needs.changes.outputs.services }}
+          scope: local-jars
       - uses: actions/download-artifact@v4
         if: needs.changes.outputs.services != '[]'
         with:
@@ -131,7 +130,7 @@ jobs:
           while read -r service module; do
             jar="$service-service-1.0.0-SNAPSHOT.jar"
             if ! jq -e --arg s "$service" 'index($s) != null' <<< "$SELECTED" >/dev/null; then
-              bash ./mvnw -B -ntp -pl "$module" -am -DskipTests package
+              sh scripts/maven-package.sh --ci -pl "$module" -am -DskipTests package
               cp "$module/target/$jar" e2e-jars/
             fi
             test -s "e2e-jars/$jar"
@@ -145,7 +144,7 @@ jobs:
           overwrite: true
 
   e2e-tests:
-    name: "${{ matrix.suite == 'backend' && 'Backend - End-to-End Tests' || matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' || format('Backend - Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}"
+    name: "${{ matrix.suite == 'backend' && 'Backend — E2E Tests' || matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' || format('Backend — Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}"
     needs: [changes, local-jars]
     if: >-
       !cancelled() && needs.local-jars.result == 'success' &&
@@ -397,7 +396,7 @@ jobs:
         with:
           terraform_wrapper: false
       - name: Check formatting
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive >/dev/null 2>&1 || { echo "::error::Terraform formatting check failed."; exit 1; }
       - name: Initialize and validate Terraform directories
         if: success() || failure()
         shell: bash
@@ -414,8 +413,8 @@ jobs:
           status=0
           for directory in "${directories[@]}"; do
             echo "::group::Terraform $directory"
-            if ! terraform -chdir="$directory" init -backend=false -input=false -no-color ||
-               ! terraform -chdir="$directory" validate -no-color; then
+            if ! terraform -chdir="$directory" init -backend=false -input=false -no-color >/dev/null 2>&1 ||
+               ! terraform -chdir="$directory" validate -no-color >/dev/null 2>&1; then
               echo "::error::Terraform validation failed in $directory."
               status=1
             fi

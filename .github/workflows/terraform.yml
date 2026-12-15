@@ -66,11 +66,16 @@ jobs:
             *) exit 1 ;;
           esac
           cd infrastructure/terraform
-          terraform fmt -check -recursive "environments/$TARGET"
-          terraform fmt -check -recursive modules
+          check_terraform() {
+            terraform "$@" >/dev/null 2>&1 || {
+              echo "::error::Terraform $1 failed. Review configuration privately."
+              exit 1
+            }
+          }
+          check_terraform fmt -check -recursive "environments/$TARGET"
+          check_terraform fmt -check -recursive modules
           for root in bootstrap-state "environments/$TARGET"; do
-            terraform -chdir="$root" init -backend=false
-            terraform -chdir="$root" validate
+            (cd "$root" && check_terraform init -backend=false && check_terraform validate)
           done
 
   credentials:

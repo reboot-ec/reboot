@@ -9,6 +9,9 @@ enable_kafka    = true
 enable_keycloak = true
 oidc_audience   = "reboot-api"
 
+# For recovery, set kafka_ami_id to the verified running broker AMI if needed.
+# kafka_ami_id = null
+
 vpc_cidr = "10.30.0.0/16"
 
 public_subnet_cidrs = [
@@ -109,10 +112,12 @@ cors_allowed_origins = [
   "http://localhost",
 ]
 
-# Opt in to n8n, then configure its workflow before enabling login notifications.
-# enable_n8n                     = true
-# n8n_allow_direct_editor        = false
-# enable_n8n_login_notifications = false
+# REBOOT-61 requires a verified Bastion profile. No profile required on n8n.
+enable_api_access_logs         = true
+enable_n8n                     = true
+n8n_instance_profile_name      = null
+n8n_allow_direct_editor        = false
+enable_n8n_login_notifications = false
 # Set n8n_webhook_key_secret_arn after configuring the workflow.
 
 # Provide database and application passwords through the approved secret store as

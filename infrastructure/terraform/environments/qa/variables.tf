@@ -133,15 +133,25 @@ variable "n8n_key_name" {
 }
 
 variable "n8n_allow_direct_editor" {
-  description = "Allow direct HTTP access to the n8n editor from n8n_admin_cidr."
+  description = "Direct editor access is disabled in QA."
   type        = bool
   default     = false
+
+  validation {
+    condition     = !var.n8n_allow_direct_editor
+    error_message = "Use the SSM bastion for n8n administration."
+  }
 }
 
 variable "n8n_instance_profile_name" {
   description = "Optional existing EC2 instance profile for n8n Session Manager access."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.n8n_instance_profile_name == null || can(regex("^[A-Za-z0-9_+=,.@-]{1,128}$", trimspace(var.n8n_instance_profile_name)))
+    error_message = "Use an existing EC2 profile name or null."
+  }
 }
 
 variable "enable_n8n_login_notifications" {

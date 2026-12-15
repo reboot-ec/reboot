@@ -130,6 +130,12 @@ resource "aws_cloudwatch_log_group" "api_access" {
   }
 }
 
+variable "enable_access_logs" {
+  type     = bool
+  default  = true
+  nullable = false
+}
+
 resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.http.id
   name        = "$default"
@@ -141,18 +147,21 @@ resource "aws_apigatewayv2_stage" "default" {
     aws_apigatewayv2_route.keycloak
   ]
 
-  access_log_settings {
-    destination_arn = aws_cloudwatch_log_group.api_access.arn
-    format = jsonencode({
-      requestId      = "$context.requestId"
-      sourceIp       = "$context.identity.sourceIp"
-      requestTime    = "$context.requestTime"
-      httpMethod     = "$context.httpMethod"
-      routeKey       = "$context.routeKey"
-      status         = "$context.status"
-      protocol       = "$context.protocol"
-      responseLength = "$context.responseLength"
-    })
+  dynamic "access_log_settings" {
+    for_each = var.environment == "qa" && !var.enable_access_logs ? [] : [true]
+    content {
+      destination_arn = aws_cloudwatch_log_group.api_access.arn
+      format = jsonencode({
+        requestId      = "$context.requestId"
+        sourceIp       = "$context.identity.sourceIp"
+        requestTime    = "$context.requestTime"
+        httpMethod     = "$context.httpMethod"
+        routeKey       = "$context.routeKey"
+        status         = "$context.status"
+        protocol       = "$context.protocol"
+        responseLength = "$context.responseLength"
+      })
+    }
   }
 
   tags = {
