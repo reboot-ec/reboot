@@ -90,6 +90,18 @@ def terraform(action, *args):
             b"quota": "quota",
         }
         labels = [label for marker, label in categories.items() if marker in diagnostic]
+        if target == "qa":
+            for action_name in (b"create-bucket", b"list-buckets", b"get-bucket-location",
+                                b"get-bucket-encryption", b"get-public-access-block", b"get-bucket-policy"):
+                if action_name + b" failed" in diagnostic:
+                    labels.append(action_name.decode())
+            for marker in (b"getpublicaccessblock", b"putpublicaccessblock", b"getbucketpolicy",
+                           b"putbucketwebsite", b"getbucketwebsite", b"createbucket",
+                           b"getbucketencryption", b"qa_web.py"):
+                if marker in diagnostic:
+                    labels.append(marker.decode())
+            if b"qa_web.py" in diagnostic or b"s3" in diagnostic:
+                labels.append("check Academy S3 permissions and QA web protections per REBOOT-61")
         raise SystemExit(f"Terraform {action} failed. " + (", ".join(labels) or "Review privately."))
     return result
 
@@ -158,6 +170,9 @@ def bootstrap():
     owned = [item["Name"] for item in aws("s3api", "list-buckets")["Buckets"]]
     if initial:
         inventory_guard()
+        if target == "qa":
+            from qa_web import check_account_access
+            check_account_access()
         require(not any(b.startswith(prefix) for b in owned if b != bucket),
                 "Existing application bucket without state.")
     if bucket not in owned:
@@ -243,12 +258,30 @@ def existing_pins(config=None):
                         require(config.get("kafka_ami_id") in (None, attrs["ami"]),
                                 "Kafka AMI pin differs from the existing broker.")
                         config["kafka_ami_id"] = attrs["ami"]
-        web = f"{prefix}web-{account}"
-        if any(b["Name"] == web for b in aws("s3api", "list-buckets")["Buckets"]):
-            require(any(r["type"] == "aws_s3_bucket" and r["name"] == "qa_web"
-                        and not r.get("module") and i["attributes"].get("id") == web
-                        for r in managed for i in r["instances"]),
-                    "Existing QA frontend bucket outside expected state address. Stop for reconciliation.")
+        from qa_web import WEB, inspect
+        require(not any(r["type"] == "aws_s3_bucket" for r in managed),
+                "Managed S3 bucket in QA state. Stop for manual REBOOT-61 ownership review.")
+        markers = [i for r in managed if not r.get("module") and r["type"] == "terraform_data"
+                   and r["name"] == "qa_web" for i in r["instances"]]
+        if markers:
+            recorded = markers[0]["attributes"]["input"]
+            if isinstance(recorded, dict):
+                recorded = recorded.get("value")
+            require(len(markers) == 1 and recorded == WEB, "Unexpected QA web ownership marker.")
+        else:
+            require(env.get("QA_WEB_MIGRATION_LINEAGE") == state["lineage"],
+                    "Missing QA web marker. Complete the approved REBOOT-61 migration first.")
+        require(outputs.get("web_bucket_name", {}).get("value", WEB) == WEB,
+                "QA web output mismatch.")
+        for r in managed:
+            if r["type"] in {"aws_s3_bucket_policy", "aws_s3_bucket_public_access_block",
+                             "aws_s3_bucket_website_configuration"}:
+                require(r.get("module", "") in ("", "module.web") and r["name"] == "web"
+                        and all(i["attributes"].get("bucket") == WEB for i in r["instances"]),
+                        "Unexpected S3 configuration ownership. Reconcile privately.")
+        inspect()
+        print(f"Verified {WEB} owner, region, encryption and access controls. "
+              + ("Recorded QA marker." if markers else "Approved migration lineage."))
     pins = outputs.get("service_image_digests", {}).get("value", {}).copy()
     live_services = set()
     for resource in managed:
@@ -470,6 +503,9 @@ def main():
         if not initial:
             existing_pins()
         terraform("apply", "-input=false", "-lock-timeout=120s", plan)
+        if target == "qa" and operation != "ecr":
+            from qa_web import inspect
+            inspect(published=True)
     elif stage == "outputs":
         values = json.loads(terraform("output", "-json").stdout)
         fields = {"environment", "ecs_cluster_name", "service_names", "ecs_service_names",

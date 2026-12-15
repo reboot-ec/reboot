@@ -7,14 +7,32 @@ locals {
   web_cors_origins = distinct(concat(var.cors_allowed_origins, [local.web_https_origin]))
 }
 
-resource "aws_s3_bucket" "qa_web" {
-  bucket = local.web_bucket_name
+# Record the checked name without invoking the generic S3 resource's Object Lock read.
+resource "terraform_data" "qa_web" {
+  input = local.web_bucket_name
+
+  provisioner "local-exec" {
+    command = "python3 ../../../../scripts/ci/qa_web.py"
+    environment = {
+      WEB_BUCKET = local.web_bucket_name
+    }
+  }
+}
+
+removed {
+  from = aws_s3_bucket.qa_web
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 module "web" {
-  source      = "../../modules/static-web"
-  bucket_name = aws_s3_bucket.qa_web.id
-  https_only  = true
+  source                      = "../../modules/static-web"
+  bucket_name                 = local.web_bucket_name
+  bucket_created_during_apply = true
+  https_only                  = true
+  depends_on                  = [terraform_data.qa_web]
 }
 
 output "web_url" {
