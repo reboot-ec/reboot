@@ -47,7 +47,17 @@ def emit(name, value):
 def aws(service, action, *args):
     result = subprocess.run(["aws", service, action, *args, "--output", "json",
                              "--no-cli-pager"], capture_output=True)
-    require(result.returncode == 0, f"AWS {service} {action} failed. Check session and permissions.")
+    if result.returncode:
+        reasons = {
+            b"expiredtoken": "renew the three Academy session secrets",
+            b"nosuchentity": "check the existing IAM profile name and account",
+            b"explicit deny": "ask the lab administrator to review the explicit deny",
+            b"accessdenied": "check permissions for this operation",
+            b"throttl": "request throttled, retry later",
+        }
+        reason = next((v for k, v in reasons.items() if k in result.stderr.lower()),
+                      "check session, permissions and resource availability")
+        raise SystemExit(f"AWS {service} {action} failed. {reason}.")
     return json.loads(result.stdout or b"{}")
 
 
@@ -62,6 +72,11 @@ def terraform(action, *args):
         diagnostic = (result.stdout + result.stderr).lower()
         categories = {
             b"instance profile": "EC2 profile",
+            b"iam:passrole": "IAM role delegation",
+            b"invalidamiid": "AMI unavailable in this region",
+            b"addresslimitexceeded": "Elastic IP quota",
+            b"vcpulimitexceeded": "EC2 vCPU quota",
+            b"unauthorizedoperation": "EC2 authorization",
             b"invalidparametervalue": "invalid AWS parameter",
             b"createlogstream": "CloudWatch stream",
             b"getbucketobjectlockconfiguration": "S3 Object Lock read",
@@ -197,7 +212,7 @@ def init():
               *(["-lockfile=readonly"] if stage == "apply" else []))
 
 
-def existing_pins():
+def existing_pins(config=None):
     state = json.loads(terraform("state", "pull").stdout)
     outputs = state["outputs"]
     require(state.get("lineage") and outputs.get("environment", {}).get("value") == target,
@@ -212,6 +227,22 @@ def existing_pins():
             any(t["Key"] == "Environment" and t["Value"] == target for t in vpc[0]["Tags"]),
             "VPC ownership mismatch.")
     if target == "qa":
+        # Keep the tracked broker on its original AMI when the public SSM alias advances.
+        for resource in managed:
+            if (resource.get("module") == "module.kafka[0]" and resource["type"] == "aws_instance"
+                    and resource["name"] == "broker"):
+                for instance in resource["instances"]:
+                    attrs = instance["attributes"]
+                    reservations = aws("ec2", "describe-instances", "--instance-ids", attrs["id"])["Reservations"]
+                    brokers = [i for r in reservations for i in r["Instances"]]
+                    require(len(brokers) == 1 and brokers[0]["VpcId"] == vpc[0]["VpcId"]
+                            and brokers[0]["ImageId"] == attrs["ami"] and brokers[0]["Architecture"] == "x86_64"
+                            and brokers[0]["State"]["Name"] not in {"terminated", "shutting-down"},
+                            "QA Kafka instance or AMI mismatch. Reconcile privately.")
+                    if config is not None:
+                        require(config.get("kafka_ami_id") in (None, attrs["ami"]),
+                                "Kafka AMI pin differs from the existing broker.")
+                        config["kafka_ami_id"] = attrs["ami"]
         web = f"{prefix}web-{account}"
         if any(b["Name"] == web for b in aws("s3api", "list-buckets")["Buckets"]):
             require(any(r["type"] == "aws_s3_bucket" and r["name"] == "qa_web"
@@ -219,6 +250,7 @@ def existing_pins():
                         for r in managed for i in r["instances"]),
                     "Existing QA frontend bucket outside expected state address. Stop for reconciliation.")
     pins = outputs.get("service_image_digests", {}).get("value", {}).copy()
+    live_services = set()
     for resource in managed:
         if resource["type"] != "aws_ecs_service" or resource.get("module") != "module.ecs_services":
             continue
@@ -234,13 +266,20 @@ def existing_pins():
                 repo, _, digest = container["image"].partition("@")
                 name = repo.split("/")[-1].removeprefix(prefix).removesuffix("-service")
                 if name in services:
+                    if target == "qa":
+                        require(name == instance.get("index_key")
+                                and repo == f"{account}.dkr.ecr.{region}.amazonaws.com/{prefix}{name}-service"
+                                and pins.get(name, digest) == digest,
+                                "QA live image differs from the expected repository or state pin.")
+                        live_services.add(name)
                     matched = True
                     require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
                             "Resolve mutable ECS images manually before continuing.")
                     pins[name] = digest
             require(target != "qa" or matched, "Unrecognized QA service image. Reconcile manually.")
     if target == "qa":
-        require(not pins or pins.keys() == services, "Partial QA image pins. Reconcile manually.")
+        require(pins.keys() == live_services and (not pins or pins.keys() == services),
+                "Partial QA deployment or stale image pins. Reconcile manually.")
     return pins
 
 
@@ -257,7 +296,7 @@ def prepare():
     config = json.loads(env.pop("VARIABLES"))
     require(config["environment"] == target and config.get("project_name", "reboot") == "reboot"
             and config.get("aws_region", region) == region, "Wrong Terraform inputs.")
-    pins = {} if initial else existing_pins()
+    pins = {} if initial else existing_pins(config)
     if initial:
         require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
                 "Configure Device and Publication before initialization.")
@@ -271,6 +310,9 @@ def prepare():
     incoming = {} if initial and target == "qa" else json.loads(env["DIGESTS"])
     selected = set(json.loads(env["SELECTED"]))
     config["image_digests"] = {**config.get("image_digests", {}), **incoming, **pins}
+    if target == "qa" and not release:
+        # An idle cluster must not acquire deployment pins from stale CI variables.
+        config["image_digests"] = pins
     if release or (target == "qa" and pins.keys() == services):
         require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
                 "Configure all services.")
@@ -300,6 +342,10 @@ def prepare():
     changed = result.returncode == 2
     emit("changed", str(changed).lower())
     report = json.loads(terraform("show", "-json", plan).stdout)
+    if target == "qa" and not initial:
+        require(not any(item["mode"] == "managed" and "delete" in item["change"]["actions"]
+                        for item in report.get("resource_drift", [])),
+                "Tracked QA resource disappeared during refresh. Reconcile before recreating it.")
     revised = {item.get("index") for item in report.get("resource_changes", [])
                if item.get("module_address") == "module.ecs_services"
                and item["type"] == "aws_ecs_task_definition" and "create" in item["change"]["actions"]}

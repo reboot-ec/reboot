@@ -85,7 +85,7 @@ for line in "${service_list[@]}"; do
     esac
 
     mvn_result=0
-    if bash ./mvnw -B -ntp -f "$MODULE/pom.xml" clean "${goals[@]}" \
+    if sh scripts/maven-package.sh --ci -f "$MODULE/pom.xml" clean "${goals[@]}" \
       -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true < /dev/null; then
       :
     else

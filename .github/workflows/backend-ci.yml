@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   unit:
-    name: Backend - Unit Tests
+    name: Backend — Unit Tests
     if: inputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -22,11 +22,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/backend-java
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
+          services: ${{ inputs.services }}
+          scope: Unit
       - name: Run unit tests for selected services
         run: bash scripts/ci/backend.sh
       - uses: actions/upload-artifact@v4
@@ -39,8 +38,9 @@ jobs:
           overwrite: true
 
   functional:
-    name: Backend - Functional Tests
-    if: inputs.services != '[]'
+    name: Backend — Functional Tests
+    needs: unit
+    if: "!cancelled() && inputs.services != '[]'"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -50,11 +50,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/backend-java
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
+          services: ${{ inputs.services }}
+          scope: Functional
       - name: Run functional tests for selected services
         run: bash scripts/ci/backend.sh
       - uses: actions/upload-artifact@v4
@@ -67,8 +66,9 @@ jobs:
           overwrite: true
 
   integration:
-    name: Backend - Integration Tests
-    if: inputs.services != '[]'
+    name: Backend — Integration Tests
+    needs: unit
+    if: "!cancelled() && inputs.services != '[]'"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -78,11 +78,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/backend-java
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
+          services: ${{ inputs.services }}
+          scope: Integration
       - name: Run integration tests for selected services
         run: bash scripts/ci/backend.sh
       - uses: actions/upload-artifact@v4
@@ -102,6 +101,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         service: ${{ fromJSON(inputs.services) }}
     env:
@@ -113,14 +113,10 @@ jobs:
           persist-credentials: false
       - name: Resolve service
         run: python3 -B scripts/ci/backend.py configure
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/backend-java
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-          cache-dependency-path: |
-            pom.xml
-            backend/**/pom.xml
+          services: ${{ inputs.services }}
+          scope: package-${{ matrix.service }}
       - uses: actions/download-artifact@v4
         with:
           pattern: suite-*-reports
@@ -141,7 +137,7 @@ jobs:
             \) -print -quit)"
             cp -a "$evidence/." "$target/"
           done
-          bash ./mvnw -B -ntp -pl "$MODULE" -am -DskipTests verify
+          sh scripts/maven-package.sh --ci -pl "$MODULE" -am -DskipTests verify
       - name: Require complete test evidence and stage the verified JAR
         run: python3 -B scripts/ci/backend.py verify
       - uses: actions/upload-artifact@v4

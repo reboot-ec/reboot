@@ -108,12 +108,19 @@ def profile_name(value):
 
 
 def configure(config, operation, pins, terraform, aws):
-    fallback = profile_name(os.environ.get("QA_PROFILE") or None)
-    profile = profile_name(config.get("bastion_instance_profile_name")) or fallback
+    profile = (profile_name(config.get("bastion_instance_profile_name"))
+               or profile_name(os.environ.get("QA_PROFILE") or None))
     config["n8n_instance_profile_name"] = profile_name(config.get("n8n_instance_profile_name"))
     require(profile and config.get("enable_keycloak") is True and config.get("enable_kafka") is True
             and config.get("oidc_audience") == "reboot-api", "Set the QA SSM profile, Keycloak, audience and Kafka.")
     config["bastion_instance_profile_name"] = profile
+    profiles = {profile}
+    if config.get("enable_n8n") and config["n8n_instance_profile_name"]:
+        profiles.add(config["n8n_instance_profile_name"])
+    for name in profiles:
+        spec = aws("iam", "get-instance-profile", "--instance-profile-name", name)["InstanceProfile"]
+        require(spec["InstanceProfileName"] == name and len(spec["Roles"]) == 1,
+                "Expected an existing EC2 instance profile with one attached role.")
     if not pins:
         require(config.get("enable_n8n_login_notifications", False) is False,
                 "Keep login notifications disabled during QA bootstrap.")

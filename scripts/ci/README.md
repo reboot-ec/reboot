@@ -25,14 +25,29 @@ Usa Python 3.12 y Git con historial completo.
 
 ## Fase 3 - Backend CI
 
-El job backend invoca backend-ci.yml con services en JSON. Unit, Functional e
-Integration son jobs independientes que recorren dinamicamente los servicios
-seleccionados en services.json; cada categoria puede ejecutarse en paralelo y
-cada servicio aparece identificado en los logs. Cada job usa Java 17 y el
+El job backend invoca backend-ci.yml con services en JSON. Unit prepara la
+caché común de Maven. Functional e Integration se ejecutan después en paralelo,
+incluso si Unit falla, salvo cancelación. El empaquetado admite dos servicios
+simultáneos. Cada job recorre su selección y usa Java 17 y el
 Maven Wrapper desde la raiz. Identity y Organization usan H2 con Surefire
 para sus integraciones. Device y Publication usan PostgreSQL, Kafka y
 Failsafe. Las credenciales y los proyectos Compose son efimeros y aislados
 por servicio, ejecucion y categoria.
+
+La acción local backend-java guarda el repositorio Maven y la distribución del
+wrapper entre ejecuciones con actions/cache. Las claves separan sistema, arquitectura,
+JDK, POM, wrapper, servicios y tarea. Al faltar una clave exacta se intenta recuperar
+una caché compatible. Una tarea exitosa puede guardar sus complementos adicionales
+sin competir por la misma clave que Unit. La expulsión y el alcance por rama pueden
+producir arranques en frío. Los reintentos de transferencias transitorias usan
+`-U` y esperas de 45, 90 y 180 segundos más 0–15 segundos aleatorios por intento.
+
+Buildx exporta a GHA las capas de la imagen de ejecución por servicio. CI entrega
+el JAR verificado al constructor y E2E usa los JAR sin recompilar en Compose.
+En compilaciones locales desde fuentes, una fase compile sin fuentes resuelve el
+classpath antes de copiar el código. El montaje bloqueado reboot-maven comparte
+descargas entre servicios del mismo constructor. Su contenido puede perderse al
+limpiar o cambiar el constructor y no viaja con las capas exportadas.
 
 Cada artefacto suite-<categoria>-reports conserva los reportes JUnit por
 servicio y categoria. El empaquetado espera las tres categorias, exige sus

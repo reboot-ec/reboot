@@ -4,9 +4,11 @@ FROM maven:3.9.6-eclipse-temurin-17-alpine AS build
 WORKDIR /workspace
 
 COPY backend/identity-service/pom.xml backend/identity-service/pom.xml
-COPY backend/identity-service/src/main/ backend/identity-service/src/main/
-
 COPY scripts/maven-package.sh scripts/maven-package.sh
+# Resolve the compile classpath before source changes invalidate packaging.
+RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
+    sh scripts/maven-package.sh backend/identity-service/pom.xml compile
+COPY backend/identity-service/src/main/ backend/identity-service/src/main/
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
     sh scripts/maven-package.sh backend/identity-service/pom.xml
 

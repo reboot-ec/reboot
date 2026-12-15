@@ -1,0 +1,32 @@
+name: Backend Java and Maven cache
+description: Restore compatible dependencies and save successful additions by workload
+inputs:
+  scope:
+    description: Suite or package workload
+    required: true
+  services:
+    description: Selected service matrix
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    # Cache only downloaded artifacts and the wrapper distribution. Separate
+    # immutable keys let package and integration jobs retain their extra plugins.
+    - uses: actions/cache@v4
+      env:
+        PREFIX: maven-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-
+        MODEL: ${{ hashFiles('**/pom.xml', '.mvn/**', 'mvnw') }}
+        SELECTED: ${{ join(fromJSON(inputs.services), '-') || 'none' }}
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper/dists
+        key: ${{ env.PREFIX }}${{ env.MODEL }}-${{ env.SELECTED }}-${{ inputs.scope }}
+        restore-keys: |
+          ${{ env.PREFIX }}${{ env.MODEL }}-${{ env.SELECTED }}-
+          ${{ env.PREFIX }}${{ env.MODEL }}-
+          ${{ env.PREFIX }}
