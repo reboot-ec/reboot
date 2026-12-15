@@ -8,6 +8,8 @@ import subprocess
 import sys
 import zipfile
 
+from qa_inventory import check_tags, cluster_matches, empty_inactive
+
 os.umask(0o077)
 env = os.environ
 stage = sys.argv[1]
@@ -44,9 +46,13 @@ def emit(name, value):
         print(f"{name}={value}", file=stream)
 
 
+def aws_result(service, action, *args):
+    return subprocess.run(["aws", service, action, *args, "--output", "json",
+                           "--no-cli-pager"], capture_output=True)
+
+
 def aws(service, action, *args):
-    result = subprocess.run(["aws", service, action, *args, "--output", "json",
-                             "--no-cli-pager"], capture_output=True)
+    result = aws_result(service, action, *args)
     if result.returncode:
         reasons = {
             b"expiredtoken": "renew the three Academy session secrets",
@@ -108,35 +114,25 @@ def terraform(action, *args):
 
 def _ecs_cluster_is_empty_inactive(cluster_arn):
     response = aws("ecs", "describe-clusters", "--clusters", cluster_arn)
-    clusters = response.get("clusters")
-    if not isinstance(clusters, list) or response.get("failures") != [] or len(clusters) != 1:
-        return False
-    cluster = clusters[0]
-    counters = ("activeServicesCount", "pendingTasksCount", "runningTasksCount",
-                "registeredContainerInstancesCount")
-    return (isinstance(cluster, dict) and cluster.get("clusterArn") == cluster_arn
-            and cluster.get("status") == "INACTIVE"
-            and all(type(cluster.get(counter)) is int and cluster[counter] == 0
-                    for counter in counters))
+    return empty_inactive(response, cluster_arn)
 
 
 def inventory_guard(managed=None):
     verified_residuals = []
+    clean_qa = managed is None and target == "qa" and initial and mode == "new"
     if managed is None:
         tags = aws("resourcegroupstaggingapi", "get-resources", "--tag-filters",
                    f"Key=Environment,Values={target}", "Key=Project,Values=REBOOT")
-        blockers = []
-        for mapping in tags["ResourceTagMappingList"]:
-            resource = mapping.get("ResourceARN", "<missing ResourceARN>")
-            if (isinstance(resource, str) and
-                    re.fullmatch(r"arn:[^:]+:ecs:[^:]+:\d{12}:cluster/.+", resource)):
-                if _ecs_cluster_is_empty_inactive(resource):
-                    verified_residuals.append(resource)
-                    continue
-                blockers.append(f"{resource} (not verified inactive and empty)")
-            else:
-                blockers.append(resource)
-        require(not blockers, "Tagged infrastructure without state. Reconcile privately.")
+        if clean_qa:
+            check_tags(tags, region, account, aws_result)
+        else:
+            for mapping in tags["ResourceTagMappingList"]:
+                resource = mapping.get("ResourceARN")
+                require(isinstance(resource, str) and
+                        re.fullmatch(r"arn:[^:]+:ecs:[^:]+:\d{12}:cluster/.+", resource)
+                        and _ecs_cluster_is_empty_inactive(resource),
+                        "Tagged infrastructure without state. Reconcile privately.")
+                verified_residuals.append(resource)
     tracked = {(r["type"], i["attributes"].get(field))
                for r in managed or [] for i in r["instances"]
                for field in ("id", "name", "identifier", "arn")
@@ -149,6 +145,8 @@ def inventory_guard(managed=None):
     found.update(("aws_ecr_repository", r["repositoryName"]) for r in repos
                  if r["repositoryName"].startswith(prefix))
     for cluster_arn in clusters:
+        if clean_qa:
+            require(cluster_matches(cluster_arn, region, account), "Invalid QA ECS inventory ARN.")
         if not cluster_arn.split("/")[-1].startswith(prefix):
             continue
         if _ecs_cluster_is_empty_inactive(cluster_arn):

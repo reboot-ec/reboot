@@ -142,6 +142,27 @@ En Settings → Environments → qa configura estas variables y secretos.
 3. Revisa los bloqueos de cuenta y las restricciones del laboratorio. Solo la aplicación aprobada confirma si se permite la política pública HTTPS. Mantén privado el bucket de estado. El flujo crea ambos buckets, por lo que no debes crear previamente el de la web.
 4. Solo sin historial ni infraestructura existente, usa Actions → CI → Run workflow → dev con `target_env=qa`, `infrastructure=initialize`, `deploy_to_aws=false`, `allow_destroy=false` y `build_client_artifacts=false`. Revisa el plan antes de aprobar. Ante un fallo parcial con estado remoto sigue la recuperación REBOOT-61.
 
+### REBOOT-61 · Referencias residuales tras reiniciar Learner Lab
+
+Solo en QA con `TF_STATE_MODE=new` e `infrastructure=initialize`, el inventario contrasta cada referencia etiquetada con una consulta de solo lectura por ID. Verifica la partición AWS, región, cuenta, tipo e identificador. API Gateway usa el segmento de cuenta vacío y la sesión de la cuenta verificada. Se mantienen los controles de historial de estado, inventario directo y aprobaciones.
+
+| Recurso | Consulta | Código admitido |
+|---|---|---|
+| Regla de grupo de seguridad | DescribeSecurityGroupRules | InvalidSecurityGroupRuleId.NotFound |
+| Endpoint VPC | DescribeVpcEndpoints | InvalidVpcEndpointId.NotFound |
+| Instancia | DescribeInstances | InvalidInstanceID.NotFound |
+| VPC | DescribeVpcs | InvalidVpcID.NotFound |
+| Subred | DescribeSubnets | InvalidSubnetID.NotFound |
+| Grupo de seguridad | DescribeSecurityGroups | InvalidGroup.NotFound |
+| Tabla de rutas | DescribeRouteTables | InvalidRouteTableID.NotFound |
+| VPC Link | GetVpcLink de API Gateway V2 | NotFoundException |
+
+En EC2 también se admite una respuesta cuyo único campo sea la lista esperada vacía, por ejemplo `{"Reservations":[]}`. ECS exige el ARN exacto, estado INACTIVE, cero servicios activos, tareas pendientes, tareas en ejecución e instancias registradas, sin fallos en la respuesta. Un recurso en eliminación sigue bloqueando.
+
+Cada línea `QA tag` incluye posición, tipo y los primeros 12 caracteres del SHA-256 del ARN en UTF-8. Correlaciona la huella en privado. `verified residual` solo descarta esa referencia en esa consulta. Ante `BLOCKED`, revisa el recurso en su servicio, la sesión y los permisos. Espera a que termine cualquier eliminación en curso. Un ARN desconocido, una respuesta ambigua, un fallo de red o una denegación detienen la inicialización. El flujo no elimina recursos ni etiquetas. DLM queda fuera de las consultas directas y una referencia DLM bloquea el proceso.
+
+Para comprobar el cambio, ejecuta desde la raíz `python -m unittest discover -s scripts/ci -p test_qa_inventory.py` con respuestas simuladas. Después de confirmar que no hay estado ni historial, usa la rama revisada `qa` con los parámetros del paso 4, `local_profile=smoke` y `run_qa_load_tests=false`. Revisa los registros de bootstrap y el plan antes de aprobar. El inventario puede repetirse entre etapas y cambiar por consistencia eventual. Nunca uses initialize para recuperar un estado existente.
+
 ### Primera entrega
 
 1. Tras la inicialización cambia `TF_STATE_MODE` a `remote`. Copia `api_base_url` del resumen a la variable de **repositorio** `QA_API_BASE_URL` sin barra final ni /api/v1. También figura en API Gateway → APIs → HTTP API de QA → Stages → $default → Invoke URL. El issuer se deriva añadiendo /realms/reboot. Deja vacías las variables VITE_IDENTITY_OIDC_* o hazlas coincidir con el realm y el cliente web.
