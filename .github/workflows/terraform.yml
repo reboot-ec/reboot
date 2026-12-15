@@ -171,6 +171,7 @@ jobs:
         run: python3 scripts/ci/terraform.py plan
         env:
           QA_PROFILE: ${{ vars.QA_SSM_INSTANCE_PROFILE }}
+          QA_WEB_MIGRATION_LINEAGE: ${{ vars.QA_WEB_MIGRATION_LINEAGE }}
           QA_KEYCLOAK_SOURCE: ${{ vars.QA_KEYCLOAK_SOURCE }}
           BACKEND: ${{ needs.bootstrap.outputs.backend }}
           VARIABLES: ${{ secrets.TF_VARS_JSON }}
@@ -239,6 +240,7 @@ jobs:
           BACKEND: ${{ needs.bootstrap.outputs.backend }}
           CHECKSUM: ${{ needs.plan.outputs.checksum }}
           PLAN_KEY: ${{ secrets.TF_PLAN_KEY }}
+          QA_WEB_MIGRATION_LINEAGE: ${{ vars.QA_WEB_MIGRATION_LINEAGE }}
 
 
   outputs:

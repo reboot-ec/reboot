@@ -2,6 +2,57 @@
 
 ## REBOOT-61 · Recuperar una inicialización parcial
 
+### Migración única del bucket web antes del primer plan remoto
+
+El proveedor AWS 6.73.0 consulta Object Lock al refrescar `aws_s3_bucket`. La SCP lo impide incluso sin configurar retención. QA usa AWS CLI para crear únicamente el contenedor web durante un `initialize` aprobado. S3 cifra por defecto con SSE-S3 y el flujo lo comprueba. En remoto solo se comprueba el contenedor. Terraform registra el nombre en `terraform_data.qa_web` y conserva el sitio, bloqueo de acceso público y política en `module.web`. Los bloques removed protegen contra destrucción, pero el flujo exige resolver la dirección antigua antes del refresco.
+
+1. Suspende escrituras y ejecuciones concurrentes. Usa un checkout limpio del cambio revisado, Terraform 1.13.5, sesión Academy autorizada y almacenamiento local cifrado privado fuera del repositorio. Nunca adjuntes estado, planes ni secretos a Jira o Actions. Ejecuta cada instrucción por separado en PowerShell y detente ante cualquier error o diferencia.
+
+```powershell
+Set-Location infrastructure/terraform/environments/qa
+aws sts get-caller-identity --query Account
+terraform init -input=false -lockfile=readonly -backend-config=bucket=reboot-terraform-state-553205503252 -backend-config=key=qa/terraform.tfstate -backend-config=region=us-east-1 -backend-config=encrypt=true -backend-config=use_lockfile=true
+terraform workspace show
+$backend = @('--bucket','reboot-terraform-state-553205503252','--key','qa/terraform.tfstate','--expected-bucket-owner','553205503252','--region','us-east-1')
+$version = aws s3api head-object @backend --query VersionId --output text
+$version
+```
+
+2. Exige cuenta `553205503252`, workspace `default`, versión válida y backend privado con versionado activo. Define `$env:QA_PRIVATE_DIR` como directorio protegido nuevo. Guarda una copia exacta de esa versión. Contrasta el linaje con el registro de operaciones y verifica el entorno, la VPC y las direcciones en privado.
+
+```powershell
+$copy = Join-Path $env:QA_PRIVATE_DIR 'qa-before-migration.json'
+aws s3api get-object @backend --version-id $version $copy
+Get-FileHash -Algorithm SHA256 $copy
+$snapshot = Get-Content -Raw -Encoding UTF8 $copy | ConvertFrom-Json
+$snapshot.lineage
+$snapshot.serial
+$snapshot.outputs.environment.value
+$snapshot.outputs.vpc_id.value
+terraform state list
+$web = @('--bucket','reboot-qa-web-553205503252','--expected-bucket-owner','553205503252','--region','us-east-1')
+aws s3api get-bucket-location @web
+aws s3api get-bucket-encryption @web
+aws s3api get-public-access-block @web
+aws s3api get-bucket-policy @web
+```
+
+3. Exige región us-east-1 (LocationConstraint null), AES256, ACL públicas bloqueadas e ignoradas y política ausente (`NoSuchBucketPolicy`) o exactamente la HTTPS de este módulo. Verifica que solo haya objetos destinados a publicación bajo `assets/*` e `index.html`. Documenta en REBOOT-61 cuenta, nombre, región, versión, SHA-256, linaje, serial, dirección, revisión y aprobador. Si ya existe el marcador correcto, omite la migración. Si falta la dirección antigua, exige evidencia de propiedad y aprobación de adopción antes del paso 5. Ante otra dirección, otro propietario, duplicados o datos ambiguos, detente.
+
+4. Solo si figura `aws_s3_bucket.qa_web`, comprueba en privado que id y bucket coinciden con `reboot-qa-web-553205503252`. Exige que el ensayo seleccione exactamente esa instancia. Obtén aprobación humana explícita antes del último comando y confirma que la versión no cambió. La operación manual desvincula solo el contenedor. Conserva los recursos auxiliares, objetos y versiones.
+
+```powershell
+terraform state show aws_s3_bucket.qa_web
+terraform state rm -dry-run aws_s3_bucket.qa_web
+aws s3api head-object @backend --query VersionId --output text
+```
+
+Tras la aprobación, ejecuta una sola vez `terraform state rm -lock-timeout=120s aws_s3_bucket.qa_web`. Compara `terraform state list` y la nueva versión de S3 con la copia. Exige el mismo linaje, serial mayor y solo esa dirección ausente. Registra la versión nueva. Ante diferencias congela escrituras y solicita revisión del respaldo sin sobrescribir el estado.
+
+5. En el entorno GitHub `qa` establece temporalmente `QA_WEB_MIGRATION_LINEAGE` al linaje aprobado exacto. Sigue la tabla de recuperación. Tras el apply comprueba `terraform state show terraform_data.qa_web`, elimina esa variable y repite plan antes de desplegar. Una instalación limpia no necesita esta variable. Si falla la creación parcial, revisa estado, marcador y bucket antes de reintentar. Nunca repitas initialize con historial.
+
+### Ejecuciones de recuperación
+
 Si ya existe historial en `qa/terraform.tfstate`, usa **remote** incluso si falló la primera aplicación. Omite la sección de inicialización. Conserva la cuenta, región, bucket original, clave de cifrado del plan, revisores y protección de ramas. No cambies el estado, el bloqueo, el cifrado, el versionado ni el bloqueo de acceso público del backend.
 
 1. En el entorno GitHub `qa` establece `TF_STATE_MODE=remote`, `TF_STATE_KEY=qa/terraform.tfstate`, `TF_STATE_BUCKET` original y `AWS_ACCOUNT_ID=553205503252`. Renueva juntos los tres secretos temporales si expiran. Mantén `TF_PLAN_KEY` y la aprobación en `qa-terraform-apply`.
@@ -49,7 +100,7 @@ Ante un error o cambios de configuración vuelve al paso 1. Si faltan el linaje,
 - **Bastión**. Comprueba que EC2 esté operativo y figure Online en Systems Manager. Revisa agente, confianza EC2, permisos del perfil, DNS, ruta pública y salida HTTPS a los servicios de SSM. El operador necesita autorización para abrir el túnel con `AWS-StartPortForwardingSessionToRemoteHost`. El bastión no recibe conexiones entrantes. El flujo de Keycloak usa PostgreSQL privado 5432 y TLS verify-full para Device y Publication. El plan de infraestructura no ejecuta SQL.
 - **Kafka**. El parámetro público SSM solo selecciona la AMI cuando falta un ID fijo. El broker no necesita registrarse en Session Manager. No cambies user data durante la recuperación. Comprueba con acceso autorizado la instalación de Docker por HTTPS, el montaje del EBS cifrado, `reboot-kafka.service`, la salud del contenedor y los tópicos. Verifica metadatos desde Device o Publication por la IP privada y TCP 9092. La existencia de EC2 no demuestra disponibilidad.
 - **Logs**. Identifica el principal y el grupo afectados por `CreateLogStream`. Solo si la restricción corresponde al stage HTTP y se admite una excepción temporal de observabilidad, configura `enable_api_access_logs=false` en QA y revisa otro plan. Se conserva el grupo. Restablece true al resolver el permiso. Esto no resuelve errores de logs de ECS ni de creación del grupo.
-- **Web**. El bucket existente debe estar registrado como `aws_s3_bucket.qa_web`. Si el refresco funciona y la cuenta permite la política, Terraform puede agregar la lectura HTTPS de `index.html` y `assets/*`. Si la SCP deniega una lectura requerida como `s3:GetBucketObjectLockConfiguration`, detente y consulta al administrador del laboratorio. Si se prohíbe la política pública, evalúa alojamiento HTTPS aprobado con origen privado y actualiza CORS, callbacks y orígenes de Keycloak. No uses la web HTTP de S3 ni omitas el refresco.
+- **Web**. La ausencia de configuración pública de cuenta no garantiza permisos. Solo en el bucket web, Terraform conserva ambos bloqueos de ACL y desactiva BlockPublicPolicy y RestrictPublicBuckets para permitir GetObject por HTTPS de `index.html` y `assets/*`. Si se deniega una lectura, PutPublicAccessBlock, PutBucketWebsite o PutBucketPolicy, detente. Comprueba la política efectiva y los cuatro bloqueos tras cualquier fallo parcial. Si quedó sin política y se relajaron los bloqueos, restablece los cuatro en el bucket web antes de revisar alternativas de alojamiento aprobadas. Nunca cambies los bloqueos del backend. Tras publicar, comprueba HTTPS del índice y un asset, rechazo HTTP, acceso privado al resto, login, callback y CORS.
 - **n8n**. Confirma cuota de EC2 y EIP. Usa el documento SSM anterior con destino bastión, host `n8n_private_ip`, puerto remoto y local 5678. Abre `http://localhost:5678` y configura el propietario. Los volúmenes Docker de PostgreSQL y n8n y la clave local en `/opt/n8n/.env` residen en el disco raíz cifrado. Persisten tras reinicios. Antes de reemplazar la instancia exige respaldo protegido y restauración comprobada de datos y clave. No publiques el editor. Identity comparte el puerto privado 5678 con el editor, sin filtrado por ruta en el grupo de seguridad. La salida específica desde Identity se habilita al activar las notificaciones. Configura primero SMTP, el [workflow](../../../n8n/workflows/login-email-notification.json), autenticación de cabecera y el secreto de Secrets Manager. Activa las notificaciones en una entrega posterior revisada de Identity.
 
 ### Respaldo y restauración de n8n
@@ -88,7 +139,7 @@ En Settings → Environments → qa configura estas variables y secretos.
 
 1. IAM → Roles → LabRole. Contrasta el ARN del JSON, la confianza de ECS Tasks y el acceso a ECR, Logs y Secrets Manager. El ejecutor debe poder pasar el rol. En EC2 → Launch instance → Advanced details → IAM instance profile consulta el nombre real sin lanzar instancias. Confirma confianza EC2, acceso SSM y permiso del ejecutor para usar el documento AWS-StartPortForwardingSessionToRemoteHost.
 2. Confirma disponibilidad de las dos zonas, cinco RDS PostgreSQL, cinco tareas Fargate, EC2, VPC endpoints, ALB, API Gateway y lectura del parámetro público de Amazon Linux 2023. El laboratorio debe permitir descargar imágenes de Quay y Docker Hub desde el runner y el broker respectivamente. Terraform reutiliza los roles existentes.
-3. S3 → Block Public Access settings for this account. Comprueba que se admite lectura pública HTTPS de index.html y assets. Mantén privado el bucket de estado. El flujo crea ambos buckets, por lo que no debes crear previamente el de la web.
+3. Revisa los bloqueos de cuenta y las restricciones del laboratorio. Solo la aplicación aprobada confirma si se permite la política pública HTTPS. Mantén privado el bucket de estado. El flujo crea ambos buckets, por lo que no debes crear previamente el de la web.
 4. Solo sin historial ni infraestructura existente, usa Actions → CI → Run workflow → dev con `target_env=qa`, `infrastructure=initialize`, `deploy_to_aws=false`, `allow_destroy=false` y `build_client_artifacts=false`. Revisa el plan antes de aprobar. Ante un fallo parcial con estado remoto sigue la recuperación REBOOT-61.
 
 ### Primera entrega
