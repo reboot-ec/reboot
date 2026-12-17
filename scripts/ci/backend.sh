@@ -28,9 +28,12 @@ for line in "${service_list[@]}"; do
   processed_count=$((processed_count + 1))
   echo "::group::Backend $CATEGORY - $SERVICE (Module: $MODULE)"
 
-  service_result=0
-  if (
+  # A subshell in an if condition ignores errexit, even after set -e.
+  set +e
+  (
     set -euo pipefail
+    stage="dependency configuration"
+    trap 'echo "::error::$SERVICE ($CATEGORY) failed during $stage (line $LINENO)."' ERR
     export SERVICE MODULE POSTGRES_PORT KAFKA
 
     if [[ "$CATEGORY" == Integration && -n "$POSTGRES_PORT" ]]; then
@@ -40,32 +43,69 @@ for line in "${service_list[@]}"; do
       jwt=$(openssl rand -hex 32)
       printf '::add-mask::%s\n' "$password" "$admin" "$jwt"
       export "${prefix}_DB_PASSWORD=$password" "${prefix}_DB_ADMIN_PASSWORD=$admin" JWT_SECRET="$jwt"
+      export "${prefix}_DB_HOST_PORT=$POSTGRES_PORT" "${prefix}_DB_NAME=${SERVICE}_db" "${prefix}_DB_USER=${SERVICE}_user"
       export "${prefix}_TEST_DB_USER=${SERVICE}_user" "${prefix}_TEST_DB_PASSWORD=$password"
       export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$POSTGRES_PORT/${SERVICE}_db?sslmode=disable"
-      compose=(docker compose -p "ci-$SERVICE-${CATEGORY,,}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      export REBOOT_RESOURCE_PREFIX="ci-$SERVICE-${CATEGORY,,}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+      compose=(docker compose -p "$REBOOT_RESOURCE_PREFIX"
         --env-file .env.example -f infrastructure/docker/compose.yml
         -f "infrastructure/docker/compose.$SERVICE.yml")
-      
-      cleanup_docker() {
-        local cleanup_status=0
-        if ! "${compose[@]}" down --volumes --remove-orphans < /dev/null; then
-          cleanup_status=$?
-          echo "::error::Docker compose cleanup failed for $SERVICE ($CATEGORY) with exit code $cleanup_status."
-        fi
-        return "$cleanup_status"
-      }
-      trap cleanup_docker EXIT
 
       "${compose[@]}" config --quiet
+      cleanup_docker() {
+        local result=$?
+        trap - ERR
+        "${compose[@]}" down --volumes < /dev/null || {
+          echo "::error::Compose cleanup failed for $SERVICE."
+          exit 1
+        }
+        exit "$result"
+      }
+
       deps=("$SERVICE-db")
       if [[ "$KAFKA" == true ]]; then
         deps+=(kafka)
         export "${prefix}_TEST_KAFKA=127.0.0.1:9092"
       fi
+      stage="dependency startup and container health checks"
+      echo "Starting ${deps[*]} for $SERVICE"
+      trap cleanup_docker EXIT
       "${compose[@]}" up -d --wait --wait-timeout 180 "${deps[@]}" < /dev/null
+
+      stage="PostgreSQL host readiness on 127.0.0.1:$POSTGRES_PORT"
+      echo "Checking $stage as ${SERVICE}_user"
+      command -v psql >/dev/null
+      deadline=$((SECONDS + 60))
+      until PGPASSWORD="$password" PGCONNECT_TIMEOUT=3 PGSSLMODE=disable \
+          timeout 5s psql -X -w -h 127.0.0.1 -p "$POSTGRES_PORT" -U "${SERVICE}_user" \
+          -d "${SERVICE}_db" -c 'SELECT 1' >/dev/null 2>&1; do
+        if (( SECONDS >= deadline )); then
+          echo "::error::$SERVICE failed $stage (application login/query timed out)."
+          exit 1
+        fi
+        sleep 1
+      done
+
       if [[ "$KAFKA" == true ]]; then
-        "${compose[@]}" run --rm --no-deps -T kafka-topics < /dev/null
+        stage="Kafka topic initialization"
+        echo "Checking $stage for $SERVICE"
+        timeout 180s "${compose[@]}" run --rm --no-deps -T kafka-topics < /dev/null
+        stage="Kafka host readiness and topic verification"
+        timeout 30s bash -c 'until (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null; do sleep 1; done'
+        topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
+        required=(device.registered.v1)
+        if [[ "$SERVICE" == publication ]]; then
+          required=(device.archived.v1 device.condition-updated.v1 reboot.publication.events.v1
+            publication.published.v1 publication.closed.v1 publication.cancelled.v1 publication.device-events.dlt.v1)
+        fi
+        for topic in "${required[@]}"; do
+          if ! grep -Fxq "$topic" <<< "$topics"; then
+            echo "::error::$SERVICE missing Kafka topic $topic."
+            exit 1
+          fi
+        done
       fi
+      echo "Dependencies ready for $SERVICE"
     fi
 
     case "$CATEGORY" in
@@ -84,6 +124,7 @@ for line in "${service_list[@]}"; do
       *) exit 1 ;;
     esac
 
+    stage="Maven"
     mvn_result=0
     if sh scripts/maven-package.sh --ci -f "$MODULE/pom.xml" clean "${goals[@]}" \
       -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true < /dev/null; then
@@ -91,47 +132,21 @@ for line in "${service_list[@]}"; do
     else
       mvn_result=$?
       echo "::error::Maven $CATEGORY tests failed for $SERVICE (exit code $mvn_result)."
+    fi
+
+    stage="report collection and validation"
+    report_result=0
+    python3 -B scripts/ci/backend.py test-reports "$MODULE/target" "backend-evidence/$SERVICE/target" || {
+      report_result=$?
+      echo "::error::JUnit/Failsafe $stage failed for $SERVICE ($CATEGORY)."
+    }
+    if (( mvn_result != 0 )); then
       exit "$mvn_result"
     fi
-
-    evidence="backend-evidence/$SERVICE/target"
-    mkdir -p "$evidence"
-    if [[ "$CATEGORY" == Functional ]]; then
-      while IFS= read -r -d '' report; do
-        mv "$report" "${report%/*}/TEST-functional-${report##*/TEST-}"
-      done < <(find "$MODULE/target" -path '*/surefire-reports/TEST-*.xml' -print0)
-    fi
-    if ! python3 -B scripts/ci/backend.py test-reports "$MODULE/target"; then
-      echo "::error::JUnit evidence validation failed for $SERVICE ($CATEGORY)."
-      exit 1
-    fi
-
-    python3 - "$MODULE/target" <<'PY'
-from pathlib import Path
-import sys
-import xml.etree.ElementTree as ET
-
-for path in Path(sys.argv[1]).glob("*-reports/TEST-*.xml"):
-    tree = ET.parse(path)
-    for elem in tree.iter():
-        for child in list(elem):
-            if child.tag in ("properties", "system-err", "system-out"):
-                elem.remove(child)
-            elif child.tag in ("error", "failure"):
-                child.attrib.pop("message", None)
-                child.text = None
-    tree.write(path, encoding="utf-8", xml_declaration=True)
-PY
-    for report_dir in surefire-reports failsafe-reports; do
-      if [[ -d "$MODULE/target/$report_dir" ]]; then
-        cp -a "$MODULE/target/$report_dir" "$evidence/"
-      fi
-    done
-  ); then
-    service_result=0
-  else
-    service_result=$?
-  fi
+    exit "$report_result"
+  )
+  service_result=$?
+  set -e
 
   if [[ "$service_result" -eq 0 ]]; then
     echo "::notice::Backend $CATEGORY passed for $SERVICE."

@@ -24,6 +24,33 @@ def report_count(suite, report, key):
         raise ValueError(f"Invalid {key} count in Maven test report {report}") from error
 
 
+def collect_reports(target, evidence):
+    # Copy only sanitized XML, even if Maven failed or another report is malformed.
+    invalid = []
+    for kind in ("surefire", "failsafe"):
+        directory = f"{kind}-reports"
+        for report in (target / directory).glob("TEST-*.xml"):
+            try:
+                suite = read_xml(report, "Maven test report")
+                for parent in suite.iter():
+                    for child in list(parent):
+                        if child.tag in ("properties", "system-err", "system-out"):
+                            parent.remove(child)
+                        elif child.tag in ("error", "failure", "skipped", "flakyError",
+                                           "flakyFailure", "rerunError", "rerunFailure"):
+                            child.clear()
+                name = report.name
+                if os.environ["CATEGORY"] == "Functional" and kind == "surefire":
+                    name = "TEST-functional-" + name[len("TEST-"):]
+                destination = evidence / directory / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                ET.ElementTree(suite).write(destination, encoding="utf-8", xml_declaration=True)
+            except (ValueError, OSError):
+                invalid.append(report.name)
+    if invalid:
+        raise ValueError(f"Could not collect Maven reports: {invalid}")
+
+
 def check_test_reports(target):
     reports = [
         report
@@ -112,8 +139,14 @@ if __name__ == "__main__":
             raise ValueError(f"Unknown services: {sorted(unknown)}")
         for name, item in CATALOG.items():
             if name in selected:
-                print(name, item["module"], item.get("postgresPort", ""),
-                      str(item.get("kafka", False)).lower(), sep="\x1f")
+                port = item.get("postgresPort", "")
+                kafka = item.get("kafka", False)
+                if port != "" and (type(port) is not int or not 1 <= port <= 65535):
+                    raise ValueError(f"Invalid PostgreSQL port for {name}")
+                if type(kafka) is not bool or (kafka and not port):
+                    raise ValueError(f"Invalid Kafka configuration for {name}")
+                # Non-whitespace separator preserves the empty Identity/Organization port.
+                print(name, item["module"], port, str(kafka).lower(), sep="\x1f")
     elif operation in ("configure", "verify"):
         service = os.environ["SERVICE"]
         item = CATALOG[service]
@@ -126,6 +159,12 @@ if __name__ == "__main__":
             check_reports(module / "target", item["integration"])
             runtime(module, Path("runtime"))
     elif operation == "test-reports":
-        check_test_reports(Path(sys.argv[2]))
+        target = Path(sys.argv[2])
+        if len(sys.argv) > 3:
+            evidence = Path(sys.argv[3])
+            collect_reports(target, evidence)
+            check_test_reports(evidence)
+        else:
+            check_test_reports(target)
     else:
         raise ValueError("Unexpected backend operation")

@@ -9,7 +9,7 @@ services:
 
   identity-db:
     image: postgres:16-alpine
-    container_name: reboot-identity-db
+    container_name: ${REBOOT_RESOURCE_PREFIX:-reboot}-identity-db
 
     restart: unless-stopped
 
@@ -39,7 +39,7 @@ services:
 
   organization-db:
     image: postgres:16-alpine
-    container_name: reboot-organization-db
+    container_name: ${REBOOT_RESOURCE_PREFIX:-reboot}-organization-db
 
     restart: unless-stopped
 
@@ -65,7 +65,7 @@ services:
 
   kafka:
     image: confluentinc/cp-kafka:7.6.0
-    container_name: reboot-kafka
+    container_name: ${REBOOT_RESOURCE_PREFIX:-reboot}-kafka
     restart: unless-stopped
     ports:
       - "127.0.0.1:9092:9092"
@@ -116,13 +116,13 @@ services:
 
 volumes:
   identity_data:
-    name: reboot-identity-data
+    name: ${REBOOT_RESOURCE_PREFIX:-reboot}-identity-data
 
   organization_data:
-    name: reboot-organization-data
+    name: ${REBOOT_RESOURCE_PREFIX:-reboot}-organization-data
 
   kafka_data:
-    name: reboot-kafka-data
+    name: ${REBOOT_RESOURCE_PREFIX:-reboot}-kafka-data
 
 # ==========================================
 # ISOLATED NETWORKS
@@ -136,9 +136,9 @@ networks:
     driver: bridge
 
   identity-network:
-    name: reboot-identity-network
+    name: ${REBOOT_RESOURCE_PREFIX:-reboot}-identity-network
     internal: true
 
   organization-network:
-    name: reboot-organization-network
+    name: ${REBOOT_RESOURCE_PREFIX:-reboot}-organization-network
     internal: true
