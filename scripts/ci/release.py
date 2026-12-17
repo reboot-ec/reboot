@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 
 from changes import CATALOG, diff, select
 
@@ -99,6 +100,87 @@ def prepare():
     output("pins", last.get("digests", {}))
 
 
+PLATFORM = "linux/amd64"
+MANIFEST_TYPES = {
+    "application/vnd.docker.distribution.manifest.v2+json": "application/vnd.docker.container.image.v1+json",
+    "application/vnd.oci.image.manifest.v1+json": "application/vnd.oci.image.config.v1+json",
+}
+
+
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def archive_config(path, tag):
+    # Docker save's compatibility manifest points to the original config bytes.
+    with tarfile.open(path, "r:gz") as archive:
+        entries = json.load(archive.extractfile("manifest.json"))
+        require(len(entries) == 1 and {tag, "docker.io/library/" + tag}.intersection(entries[0]["RepoTags"]),
+                "Expected one tagged CI image.")
+        entry = entries[0]
+        raw = archive.extractfile(entry["Config"]).read()
+    digest = sha256(raw)
+    require(entry["Config"] in (digest[7:] + ".json", "blobs/sha256/" + digest[7:]),
+            f"Archive config mismatch: expected={entry['Config']} actual={digest}")
+    config = json.loads(raw)
+    platform = f"{config['os']}/{config['architecture']}"
+    require(platform == PLATFORM, f"Expected {PLATFORM}, got {platform}")
+    layers = config["rootfs"]["diff_ids"]
+    require(layers and len(layers) == len(entry["Layers"]), "Invalid CI layer count.")
+    return digest, layers
+
+
+def lookup_tag(repository, version):
+    result = aws("ecr", "batch-get-image", "--repository-name", repository,
+                 "--image-ids", "imageTag=" + version)
+    if not result["images"]:
+        require([x["failureCode"] for x in result["failures"]] == ["ImageNotFound"], "ECR lookup failed.")
+        return None
+    require(len(result["images"]) == 1 and not result.get("failures"), "Ambiguous ECR lookup.")
+    identifier = result["images"][0]["imageId"]
+    digest = identifier["imageDigest"]
+    require(identifier["imageTag"] == version and re.fullmatch("sha256:[a-f0-9]{64}", digest),
+            "Invalid ECR tag resolution.")
+    return digest
+
+
+def verify_manifest(repository, digest, expected, layer_count):
+    # Fetch by digest to avoid tag-based manifest format conversion.
+    response = aws("ecr", "batch-get-image", "--repository-name", repository,
+                   "--image-ids", "imageDigest=" + digest)
+    require(len(response["images"]) == 1 and not response.get("failures"), "Missing ECR manifest.")
+    result = response["images"][0]
+    raw = result["imageManifest"]
+    actual = sha256(raw.encode())
+    manifest = json.loads(raw)
+    media = manifest.get("mediaType") or result.get("imageManifestMediaType")
+    config = manifest.get("config", {})
+    print(f"ECR expected_platform={PLATFORM} media={media} manifest expected={digest} actual={actual} "
+          f"config expected={expected} actual={config.get('digest')}", flush=True)
+    require(result["imageId"]["imageDigest"] == actual == digest, "ECR manifest digest mismatch.")
+    require(manifest.get("schemaVersion") == 2 and media in MANIFEST_TYPES and
+            result.get("imageManifestMediaType", media) == media and "manifests" not in manifest and
+            config.get("mediaType") == MANIFEST_TYPES[media], "Expected a single Docker v2 or OCI image.")
+    require(config.get("digest") == expected, "ECR configuration differs from CI.")
+    layers = manifest.get("layers")
+    require(isinstance(layers, list) and len(layers) == layer_count and
+            all(re.fullmatch("sha256:[a-f0-9]{64}", layer["digest"]) for layer in layers),
+            "Invalid ECR layers.")
+
+
+def publish(repository, version, tag, expected, layer_count):
+    digest = lookup_tag(repository, version)
+    if digest is None:
+        ref = f"{registry}/{repository}:{version}"
+        subprocess.run(["docker", "tag", tag, ref], check=True)
+        # An immutable-tag race can fail the push. Only a verified winner counts.
+        pushed = subprocess.run(["docker", "push", "--platform", PLATFORM, ref])
+        digest = lookup_tag(repository, version)
+        require(digest, f"ECR tag missing after push (exit {pushed.returncode}).")
+    verify_manifest(repository, digest, expected, layer_count)
+    return digest
+
+
 def image(name):
     require(name in services, "Unknown service.")
     current_release()
@@ -112,9 +194,14 @@ def image(name):
             (folder / "tag").read_text().strip() == tag, "Bad CI image archive.")
     identity = (folder / "image-id").read_text().strip()
     require(re.fullmatch("sha256:[a-f0-9]{64}", identity), "Invalid image ID.")
+    expected, layers = archive_config(folder / "image.tar.gz", tag)
     subprocess.run(["docker", "load", "-i", folder / "image.tar.gz"], check=True)
     info = json.loads(subprocess.check_output(["docker", "image", "inspect", tag]))[0]
     labels = info["Config"]["Labels"]
+    print(f"Docker ID expected={identity} actual={info['Id']} archive config={expected} "
+          f"platform={info['Os']}/{info['Architecture']}", flush=True)
+    require(f"{info['Os']}/{info['Architecture']}" == PLATFORM and info["RootFS"]["Layers"] == layers,
+            "Loaded platform or layers differ from CI.")
     require(info["Id"] == identity and labels["org.opencontainers.image.revision"] == sha
             and labels["org.opencontainers.image.source"] == "https://github.com/" + env["GITHUB_REPOSITORY"]
             and labels["org.opencontainers.image.title"] == name, "Unexpected CI image provenance.")
@@ -126,19 +213,9 @@ def image(name):
               any(x["filter"] == "qa-*" for x in spec["imageTagMutabilityExclusionFilters"]))),
             "Expected immutable QA tags.")
     version = f"qa-{sha}-{identity[7:]}"
-    ref = f"{registry}/{repository}:{version}"
-    found = aws("ecr", "batch-get-image", "--repository-name", repository, "--image-ids", "imageTag=" + version)
-    if not found["images"]:
-        require([x["failureCode"] for x in found["failures"]] == ["ImageNotFound"], "ECR lookup failed.")
-        subprocess.run(["docker", "tag", identity, ref], check=True)
-        subprocess.run(["docker", "push", ref], check=True)
-    result = aws("ecr", "batch-get-image", "--repository-name", repository,
-                 "--image-ids", "imageTag=" + version)["images"][0]
-    digest = result["imageId"]["imageDigest"]
-    require(json.loads(result["imageManifest"])["config"]["digest"] == identity,
-            "ECR configuration differs from CI.")
+    digest = publish(repository, version, tag, expected, len(layers))
     Path(name + ".json").write_text(json.dumps(dict(service=name, commit=sha, digest=digest,
-        image_id=identity, artifact=f"backend-image-{name}-{sha}", archive_sha256=checks[:64])))
+        image_id=expected, docker_id=identity, artifact=f"backend-image-{name}-{sha}", archive_sha256=checks[:64])))
 
 
 def resolve():
