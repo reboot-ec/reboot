@@ -126,19 +126,21 @@ jobs:
           SELECTED: ${{ needs.changes.outputs.services }}
         run: |
           set -euo pipefail
-          mkdir -p e2e-jars
-          while read -r service module; do
-            jar="$service-service-1.0.0-SNAPSHOT.jar"
+          mkdir -p e2e-jars local-jars
+          while read -r service module coordinates; do
+            IFS=: read -r group artifact version <<< "$coordinates"
+            jar="$artifact-$version.jar"
             if ! jq -e --arg s "$service" 'index($s) != null' <<< "$SELECTED" >/dev/null; then
               sh scripts/maven-package.sh --ci -pl "$module" -am -DskipTests package
               cp "$module/target/$jar" e2e-jars/
             fi
             test -s "e2e-jars/$jar"
-          done < <(jq -r 'to_entries[] | [.key, .value.module] | @tsv' scripts/ci/services.json)
+            cp "e2e-jars/$jar" "local-jars/$service.jar"
+          done < <(jq -r 'to_entries[] | [.key, .value.module, .value.coordinates] | @tsv' scripts/ci/services.json)
       - uses: actions/upload-artifact@v4
         with:
           name: local-jars-${{ github.sha }}
-          path: e2e-jars/*.jar
+          path: local-jars/*.jar
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -229,7 +231,7 @@ jobs:
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
           export SPRING_DATASOURCE_USERNAME=device_user
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
-          nohup java -jar e2e-jars/device-service-1.0.0-SNAPSHOT.jar \
+          nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/device-service.pid"
       - name: Start Publication Service on the runner
@@ -241,7 +243,7 @@ jobs:
           export PUBLICATION_IDENTITY_BASE_URL=http://127.0.0.1:8081
           export PUBLICATION_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
           export PUBLICATION_DEVICE_BASE_URL=http://127.0.0.1:8083
-          nohup java -jar e2e-jars/publication-service-1.0.0-SNAPSHOT.jar \
+          nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
       - name: Wait for all services to report healthy

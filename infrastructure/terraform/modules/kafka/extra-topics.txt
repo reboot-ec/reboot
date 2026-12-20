@@ -1,0 +1,7 @@
+device.archived.v1
+device.condition-updated.v1
+publication.device-events.dlt.v1
+publication.published.v1
+publication.closed.v1
+publication.cancelled.v1
+reboot.publication.events.v1

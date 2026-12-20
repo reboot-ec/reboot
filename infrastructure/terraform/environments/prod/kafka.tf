@@ -10,6 +10,12 @@ variable "kafka_snapshot_role_arn" {
   default     = null
 }
 
+variable "bootstrap_extra_topics" {
+  description = "New brokers only. Changing user data replaces an existing broker."
+  type        = bool
+  default     = false
+}
+
 module "kafka" {
   count  = var.kafka_ami_id == null ? 0 : 1
   source = "../../modules/kafka"
@@ -24,6 +30,7 @@ module "kafka" {
   volume_size                = 50
   enable_snapshots           = true
   snapshot_role_arn          = var.kafka_snapshot_role_arn
+  extra_topics               = var.bootstrap_extra_topics ? compact(split("\n", replace(file("${path.module}/../../modules/kafka/extra-topics.txt"), "\r", ""))) : []
 }
 
 output "kafka_broker_endpoint" {

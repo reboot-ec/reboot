@@ -94,10 +94,8 @@ for line in "${service_list[@]}"; do
         timeout 30s bash -c 'until (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null; do sleep 1; done'
         topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
         required=(device.registered.v1)
-        if [[ "$SERVICE" == publication ]]; then
-          required=(device.archived.v1 device.condition-updated.v1 reboot.publication.events.v1
-            publication.published.v1 publication.closed.v1 publication.cancelled.v1 publication.device-events.dlt.v1)
-        fi
+        mapfile -t extra < infrastructure/terraform/modules/kafka/extra-topics.txt
+        required+=("${extra[@]}")
         for topic in "${required[@]}"; do
           if ! grep -Fxq "$topic" <<< "$topics"; then
             echo "::error::$SERVICE missing Kafka topic $topic."

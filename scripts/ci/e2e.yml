@@ -5,12 +5,12 @@ services:
     build: !reset null
     image: eclipse-temurin:17-jre-alpine
     volumes:
-      - ../../e2e-jars/identity-service-1.0.0-SNAPSHOT.jar:/app/app.jar:ro
+      - ../../e2e-jars/identity.jar:/app/app.jar:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
   organization-service:
     user: "10001:10001"
     build: !reset null
     image: eclipse-temurin:17-jre-alpine
     volumes:
-      - ../../e2e-jars/organization-service-1.0.0-SNAPSHOT.jar:/app/app.jar:ro
+      - ../../e2e-jars/organization.jar:/app/app.jar:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]

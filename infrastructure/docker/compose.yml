@@ -104,9 +104,18 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: ["/bin/bash", "/opt/reboot/create-topics.sh", "kafka:29092"]
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        bash /opt/reboot/create-topics.sh kafka:29092
+        while IFS= read -r topic || [[ -n "$$topic" ]]; do
+          topic=$${topic%$$'\r'}
+          kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done < /opt/reboot/extra-topics.txt
     volumes:
       - ../terraform/modules/kafka/create-topics.sh:/opt/reboot/create-topics.sh:ro
+      - ../terraform/modules/kafka/extra-topics.txt:/opt/reboot/extra-topics.txt:ro
     networks:
       - identity-network
 

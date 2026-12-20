@@ -126,7 +126,8 @@ def configure(config, operation, pins, terraform, aws):
                 "Keep login notifications disabled during QA bootstrap.")
     if not pins and operation != "release":
         overrides = config.get("service_overrides", {})
-        require({"device", "publication"} <= overrides.keys(), "Configure all QA services.")
+        catalog = json.loads(Path(__file__).with_name("services.json").read_text())
+        require(set(catalog) - {"identity", "organization"} <= overrides.keys(), "Configure all QA services.")
         for name in ("identity", "organization"):
             overrides.setdefault(name, {})
         for service in overrides.values():
