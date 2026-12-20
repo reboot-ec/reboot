@@ -37,6 +37,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final SecretKey signingKey;
 
     public JwtAuthenticationFilter(@Value("${jwt.secret}") String jwtSecret) {
+        if (!StringUtils.hasText(jwtSecret)) {
+            throw new IllegalArgumentException("JWT_SECRET must not be blank.");
+        }
         this.signingKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -53,6 +56,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         .parseSignedClaims(token)
                         .getPayload();
 
+                if (claims.getExpiration() == null) {
+                    throw new IllegalArgumentException("JWT expiration is missing.");
+                }
                 UUID userId = parseUserId(claims.getSubject());
                 String email = claims.get("email", String.class);
                 if (!StringUtils.hasText(email)) {

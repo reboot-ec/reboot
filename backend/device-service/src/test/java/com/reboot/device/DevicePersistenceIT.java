@@ -271,6 +271,42 @@ class DevicePersistenceIT {
     }
 
     @Test
+    @Transactional
+    @SuppressWarnings("unchecked")
+    void exhaustedRegistrationBlocksOnlyItsDeviceUntilRecovery() {
+        UUID actor = UUID.randomUUID();
+        UUID device = service.createDevice(actor, null, registration()).id();
+        UUID first = eventId(device);
+        service.archiveDevice(device, actor);
+        jdbc.update("UPDATE device_outbox SET attempts=9, next_attempt_at='-infinity' WHERE event_id=?", first);
+
+        KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+        when(kafka.send(org.mockito.ArgumentMatchers.eq("device.registered.v1"),
+                org.mockito.ArgumentMatchers.eq(device.toString()), org.mockito.ArgumentMatchers.anyString()))
+                .thenThrow(new IllegalStateException("Producer unavailable"));
+        new DeviceOutboxPublisher(outbox, kafka).publishNext();
+        assertThat(jdbc.queryForObject("""
+                SELECT attempts=10 AND next_attempt_at='infinity' AND published_at IS NULL
+                FROM device_outbox WHERE event_id=?
+                """, Boolean.class, first)).isTrue();
+
+        UUID other = service.createDevice(actor, null, registration()).id();
+        var unrelated = outbox.lockNextPending().orElseThrow();
+        assertThat(unrelated.deviceId()).isEqualTo(other);
+        outbox.markPublished(unrelated);
+        assertThat(outbox.lockNextPending()).isEmpty();
+
+        assertThat(jdbc.update("""
+                UPDATE device_outbox SET attempts=0, next_attempt_at=CURRENT_TIMESTAMP
+                WHERE event_id=? AND published_at IS NULL AND next_attempt_at='infinity'
+                """, first)).isOne();
+        var recovered = outbox.lockNextPending().orElseThrow();
+        assertThat(recovered.eventId()).isEqualTo(first);
+        outbox.markPublished(recovered);
+        assertThat(outbox.lockNextPending().orElseThrow().topic()).isEqualTo("device.archived.v1");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void failedSendRemainsPendingAndAcknowledgedRetryPublishesWithStableIdentity() throws Exception {
         UUID deviceId = service.createDevice(UUID.randomUUID(), null, registration()).id();
