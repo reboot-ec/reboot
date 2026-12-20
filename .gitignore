@@ -5,6 +5,29 @@
 .env
 .env.*
 !.env.example
+!.env.*.example
+!.env.template
+.aws/
+**/.docker/config.json
+.pgpass
+pgpass.conf
+.pg_service.conf
+.netrc
+_netrc
+.npmrc.local
+.npm-token
+.github-token
+.git-credentials
+.auth-token
+.secrets.*
+!.secrets.example
+*.secrets.json
+*.secrets.env
+id_rsa
+id_ed25519
+*.ppk
+*.jks
+*.keystore
 *.pem
 *.key
 *.p12
@@ -12,6 +35,17 @@
 secrets/
 credentials/
 *.secret
+
+# Python and automated tests
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # ==========================================
 # NODE.JS
@@ -23,6 +57,9 @@ yarn-debug.log*
 pnpm-debug.log*
 .npm/
 .pnpm-store/
+.npm-cache/
+.turbo/
+*.tsbuildinfo
 
 # ==========================================
 # JAVA / SPRING BOOT / MAVEN / GRADLE
@@ -31,9 +68,9 @@ pnpm-debug.log*
 target/
 build/
 .gradle/
-.mvn/wrapper/maven-wrapper.jar
 *.class
 *.jar
+!.mvn/wrapper/maven-wrapper.jar
 !frontend/mobile/android/gradle/wrapper/gradle-wrapper.jar
 *.war
 *.ear
@@ -43,17 +80,17 @@ hs_err_pid*
 # IDE AND EDITOR
 # ==========================================
 
-.idea/*
-!.idea/runConfigurations/
-!.idea/codeStyles/
+**/.idea/*
+!**/.idea/runConfigurations/
+!**/.idea/codeStyles/
 *.iml
 *.iws
 *.ipr
 out/
 
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+**/.vscode/*
+!**/.vscode/extensions.json
+!**/.vscode/settings.json
 
 # ==========================================
 # OPERATING SYSTEM
@@ -80,15 +117,40 @@ temp/
 # ==========================================
 
 docker-compose.override.yml
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
 
 # ==========================================
 # TERRAFORM
 # ==========================================
 
-**/.terraform/*
+.terraform/
 *.tfstate
 *.tfstate.*
+.terraform.tfstate.lock.info
 *.tfplan
+*.tfplan.*
+tfplan.json
+tfplan.txt
+tfplan.binary
+tfplan.bin
+tfplan.out
+tfplan-*.bin
+terraform.plan
+terraform.plan.*
+plan.tfout
+*.tfplan-*
+*-tfplan
+/infrastructure/terraform/**/*.plan
+/infrastructure/terraform/**/plan
+/infrastructure/terraform/**/plan.json
+/infrastructure/terraform/**/plan.txt
+# CI plan review bundle and encrypted export
+review.zip
+review.gpg
+/infrastructure/terraform/**/*.enc
+/infrastructure/terraform/**/*.gpg
 crash.log
 crash.*.log
 override.tf
@@ -100,7 +162,10 @@ terraform.rc
 tfplan
 *.tfvars
 *.tfvars.json
-**/$plan
+$plan
+backend.hcl
+!backend.hcl.example
+credentials.tfrc.json
 
 # Keep Terraform dependency lock files under version control.
 
@@ -117,19 +182,33 @@ n8n-*.db
 # ==========================================
 
 dist/
-out/
 coverage/
 .next/
 .nuxt/
 .cache/
 .parcel-cache/
 release/
-# Configuración local del backend de Terraform
-backend.hcl
-!backend.hcl.example
+frontend/desktop/*.blockmap
+frontend/desktop/*.exe
+frontend/desktop/*.dmg
+frontend/desktop/*.AppImage
+
+# Scanner and coverage output
+.scannerwork/
+.sonar/cache/
+report-task.txt
+lcov.info
+coverage.xml
+junit-results.xml
 
 # Playwright (reports and traces may contain session data)
-frontend/playwright-report/
-frontend/test-results/
-frontend/playwright/.auth/
-frontend/blob-report/
+playwright-report/
+test-results/
+**/playwright/.auth/
+blob-report/
+playwright-traces/
+playwright-screenshots/
+
+# Local monitoring volumes only. Keep provisioning and dashboards tracked.
+**/prometheus/data/
+**/grafana/data/

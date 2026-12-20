@@ -126,6 +126,14 @@ Replace `USERNAME` with the GitHub account or organization that owns the reposit
 - Follow consistent naming and folder organization.
 - Keep client applications independent while consuming shared backend APIs.
 
+### Repository security
+
+- Keep `frontend/package-lock.json`, Maven and Gradle wrappers, every `.terraform.lock.hcl`, sanitized examples, monitoring configuration and dashboard definitions in Git.
+- Use local `.env` files or the approved secret store. Never commit live credentials, token exports, private keys, signing settings, keystores or populated Terraform variable files. Review examples before staging.
+- Treat saved Terraform plans and state (including backups, JSON exports and encrypted review bundles) as sensitive. Use the configured state backend and restricted temporary storage for plans. Discard local review copies after use. Never paste plan or state contents into logs or tickets.
+- Keep builds, caches, test reports, browser sessions, screenshots, traces and monitoring data out of Git. Review staged paths with `git diff --cached --name-status`. Ignore rules do not affect tracked files. Use `git rm --cached -- 'path'` to retain a local copy while staging removal. Earlier commits remain accessible.
+- For suspected exposure, restrict access, privately notify the owner with paths and commit IDs, and assess affected environments and copies. Revoke or rotate confirmed exposed credentials immediately, update consumers and verify recovery. If disclosure cannot be ruled out, treat affected credentials as compromised. Coordinate any history cleanup separately with owner approval.
+
 
 ## 8    . Local Development Environment
 
