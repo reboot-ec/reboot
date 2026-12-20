@@ -5,13 +5,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
+import com.reboot.common.web.ApiErrors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
-import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -21,7 +20,6 @@ import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.List;
-import java.util.UUID;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -35,18 +33,14 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> handleValidation(MethodArgumentNotValidException exception) {
-        List<String> details = exception.getBindingResult().getFieldErrors().stream()
-                .map(this::formatFieldError)
-                .toList();
+        List<String> details = ApiErrors.fields(exception.getBindingResult());
         return error(HttpStatus.UNPROCESSABLE_ENTITY, "VALIDATION_FAILED",
                 "Request validation failed.", details);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiErrorResponse> handleConstraintViolation(ConstraintViolationException exception) {
-        List<String> details = exception.getConstraintViolations().stream()
-                .map(violation -> violation.getPropertyPath() + ": " + violation.getMessage())
-                .toList();
+        List<String> details = ApiErrors.violations(exception);
         return error(HttpStatus.UNPROCESSABLE_ENTITY, "VALIDATION_FAILED",
                 "Request validation failed.", details);
     }
@@ -82,7 +76,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpected(Exception exception, HttpServletRequest request) {
         log.error("Unhandled publication request failure: path={}, requestId={}",
-                request.getRequestURI(), requestId(), exception);
+                request.getRequestURI(), ApiErrors.requestId(), exception);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR",
                 "An unexpected error occurred.", List.of());
     }
@@ -90,15 +84,6 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code,
                                                    String message, List<String> details) {
         return ResponseEntity.status(status).body(new ApiErrorResponse(
-                new ApiErrorResponse.ErrorBody(code, message, details, requestId())));
-    }
-
-    private String formatFieldError(FieldError fieldError) {
-        return fieldError.getField() + ": " + fieldError.getDefaultMessage();
-    }
-
-    private String requestId() {
-        String id = MDC.get("requestId");
-        return id == null ? UUID.randomUUID().toString() : id;
+                new ApiErrorResponse.ErrorBody(code, message, details, ApiErrors.requestId())));
     }
 }

@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from changes import CATALOG, CLIENTS, ENVIRONMENTS, diff, outputs, select
+from changes import CATALOG, CLIENTS, ENVIRONMENTS, consumers, diff, outputs, select
 
 
 class Selection(unittest.TestCase):
@@ -15,6 +15,22 @@ class Selection(unittest.TestCase):
             self.assertTrue((module / "pom.xml").is_file())
             self.assertIn(f"EXPOSE {item['port']}", (module / "Dockerfile").read_text())
             self.assertEqual(select([item["module"]+"/src/main/java/Core.java"])["services"], [name])
+
+    def test_shared_libraries(self):
+        for module in ("security", "web", "events"):
+            path = f"shared/reboot-common-{module}/"
+            for file in ("pom.xml", "src/main/java/Example.java", "src/test/java/ExampleTest.java"):
+                result = select([path + file])
+                expected = ["device", "publication"]
+                self.assertEqual(result["services"], ["organization", *expected] if module == "security" else expected)
+                self.assertEqual(result["frontend_clients"], [])
+            self.assertEqual(select([path + "src/test/java/Test.java"], ci=False)["services"], [])
+        self.assertEqual(select(["shared/unknown/pom.xml"])["services"], list(CATALOG))
+
+    def test_transitive_consumers(self):
+        graph = {"shared/b": {"shared/a"}, "backend/device-service": {"shared/b"},
+                 "backend/publication-service": {"shared/a"}}
+        self.assertEqual(consumers(graph, "shared/a"), {"device", "publication"})
 
     def test_empty(self):
         self.assertEqual(select(["docs/diagram.svg", "backend/device-service/README.md"]),

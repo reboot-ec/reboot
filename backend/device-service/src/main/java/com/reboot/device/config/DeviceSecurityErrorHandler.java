@@ -6,7 +6,7 @@ import com.reboot.device.dto.ApiErrorResponse.ErrorBody;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.MDC;
+import com.reboot.common.web.ApiErrors;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.web.AuthenticationEntryPoint;
@@ -15,7 +15,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.UUID;
 
 @Component
 public class DeviceSecurityErrorHandler implements AuthenticationEntryPoint, AccessDeniedHandler {
@@ -48,13 +47,9 @@ public class DeviceSecurityErrorHandler implements AuthenticationEntryPoint, Acc
 
     private void writeError(HttpServletResponse response, int status, String code, String message)
             throws IOException {
-        String requestId = MDC.get("requestId");
-        if (requestId == null) {
-            requestId = UUID.randomUUID().toString();
-        }
         response.setStatus(status);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         objectMapper.writeValue(response.getOutputStream(),
-                new ApiErrorResponse(new ErrorBody(code, message, List.of(), requestId)));
+                new ApiErrorResponse(new ErrorBody(code, message, List.of(), ApiErrors.requestId())));
     }
 }

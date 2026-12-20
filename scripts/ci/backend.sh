@@ -23,7 +23,7 @@ processed_count=0
 
 for line in "${service_list[@]}"; do
   [[ -n "$line" ]] || continue
-  IFS=$'\x1f' read -r SERVICE MODULE POSTGRES_PORT KAFKA <<< "$line"
+  IFS=$'\x1f' read -r SERVICE MODULE POSTGRES_PORT KAFKA HAS_LIBRARIES <<< "$line"
   [[ -n "$SERVICE" ]] || continue
   processed_count=$((processed_count + 1))
   echo "::group::Backend $CATEGORY - $SERVICE (Module: $MODULE)"
@@ -126,8 +126,13 @@ for line in "${service_list[@]}"; do
 
     stage="Maven"
     mvn_result=0
-    if sh scripts/maven-package.sh --ci -f "$MODULE/pom.xml" clean "${goals[@]}" \
-      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true < /dev/null; then
+    # Upstream libraries have unit tests only. Require service evidence in every category below.
+    strict=true
+    if [[ "$CATEGORY" != Unit && "$HAS_LIBRARIES" == true ]]; then
+      strict=false
+    fi
+    if sh scripts/maven-package.sh --ci -pl "$MODULE" -am clean "${goals[@]}" \
+      -DfailIfNoTests="$strict" -Dsurefire.failIfNoSpecifiedTests="$strict" < /dev/null; then
       :
     else
       mvn_result=$?
@@ -140,6 +145,9 @@ for line in "${service_list[@]}"; do
       report_result=$?
       echo "::error::JUnit/Failsafe $stage failed for $SERVICE ($CATEGORY)."
     }
+    if [[ "$CATEGORY" == Unit ]]; then
+      python3 -B scripts/ci/backend.py library-reports "$MODULE" || report_result=$?
+    fi
     if (( mvn_result != 0 )); then
       exit "$mvn_result"
     fi

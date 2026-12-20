@@ -3,35 +3,38 @@ package com.reboot.publication.service;
 import com.reboot.publication.config.PublicationPrincipal;
 import com.reboot.publication.exception.PublicationApiException;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import org.slf4j.MDC;
+import com.reboot.common.web.BearerClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
 @Component
 public class PublicationAccessClient {
 
-    private final RestClient identity;
-    private final RestClient device;
-    private final RestClient organization;
+    private final BearerClient identity;
+    private final BearerClient device;
+    private final BearerClient organization;
 
     public PublicationAccessClient(@Value("${publication.identity-url:}") String identityUrl,
                               @Value("${publication.organization-url:}") String organizationUrl,
                               @Value("${publication.device-url:}") String deviceUrl,
-                              @Value("${publication.allow-local-docker-http:false}") boolean allowLocalDockerHttp) {
-        identity = client(identityUrl, allowLocalDockerHttp, "http://identity-service:8081");
-        organization = client(organizationUrl, allowLocalDockerHttp, "http://organization-service:8082");
-        device = client(deviceUrl, allowLocalDockerHttp, "http://device-service:8083");
+                              @Value("${publication.allow-local-docker-http:false}") boolean allowLocalDockerHttp,
+                              @Value("${publication.identity-connect-timeout-ms:1000}") int identityConnectMillis,
+                              @Value("${publication.identity-read-timeout-ms:2000}") int identityReadMillis,
+                              @Value("${publication.organization-connect-timeout-ms:1000}") int organizationConnectMillis,
+                              @Value("${publication.organization-read-timeout-ms:2000}") int organizationReadMillis,
+                              @Value("${publication.device-connect-timeout-ms:1000}") int deviceConnectMillis,
+                              @Value("${publication.device-read-timeout-ms:2000}") int deviceReadMillis) {
+        identity = new BearerClient(identityUrl, allowLocalDockerHttp, "http://identity-service:8081",
+                identityConnectMillis, identityReadMillis);
+        organization = new BearerClient(organizationUrl, allowLocalDockerHttp, "http://organization-service:8082",
+                organizationConnectMillis, organizationReadMillis);
+        device = new BearerClient(deviceUrl, allowLocalDockerHttp, "http://device-service:8083",
+                deviceConnectMillis, deviceReadMillis);
     }
 
     public Profile profile(String token) {
@@ -97,62 +100,21 @@ public class PublicationAccessClient {
         return new PublicationApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is forbidden.");
     }
 
-    private <T> T fetch(RestClient client, String path, String token, Class<T> type) {
-        if (client == null) {
-            throw unavailable();
-        }
-        try {
-            T body = client.get().uri(path).headers(headers -> {
-                headers.setBearerAuth(token);
-                String requestId = MDC.get("requestId");
-                if (requestId != null) {
-                    headers.set("X-Request-Id", requestId);
-                }
-            }).retrieve().onStatus(status -> !status.is2xxSuccessful(), (request, response) -> {
-                int status = response.getStatusCode().value();
-                if (status == 401 || (client == identity && (status == 403 || status == 404))) {
-                    throw new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
-                }
-                if (client == device && status == 404) {
-                    throw new PublicationApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "Device not found.");
-                }
-                if (status == 403 || (client == organization && status == 404)) {
-                    throw forbidden();
-                }
-                throw unavailable();
-            }).body(type);
-            if (body == null) {
-                throw unavailable();
-            }
-            return body;
-        } catch (RestClientException exception) {
-            throw unavailable();
-        }
+    private <T> T fetch(BearerClient client, String path, String token, Class<T> type) {
+        return client.get(path, token, type, status -> rejection(client, status), PublicationAccessClient::unavailable);
     }
 
-    private static RestClient client(String value, boolean allowLocalDockerHttp, String dockerOrigin) {
-        if (value.isBlank()) {
-            return null;
+    private PublicationApiException rejection(BearerClient client, int status) {
+        if (status == 401 || (client == identity && (status == 403 || status == 404))) {
+            return new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
         }
-        URI origin = URI.create(value);
-        boolean loopback = "localhost".equals(origin.getHost()) || "127.0.0.1".equals(origin.getHost());
-        boolean localDocker = allowLocalDockerHttp && dockerOrigin.equals(value);
-        if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
-                || origin.getFragment() != null || !(origin.getPath().isEmpty() || "/".equals(origin.getPath()))
-                || !("https".equals(origin.getScheme()) || ((loopback || localDocker) && "http".equals(origin.getScheme())))) {
-            throw new IllegalArgumentException("Service URL must use HTTPS or an authorized local HTTP origin.");
+        if (client == device && status == 404) {
+            return new PublicationApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "Device not found.");
         }
-
-        var requests = new SimpleClientHttpRequestFactory() {
-            @Override
-            protected void prepareConnection(HttpURLConnection connection, String method) throws IOException {
-                super.prepareConnection(connection, method);
-                connection.setInstanceFollowRedirects(false);
-            }
-        };
-        requests.setConnectTimeout(1000);
-        requests.setReadTimeout(2000);
-        return RestClient.builder().baseUrl(value).requestFactory(requests).build();
+        if (status == 403 || (client == organization && status == 404)) {
+            return forbidden();
+        }
+        return unavailable();
     }
 
     private static PublicationApiException unavailable() {

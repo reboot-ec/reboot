@@ -16,6 +16,18 @@
 
     <dependencies>
         <dependency>
+            <groupId>com.reboot</groupId>
+            <artifactId>reboot-common-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.reboot</groupId>
+            <artifactId>reboot-common-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.reboot</groupId>
+            <artifactId>reboot-common-events</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
         </dependency>

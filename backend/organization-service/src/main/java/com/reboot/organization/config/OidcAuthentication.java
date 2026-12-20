@@ -7,7 +7,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import com.reboot.common.security.RoleAuthorities;
+import com.reboot.common.security.RsaPublicKeys;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
@@ -21,14 +22,7 @@ import org.springframework.util.Assert;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 
-import java.io.ByteArrayInputStream;
 import java.net.URI;
-import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.cert.CertificateFactory;
-import java.security.interfaces.RSAPublicKey;
-import java.security.spec.X509EncodedKeySpec;
-import java.util.Base64;
 
 @Component
 @ConditionalOnProperty(name = "organization.oidc.enabled", havingValue = "true")
@@ -46,7 +40,7 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
         Assert.hasText(publicKey, "Organization OIDC public key is required.");
         this.profiles = profiles;
 
-        NimbusJwtDecoder jwt = NimbusJwtDecoder.withPublicKey(parseKey(publicKey)).build();
+        NimbusJwtDecoder jwt = NimbusJwtDecoder.withPublicKey(RsaPublicKeys.parse(publicKey)).build();
         jwt.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer),
                 token -> token.getExpiresAt() != null && token.getAudience() != null
                         && token.getAudience().contains(audience)
@@ -71,25 +65,8 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
             throw new OAuth2AuthenticationException("identity_unavailable");
         }
         if (!"ACTIVE".equals(profile.status())) throw new OAuth2AuthenticationException("invalid_token");
-        var authorities = profile.roles().stream()
-                .map(role -> new SimpleGrantedAuthority(role.startsWith("ROLE_") ? role : "ROLE_" + role))
-                .toList();
+        var authorities = RoleAuthorities.fromRoles(profile.roles());
         return UsernamePasswordAuthenticationToken.authenticated(
                 new JwtPrincipal(profile.id(), profile.email()), null, authorities);
     }
-
-    private static RSAPublicKey parseKey(String value) {
-        try {
-            byte[] der = Base64.getDecoder().decode(value.trim());
-            try {
-                return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der));
-            } catch (GeneralSecurityException notPublicKey) {
-                return (RSAPublicKey) CertificateFactory.getInstance("X.509")
-                        .generateCertificate(new ByteArrayInputStream(der)).getPublicKey();
-            }
-        } catch (GeneralSecurityException | IllegalArgumentException | ClassCastException invalid) {
-            throw new IllegalArgumentException("Organization OIDC public key must be an RSA key or X.509 certificate.", invalid);
-        }
-    }
-
 }
