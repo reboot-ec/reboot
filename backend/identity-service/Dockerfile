@@ -3,6 +3,7 @@ FROM maven:3.9.6-eclipse-temurin-17-alpine AS build
 
 WORKDIR /workspace
 
+COPY pom.xml pom.xml
 COPY backend/identity-service/pom.xml backend/identity-service/pom.xml
 COPY scripts/maven-package.sh scripts/maven-package.sh
 # Resolve the compile classpath before source changes invalidate packaging.

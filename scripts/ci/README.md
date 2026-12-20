@@ -25,6 +25,37 @@ Usa Python 3.12 y Git con historial completo.
 
 ## Fase 3 - Backend CI
 
+### Maven y alta de servicios
+
+El `pom.xml` raíz agrega los módulos en `modules` y hereda de Spring Boot
+3.2.5. Cada `backend/<nombre>-service/pom.xml` declara como padre
+`com.reboot:reboot-parent:1.0.0-SNAPSHOT` con `relativePath` igual a
+`../../pom.xml`. Hereda Java 17, UTF-8 y la gestión de versiones de Boot,
+Spring Cloud, Springdoc, MapStruct y JJWT. Declarar solo las dependencias
+necesarias y sus alcances en cada servicio. Mantener allí los procesadores
+y las excepciones de versión. Registrar el módulo en la raíz y usar el
+nombre del directorio como `artifactId`. Activar `spring-boot-maven-plugin`
+en `build/plugins` solo para aplicaciones. Las bibliotecas omiten ese plugin.
+
+Desde PowerShell en la raíz, `.\mvnw.cmd -pl backend/device-service -am package`
+incluye los módulos requeridos. Para compilar un servicio aislado sin instalar
+el padre, usar `.\mvnw.cmd -f backend/device-service/pom.xml package` cuando
+no dependa de bibliotecas locales sin publicar. Docker usa el contexto raíz
+y copia ambos POM antes de compilar. Mantener la ruta del JAR
+`target/<artifactId>-<version>.jar` en la imagen.
+
+Registrar módulo, puerto, contratos e integraciones en `scripts/ci/services.json`.
+Revisar los filtros de `backend.sh` y los informes de `backend.py` al añadir
+servicios. Unit usa `*Test` y `*Tests` salvo `*IntegrationTest` y
+`*ControllerSecurityTest`. En Identity y Organization, Surefire divide
+`*IntegrationTest` por la etiqueta JUnit `functional` y su complemento.
+En Device y Publication, Functional usa `*ControllerSecurityTest` y
+Integration usa `*IT` mediante `maven-failsafe-plugin`, declarado en el
+servicio con ejecuciones gestionadas en la raíz. `verify` incluye esas
+integraciones con su entorno preparado. E2E y carga se ejecutan fuera de Maven.
+
+### Ejecución y caché
+
 El job backend invoca backend-ci.yml con services en JSON. Unit prepara la
 caché común de Maven. Functional e Integration se ejecutan después en paralelo,
 incluso si Unit falla, salvo cancelación. El empaquetado admite dos servicios
