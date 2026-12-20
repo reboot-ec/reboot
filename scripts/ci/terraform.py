@@ -329,8 +329,8 @@ def prepare():
             and config.get("aws_region", region) == region, "Wrong Terraform inputs.")
     pins = {} if initial else existing_pins(config)
     if initial:
-        require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
-                "Configure Device and Publication before initialization.")
+        require(services - {"identity", "organization"} <= config.get("service_overrides", {}).keys(),
+                "Configure all additional services before initialization.")
         config["deploy_ecs"] = False
         if target == "qa":
             config.update(deploy_keycloak=False, enable_organization_oidc=False, image_digests={})
@@ -345,7 +345,7 @@ def prepare():
         # An idle cluster must not acquire deployment pins from stale CI variables.
         config["image_digests"] = pins
     if release or (target == "qa" and pins.keys() == services):
-        require({"device", "publication"} <= config.get("service_overrides", {}).keys(),
+        require(services - {"identity", "organization"} <= config.get("service_overrides", {}).keys(),
                 "Configure all services.")
         config["deploy_ecs"] = True
         for name in services:

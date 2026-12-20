@@ -34,7 +34,7 @@ El `pom.xml` raíz agrega los módulos en `modules` y hereda de Spring Boot
 Spring Cloud, Springdoc, MapStruct y JJWT. Declarar solo las dependencias
 necesarias y sus alcances en cada servicio. Mantener allí los procesadores
 y las excepciones de versión. Registrar el módulo en la raíz y usar el
-nombre del directorio como `artifactId`. Activar `spring-boot-maven-plugin`
+sufijo `-service` para las aplicaciones por convención. Activar `spring-boot-maven-plugin`
 en `build/plugins` solo para aplicaciones. Las bibliotecas omiten ese plugin.
 
 Desde PowerShell en la raíz, `.\mvnw.cmd -pl backend/device-service -am package`
@@ -69,12 +69,20 @@ y llamar a `EventMetadata.write(event, id, type, occurredAt)` antes de añadir
 Extraer solo comportamiento técnico coincidente con pruebas en la biblioteca.
 No importar servicios, entidades ni repositorios.
 
-Docker usa el contexto raíz. En los Dockerfile con `--reactor` copiar primero
-todos los POM del agregador y después solo los `src/main` necesarios.
-Actualizar esas listas al agregar módulos. CI conserva la imagen de ejecución
-a partir del JAR validado. `changes.py` sigue dependencias Maven directas e
-indirectas por artifactId literal. Mantenerlo igual al nombre del directorio.
-Rutas compartidas desconocidas o dependencias ambiguas amplían la selección.
+Docker usa el contexto raíz filtrado por `.dockerignore`. Los builds con
+`--reactor` montan el contexto de solo lectura y copian los POM de
+`backend/*` y `shared/*` conservando sus rutas. Copiar explícitamente solo
+los `src/main` del servicio y sus bibliotecas transitivas. Identity conserva
+su build independiente mientras no necesite bibliotecas del reactor.
+CI conserva la etapa de ejecución y usa el JAR validado.
+
+`changes.py` resuelve grupo y artefacto literales por ruta del reactor,
+incluido el grupo heredado. Los cambios en código compartido seleccionan
+consumidores directos e indirectos. Cambiar POM amplía la validación a todo
+el backend para incluir dependencias eliminadas y nuevas. Configuración
+compartida desconocida también amplía la selección. Los modelos ambiguos
+bloquean la evidencia si no se puede determinar qué bibliotecas probar.
+Los cambios solo en pruebas no proponen desplegar el servicio.
 Unit valida los informes de bibliotecas bajo `backend-evidence/shared/`.
 Functional e Integration admiten bibliotecas sin casos de esa categoría y
 siguen exigiendo informes con pruebas ejecutadas en cada servicio.
@@ -159,7 +167,7 @@ VITE_IDENTITY_OIDC_CLIENT_ID y VITE_IDENTITY_OIDC_REDIRECT_URI del flujo actual.
 CD compara el paquete web de CI con los valores de Terraform. No incluir secretos en variables VITE_*.
 
 Los jobs e2e-tests consumen tests aunque no haya clientes ni servicios seleccionados.
-Con Playwright ejecuta Chromium sobre Vite local con JWT y los cuatro servicios.
+Con Playwright ejecuta Chromium sobre Vite local con JWT y los servicios registrados.
 Los reportes HTML y JUnit incluyen evidencias de fallos (capturas y trazas).
 Usar solo datos sinteticos. Los reportes, Web, NSIS, AppImage y APK debug
 se conservan siete dias y el dist intermedio un dia. El control previo al
@@ -168,12 +176,12 @@ despliegue exige resultados de cada suite y de cada cliente seleccionado.
 ## Fase 6 - CD selectivo QA
 
 En qa o dev con QA_ALLOW_DEV_DEPLOY=true, usar CI manual con target_env=qa, deploy_to_aws=true e
-infrastructure=off. CI manual valida los cuatro servicios, sus dependencias
+infrastructure=off. CI manual valida los servicios registrados, sus dependencias
 y clientes. CD solo publica los componentes pendientes. Los pushes no despliegan.
 run_qa_load_tests habilita k6 en QA. Sus umbrales son informativos.
 
 Preparar antes el backend remoto con el flujo initialize si la cuenta es nueva.
-Usar TF_STATE_MODE=remote para CD. Configurar los cuatro servicios en TF_VARS_JSON
+Usar TF_STATE_MODE=remote para CD. Configurar los servicios registrados en TF_VARS_JSON
 con puertos, rutas, bases, secretos y conteos positivos dentro de la cuota.
 El release activa las rutas después de preparar [PostgreSQL y Keycloak](../../infrastructure/terraform/environments/qa/README.md). Proteger qa y qa-terraform-apply con
 revisores y restricciones de rama. Cada plan con cambios requiere aprobacion.
@@ -193,3 +201,68 @@ reintentar los jobs fallidos mientras existan artefactos y el plan siga vigente.
 Si otra entrega tomo el control, el plan quedo obsoleto o faltan artefactos,
 iniciar una nueva entrega manual desde qa. No borrar el registro ni el estado.
 No hay rollback automatico. Comprobar la revision en ejecucion si falla el apply.
+
+### Registro de un microservicio
+
+1. Registrar el módulo en `pom.xml` y declarar padre, coordenadas y dependencias
+   en su POM. Crear aplicación, migraciones propias, pruebas y Dockerfile
+   multi-stage con JAR ejecutable. Mantener el caché Maven y el usuario sin privilegios.
+2. Añadir una entrada a `scripts/ci/services.json`, fuente de registro para CI.
+   Usar clave corta, ruta real, coordenadas grupo:artefacto:versión, puerto,
+   prefijo REST, salud, prioridad ALB única, proveedores de contrato en
+   `requires` y clases de integración obligatorias. El POM determina el build.
+   Las bibliotecas solo se registran en Maven. No guardar secretos ni capacidad aquí.
+3. Alinear Spring, Docker y Compose con `<id>-service`, `SERVER_PORT`,
+   `/actuator/health` y la ruta del controlador. Identity, Organization, Device
+   y Publication usan 8081–8084 respectivamente. Se proponen 8085 para Repair,
+   8086 para Donation y 8087 para Recycling. Confirmar disponibilidad al dar de alta.
+   Añadir base `<id>-db`, volumen y red propios, `<ID>_DB_*` en el ejemplo y
+   `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` en ejecución. Registrar `postgresPort`
+   para pruebas externas y usar `compose.<id>.yml`. Si un override privado ocupa
+   5434, ajustar `DEVICE_DB_HOST_PORT` y el JDBC del proceso local.
+4. Registrar en QA y PROD `service_overrides` y `additional_database_configs`
+   con la misma clave, nombre `<id>_db`, credenciales de aplicación privadas
+   y rutas desactivadas hasta tener imagen. Revisar inicialización del rol de
+   base en `qa_bootstrap.py` y su equivalente operativo en PROD. Mantener las
+   excepciones históricas de Identity y Organization en `services.tf`.
+   Los mapas alimentan ECR y ECS (`<proyecto>-<entorno>-<id>-service`),
+   grupos de seguridad, ALB, API Gateway y logs de CloudWatch.
+   Mantener paridad de dependencias, salud y opciones JWT/OIDC entre entornos.
+   Conservar URL, secretos, CPU, memoria, réplicas, capacidad RDS, copias,
+   retención, disponibilidad y escalado por entorno. n8n requiere activación separada.
+5. Configurar en Compose y ECS las dependencias reales. Device y Publication
+   usan `<ID>_<DESTINO>_BASE_URL` y admiten `_CONNECT_TIMEOUT_MS` y
+   `_READ_TIMEOUT_MS` con el mismo prefijo. Preservar las claves JWT/OIDC
+   específicas y las referencias de Secrets Manager. Si hay cliente, actualizar
+   `frontend/packages/api-client/src/index.ts` y ejemplos Vite con
+   `VITE_<ID>_API_URL` para local y `VITE_API_BASE_URL` para gateway.
+6. Integrar arranque y escenarios E2E y k6 con `<ID>_BASE_URL`, perfiles en
+   `local_jobs` y evidencia Unit, Functional e Integration. CI prepara
+   `e2e-jars/<id>.jar`. La detección ejecuta `test_changes.py` y
+   `test_registration.py` por descubrimiento antes de calcular matrices.
+   Estos controles comparan declaraciones literales, no valores privados ni estado real.
+   Revisar Required Validation y los planes de ambos entornos por separado.
+
+#### Kafka opcional
+
+Marcar `kafka: true` solo si corresponde. Usar `KAFKA_BOOTSTRAP_SERVERS`
+(kafka:29092 en Compose, localhost:9092 en host). Ejecutar el servicio
+`kafka-topics` del Compose base antes de iniciar consumidores. En
+`infrastructure/terraform/modules/kafka/`, `create-topics.sh` conserva
+`device.registered.v1` y dos nombres históricos sin flujo activo,
+`repair.status-changed.v1` y `donation.completed.v1`. Mantener ese script
+estable porque se incrusta en user data. Añadir los demás nombres en
+`extra-topics.txt`, uno por línea. Incluye archivo y cambio de condición
+de Device, la DLT y el canal agregado de Publication. Los tres nombres
+por tipo de evento de Publication se conservan por compatibilidad.
+
+QA usa `enable_kafka`. PROD requiere AMI y rol de snapshots existentes.
+En instalaciones nuevas usar `bootstrap_extra_topics = true` desde el primer
+arranque y conservar el valor. El valor predeterminado es false para proteger
+brokers anteriores. En ambos entornos, cambiar user data puede reemplazar
+el broker. Ante un reemplazo, detener el despliegue. Para brokers existentes
+comparar el inventario con los temas presentes y coordinar la creación aditiva
+de los faltantes con `kafka-topics --create --if-not-exists` desde la red
+autorizada antes de habilitar mensajería. Conservar particiones y retención
+existentes. El bootstrap actual usa una partición y una réplica. No activar
+la creación automática.

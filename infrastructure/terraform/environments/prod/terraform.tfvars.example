@@ -5,6 +5,10 @@ deploy_ecs   = true # Keep existing Identity and Organization services managed; 
 aws_region = "us-east-1"
 
 # Enable Kafka with a Linux x86_64 AMI containing Docker and confluentinc/cp-kafka:7.6.0.
+# New installations only. Before using with an existing broker, retain its bootstrap setting
+# and provision missing topics separately (scripts/ci/README.md). This does not enable Kafka.
+bootstrap_extra_topics = true
+# oidc_audience = "reboot-api"
 # kafka_ami_id            = "ami-..."
 # kafka_snapshot_role_arn = "arn:aws:iam::123456789012:role/ExistingDlmRole"
 

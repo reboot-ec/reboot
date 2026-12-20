@@ -1,3 +1,14 @@
+variable "oidc_audience" {
+  description = "Signed token audience for Device and Publication when Organization OIDC is enabled."
+  type        = string
+  default     = "reboot-api"
+
+  validation {
+    condition     = !var.enable_organization_oidc || try(var.enable_keycloak && trimspace(var.oidc_audience) != "" && trimspace(var.identity_oidc_public_key) != "", false)
+    error_message = "Enable Keycloak and supply the signed token audience and realm public key."
+  }
+}
+
 variable "identity_oidc_public_key" {
   description = "Base64 RSA public key or X.509 certificate from the Keycloak realm for private Identity tasks."
   type        = string

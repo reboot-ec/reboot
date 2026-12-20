@@ -4,12 +4,13 @@ import subprocess
 import tempfile
 import unittest
 
-from changes import CATALOG, CLIENTS, ENVIRONMENTS, consumers, diff, outputs, select
+from unittest.mock import patch
+
+from changes import shared_dependencies, CATALOG, CLIENTS, ENVIRONMENTS, consumers, diff, outputs, select
 
 
 class Selection(unittest.TestCase):
     def test_catalog(self):
-        self.assertEqual(list(CATALOG), ["identity", "organization", "device", "publication"])
         for name, item in CATALOG.items():
             module = Path(__file__).resolve().parents[2] / item["module"]
             self.assertTrue((module / "pom.xml").is_file())
@@ -19,10 +20,13 @@ class Selection(unittest.TestCase):
     def test_shared_libraries(self):
         for module in ("security", "web", "events"):
             path = f"shared/reboot-common-{module}/"
-            for file in ("pom.xml", "src/main/java/Example.java", "src/test/java/ExampleTest.java"):
+            for file in ("src/main/java/Example.java", "src/test/java/ExampleTest.java"):
                 result = select([path + file])
-                expected = ["device", "publication"]
-                self.assertEqual(result["services"], ["organization", *expected] if module == "security" else expected)
+                expected = consumers(shared_dependencies(), path.rstrip("/"))
+                self.assertTrue({"device", "publication"} <= expected)
+                if module == "security":
+                    self.assertIn("organization", expected)
+                self.assertEqual(set(result["services"]), expected)
                 self.assertEqual(result["frontend_clients"], [])
             self.assertEqual(select([path + "src/test/java/Test.java"], ci=False)["services"], [])
         self.assertEqual(select(["shared/unknown/pom.xml"])["services"], list(CATALOG))
@@ -32,15 +36,52 @@ class Selection(unittest.TestCase):
                  "backend/publication-service": {"shared/a"}}
         self.assertEqual(consumers(graph, "shared/a"), {"device", "publication"})
 
+    def test_reactor_changes_cover_previous_consumers(self):
+        for path in ("backend/device-service/pom.xml", "shared/deleted/pom.xml",
+                     "shared/reboot-common-events/pom.xml", "shared/reboot-common-web/build.xml",
+                     "shared/deleted/src/main/java/Removed.java"):
+            self.assertEqual(select([path])["services"], list(CATALOG))
+
+    def test_coordinates_and_removed_dependency(self):
+        parent = "<groupId>demo</groupId><artifactId>root</artifactId><version>1</version>"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = ["shared/first", "shared/second", "backend/example-service"]
+            modules = "".join(f"<module>{path}</module>" for path in paths)
+            (root / "pom.xml").write_text(f"<project>{parent}<modules>{modules}</modules></project>")
+
+            def write(index, artifact, dependency=None):
+                directory = root / paths[index]
+                directory.mkdir(parents=True, exist_ok=True)
+                dep = (f"<dependency><groupId>demo</groupId><artifactId>{dependency}</artifactId>"
+                       "</dependency>") if dependency else ""
+                (directory / "pom.xml").write_text(
+                    f"<project><parent>{parent}</parent><artifactId>{artifact}</artifactId>"
+                    f"<dependencies>{dep}</dependencies></project>")
+
+            write(0, "core")
+            write(1, "adapter", "core")
+            write(2, "different-name", "adapter")
+            with patch.dict(CATALOG, example={"module": paths[2], "requires": []}):
+                for library in paths[:2]:
+                    self.assertEqual(consumers(shared_dependencies(root), library), {"example"})
+                self.assertEqual(select([paths[2] + "/src/main/App.java"])["services"], ["example"])
+                write(1, "adapter")
+                self.assertFalse(consumers(shared_dependencies(root), paths[0]))
+                self.assertIn("example", select([paths[1] + "/pom.xml"])["services"])
+                write(1, "adapter", "${unknown}")
+                with patch("changes.shared_dependencies", side_effect=lambda: shared_dependencies(root)):
+                    self.assertEqual(select([paths[0] + "/src/main/A.java"])["services"], list(CATALOG))
+
     def test_empty(self):
         self.assertEqual(select(["docs/diagram.svg", "backend/device-service/README.md"]),
                          dict(all=False, services=[], frontend_clients=[], terraform_envs=[], tests=[]))
 
     def test_contract(self):
-        for service, consumers in zip(CATALOG, [list(CATALOG), list(CATALOG)[1:],
-                                                 ["device", "publication"], ["publication"]]):
+        for service in CATALOG:
+            expected = [k for k, v in CATALOG.items() if k == service or service in v["requires"]]
             paths = [CATALOG[service]["module"] + "/src/main/java/dto/Response.java"]
-            self.assertEqual(select(paths)["services"], consumers)
+            self.assertEqual(select(paths)["services"], expected)
             self.assertEqual(select(paths, ci=False)["services"], [service])
             self.assertEqual(select(paths)["tests"], ["backend", "playwright"])
 
@@ -61,7 +102,7 @@ class Selection(unittest.TestCase):
 
     def test_terraform(self):
         topics = ["infrastructure/terraform/modules/kafka/create-topics.sh"]
-        self.assertEqual(select(topics)["services"], ["device", "publication"])
+        self.assertEqual(select(topics)["services"], [k for k, v in CATALOG.items() if v.get("kafka")])
         self.assertEqual(select(topics, ci=False)["services"], [])
         for target in ENVIRONMENTS:
             paths = [f"infrastructure/terraform/environments/{target}/main.tf"]

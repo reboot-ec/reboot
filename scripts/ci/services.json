@@ -1,18 +1,26 @@
 {
   "identity": {
+    "coordinates": "com.reboot:identity-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/identity", "health": "/actuator/health", "priority": 10,
     "module": "backend/identity-service", "port": 8081, "requires": [],
     "integration": ["IdentityServiceIntegrationTest"]
   },
   "organization": {
+    "coordinates": "com.reboot:organization-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/organizations", "health": "/actuator/health", "priority": 20,
     "module": "backend/organization-service", "port": 8082, "requires": ["identity"],
     "integration": ["OrganizationApiIntegrationTest", "OrganizationOidcIntegrationTest"]
   },
   "device": {
+    "coordinates": "com.reboot:device-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/devices", "health": "/actuator/health", "priority": 30,
     "module": "backend/device-service", "port": 8083, "requires": ["identity", "organization"],
     "postgresPort": 5434, "kafka": true,
     "integration": ["DeviceControllerIT", "DevicePersistenceIT"]
   },
   "publication": {
+    "coordinates": "com.reboot:publication-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/publications", "health": "/actuator/health", "priority": 40,
     "module": "backend/publication-service", "port": 8084, "requires": ["identity", "organization", "device"],
     "postgresPort": 5435, "kafka": true,
     "integration": ["PublicationPersistenceIT", "PublicationMessagingIT"]

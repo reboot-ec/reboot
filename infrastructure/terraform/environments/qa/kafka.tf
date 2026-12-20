@@ -34,11 +34,7 @@ module "kafka" {
   allowed_security_group_ids = {
     for name, id in module.ecs_services.service_security_group_ids : name => id if contains(["device", "publication"], name)
   }
-  extra_topics = [
-    "device.archived.v1", "device.condition-updated.v1", "publication.device-events.dlt.v1",
-    "publication.published.v1", "publication.closed.v1", "publication.cancelled.v1",
-    "reboot.publication.events.v1"
-  ]
+  extra_topics = compact(split("\n", replace(file("${path.module}/../../modules/kafka/extra-topics.txt"), "\r", "")))
 }
 
 output "kafka_broker_endpoint" {
