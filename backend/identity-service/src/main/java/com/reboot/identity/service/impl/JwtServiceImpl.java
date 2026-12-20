@@ -43,10 +43,8 @@ public class JwtServiceImpl implements JwtService {
     @PostConstruct
     public void init() {
         byte[] secretBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
-        if (secretBytes.length < 32) {
-            byte[] padded = new byte[32];
-            System.arraycopy(secretBytes, 0, padded, 0, Math.min(secretBytes.length, 32));
-            secretBytes = padded;
+        if (jwtSecret.isBlank() || secretBytes.length < 32) {
+            throw new IllegalArgumentException("JWT_SECRET requires at least 32 UTF-8 bytes of nonblank key material.");
         }
         this.key = Keys.hmacShaKeyFor(secretBytes);
     }
@@ -108,8 +106,8 @@ public class JwtServiceImpl implements JwtService {
     @Override
     public boolean validateToken(String token) {
         try {
-            Jwts.parser().verifyWith(key).build().parseSignedClaims(token);
-            return true;
+            return Jwts.parser().verifyWith(key).build().parseSignedClaims(token)
+                    .getPayload().getExpiration() != null;
         } catch (JwtException | IllegalArgumentException e) {
             log.warn("Invalid or expired JWT token encountered.");
             return false;

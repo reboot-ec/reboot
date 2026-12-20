@@ -216,14 +216,30 @@ class OrganizationApiIntegrationTest {
                 .path("data").path("id").asText();
     }
 
+    @Test
+    void rejectsBlankSigningKeyEvenAtMinimumLength() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new com.reboot.organization.config.JwtAuthenticationFilter(" ".repeat(32)));
+    }
+
+    @Test
+    void rejectsSignedTokenWithoutExpiration() throws Exception {
+        String token = tokenBuilder(UUID.randomUUID()).compact();
+        mockMvc.perform(get("/api/v1/organizations/mine").header("Authorization", bearer(token)))
+                .andExpect(status().isUnauthorized());
+    }
+
     private String token(UUID userId) {
+        return tokenBuilder(userId).expiration(java.util.Date.from(java.time.Instant.now().plusSeconds(300))).compact();
+    }
+
+    private io.jsonwebtoken.JwtBuilder tokenBuilder(UUID userId) {
         SecretKey key = Keys.hmacShaKeyFor(TEST_SECRET.getBytes(StandardCharsets.UTF_8));
         return Jwts.builder()
                 .subject(userId.toString())
                 .claim("email", userId + "@example.test")
                 .claim("roles", List.of())
-                .signWith(key)
-                .compact();
+                .signWith(key);
     }
 
     private String bearer(String token) {

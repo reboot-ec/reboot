@@ -130,6 +130,21 @@ La migración Flyway V2 añade `device_outbox`. Un registro confirmado en Device
 
 Cada réplica toma una fila pendiente con `FOR UPDATE SKIP LOCKED` y conserva el bloqueo hasta confirmar el envío o programar el próximo intento. El productor usa `acks=all` e idempotencia. Los fallos se reintentan con espera exponencial de 1 a 300 segundos y los eventos pendientes sobreviven al reinicio. La entrega es al menos una vez. Si Kafka acepta el mensaje y se interrumpe el proceso antes de guardar `published_at`, se reenvía el mismo `eventId` y el consumidor debe usarlo para deduplicar.
 
+El registro se envía primero y los eventos posteriores siguen el orden de `data.deviceVersion`. Tras diez fallos, el publicador suspende el evento (`next_attempt_at = 'infinity'`). Solo quedan en espera los eventos posteriores del mismo dispositivo.
+
+### Recuperación del Outbox
+
+Solo un operador autorizado de DeviceDB debe reactivar un evento. Identifica el `eventId` en los logs, comprueba el dispositivo y los intentos en `device_outbox` y corrige la causa del fallo. En psql, asigna el UUID revisado a la variable `event_id` y ejecuta una sola vez:
+
+```sql
+UPDATE device_outbox
+SET attempts = 0, next_attempt_at = CURRENT_TIMESTAMP
+WHERE event_id = :'event_id' AND published_at IS NULL AND next_attempt_at = 'infinity'
+RETURNING event_id, device_id;
+```
+
+Comprueba que se actualizó una fila y que el publicador completa `published_at`. Si no se actualizó ninguna, revisa el estado antes de continuar. Conserva el identificador y el contenido originales para que el consumidor pueda deduplicar el reenvío.
+
 Las pruebas unitarias del servicio se ejecutan desde la raíz con:
 
 ```powershell
