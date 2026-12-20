@@ -9,7 +9,6 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${IDENTITY_DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?Set a shared local JWT_SECRET in .env}
       MANAGEMENT_HEALTH_MAIL_ENABLED: "false"
-      MANAGEMENT_HEALTH_LDAP_ENABLED: "false"
     depends_on:
       identity-db:
         condition: service_healthy
@@ -17,6 +16,7 @@ services:
       - "127.0.0.1:8081:8081"
     networks:
       - identity-network
+      - services-network
 
   organization-service:
     build:
@@ -34,6 +34,7 @@ services:
       - "127.0.0.1:8082:8082"
     networks:
       - organization-network
+      - services-network
 
 # Publish only the HTTP ports to the host, including on Docker Desktop.
 networks:

@@ -21,14 +21,14 @@ import static org.mockito.Mockito.*;
 class IdentityUserServiceTest {
 
     @Test
-    void rejectsLocalPasswordChangeForDirectoryIdentity() {
+    void rejectsLocalPasswordChangeForOidcIdentity() {
         UserRepository userRepository = mock(UserRepository.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
-        User directoryUser = new User();
+        User oidcUser = new User();
         UUID userId = UUID.randomUUID();
-        directoryUser.setId(userId);
-        directoryUser.setAuthProvider(AuthProvider.ACTIVE_DIRECTORY);
-        when(userRepository.findById(userId)).thenReturn(Optional.of(directoryUser));
+        oidcUser.setId(userId);
+        oidcUser.setAuthProvider(AuthProvider.OIDC);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(oidcUser));
 
         IdentityUserService service = new IdentityUserService(
                 userRepository, mock(RefreshSessionRepository.class),

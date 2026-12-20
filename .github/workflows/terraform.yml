@@ -1,0 +1,275 @@
+name: Terraform infrastructure
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      operation:
+        type: string
+        default: plan
+      selected:
+        type: string
+        default: '[]'
+      digests:
+        type: string
+        default: '{}'
+      allow_destroy:
+        type: boolean
+        default: false
+    outputs:
+      deployment:
+        value: ${{ jobs.outputs.outputs.deployment }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reboot-terraform-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  TARGET: ${{ inputs.target }}
+  OPERATION: ${{ inputs.operation }}
+  ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: '0'
+
+jobs:
+  validate:
+    name: Terraform - Format and Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - shell: bash
+        env:
+          ALLOW_DEV: ${{ vars.QA_ALLOW_DEV_DEPLOY }}
+        run: |
+          case "$TARGET:$GITHUB_REF" in
+            qa:refs/heads/qa|prod:refs/heads/main) ;;
+            qa:refs/heads/dev) [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$ALLOW_DEV" == true ]] ;;
+            *) exit 1 ;;
+          esac
+          case "$GITHUB_EVENT_NAME:$OPERATION" in
+            workflow_dispatch:keycloak) [[ "$TARGET" == qa ]] ;;
+            push:plan|workflow_dispatch:plan|workflow_dispatch:apply|workflow_dispatch:initialize) ;;
+            workflow_dispatch:ecr|workflow_dispatch:release)
+              [[ "$TARGET" == qa || "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/promote.yml@refs/heads/main" ]] ;;
+            *) exit 1 ;;
+          esac
+          cd infrastructure/terraform
+          check_terraform() {
+            terraform "$@" >/dev/null 2>&1 || {
+              echo "::error::Terraform $1 failed. Review configuration privately."
+              exit 1
+            }
+          }
+          check_terraform fmt -check -recursive "environments/$TARGET"
+          check_terraform fmt -check -recursive modules
+          for root in bootstrap-state "environments/$TARGET"; do
+            (cd "$root" && check_terraform init -backend=false && check_terraform validate)
+          done
+
+  credentials:
+    name: AWS - Validate Credentials
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY }}
+      STATE_MODE: ${{ vars.TF_STATE_MODE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - id: run
+        run: python3 scripts/ci/terraform.py credentials
+
+
+  bootstrap:
+    name: Terraform - Remote State Bootstrap
+    needs: credentials
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    outputs:
+      backend: ${{ steps.run.outputs.backend }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY }}
+      STATE_MODE: ${{ vars.TF_STATE_MODE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - id: run
+        run: python3 scripts/ci/terraform.py bootstrap
+
+
+  plan:
+    name: Terraform - Plan
+    needs: bootstrap
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    outputs:
+      changed: ${{ steps.run.outputs.changed }}
+      checksum: ${{ steps.run.outputs.checksum }}
+      artifact: ${{ steps.run.outputs.artifact }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY }}
+      STATE_MODE: ${{ vars.TF_STATE_MODE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - name: Prepare SSM port forwarding and PostgreSQL client
+        if: inputs.target == 'qa' && inputs.operation == 'keycloak'
+        run: |
+          set -euo pipefail
+          if ! command -v session-manager-plugin >/dev/null; then
+            curl -fsS --retry 3 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb -o "$RUNNER_TEMP/ssm.deb"
+            sudo dpkg -i "$RUNNER_TEMP/ssm.deb"
+          fi
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+      - id: run
+        run: python3 scripts/ci/terraform.py plan
+        env:
+          QA_PROFILE: ${{ vars.QA_SSM_INSTANCE_PROFILE }}
+          QA_WEB_MIGRATION_LINEAGE: ${{ vars.QA_WEB_MIGRATION_LINEAGE }}
+          QA_KEYCLOAK_SOURCE: ${{ vars.QA_KEYCLOAK_SOURCE }}
+          BACKEND: ${{ needs.bootstrap.outputs.backend }}
+          VARIABLES: ${{ secrets.TF_VARS_JSON }}
+          SELECTED: ${{ inputs.selected }}
+          DIGESTS: ${{ inputs.digests }}
+          PLAN_KEY: ${{ secrets.TF_PLAN_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: steps.run.outputs.artifact != ''
+        with:
+          name: ${{ steps.run.outputs.artifact }}
+          path: ${{ runner.temp }}/review.gpg
+          retention-days: 1
+          if-no-files-found: error
+
+  review:
+    name: Approve saved Terraform plan
+    needs: plan
+    if: needs.plan.outputs.artifact != '' && needs.plan.outputs.changed == 'true' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}-terraform-apply
+    steps:
+      - env:
+          APPROVAL: ${{ secrets.TF_APPROVAL_ENABLED }}
+        run: test "$APPROVAL" = true
+
+  apply:
+    name: Terraform - Apply
+    needs: [bootstrap, plan, review]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    if: needs.plan.outputs.changed == 'true' && (inputs.operation == 'apply' || inputs.operation == 'initialize' || inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.operation == 'keycloak')
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY }}
+      STATE_MODE: ${{ vars.TF_STATE_MODE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.artifact }}
+          path: ${{ runner.temp }}
+      - name: Reject superseded release plans
+        if: inputs.operation == 'release' || inputs.operation == 'ecr' || inputs.operation == 'keycloak' || inputs.target == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$TARGET" == prod ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            if [[ "$OPERATION" == initialize || "$OPERATION" == apply ]]; then exit 0; fi
+            if [[ "$STATE_MODE" == new ]]; then export STATE_MODE=remote; fi
+          fi
+          python3 scripts/ci/release.py current
+      - id: run
+        run: python3 scripts/ci/terraform.py apply
+        env:
+          BACKEND: ${{ needs.bootstrap.outputs.backend }}
+          CHECKSUM: ${{ needs.plan.outputs.checksum }}
+          PLAN_KEY: ${{ secrets.TF_PLAN_KEY }}
+          QA_WEB_MIGRATION_LINEAGE: ${{ vars.QA_WEB_MIGRATION_LINEAGE }}
+
+
+  outputs:
+    name: Terraform - Outputs
+    needs: [bootstrap, plan, apply]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.apply.result == 'success' || needs.plan.outputs.changed == 'false')
+    outputs:
+      deployment: ${{ steps.run.outputs.deployment }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_KEY: ${{ vars.TF_STATE_KEY }}
+      STATE_MODE: ${{ vars.TF_STATE_MODE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.5'
+          terraform_wrapper: false
+      - id: run
+        run: python3 scripts/ci/terraform.py outputs
+        env:
+          BACKEND: ${{ needs.bootstrap.outputs.backend }}

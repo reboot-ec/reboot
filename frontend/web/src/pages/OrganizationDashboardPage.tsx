@@ -24,6 +24,9 @@ function OrganizationDashboard({ id }: { id: string }) {
       <section className="organization-section" aria-label="Organization navigation">
         <h2>Workspace</h2>
         <div className="card-grid">
+          <Link className="card organization-shortcut" to={`/organizations/${id}/devices`}>
+            <strong>Organization devices</strong><span>Review equipment and its history.</span>
+          </Link>
           <Link className="card organization-shortcut" to="/organizations/mine">
             <strong>My organizations</strong><span>Open organizations linked to your account.</span>
           </Link>

@@ -99,6 +99,8 @@ override.tf.json
 terraform.rc
 tfplan
 *.tfvars
+*.tfvars.json
+**/$plan
 
 # Keep Terraform dependency lock files under version control.
 
@@ -125,3 +127,9 @@ release/
 # Configuración local del backend de Terraform
 backend.hcl
 !backend.hcl.example
+
+# Playwright (reports and traces may contain session data)
+frontend/playwright-report/
+frontend/test-results/
+frontend/playwright/.auth/
+frontend/blob-report/

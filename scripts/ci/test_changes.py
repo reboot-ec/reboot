@@ -1,0 +1,100 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from changes import CATALOG, CLIENTS, ENVIRONMENTS, diff, outputs, select
+
+
+class Selection(unittest.TestCase):
+    def test_catalog(self):
+        self.assertEqual(list(CATALOG), ["identity", "organization", "device", "publication"])
+        for name, item in CATALOG.items():
+            module = Path(__file__).resolve().parents[2] / item["module"]
+            self.assertTrue((module / "pom.xml").is_file())
+            self.assertIn(f"EXPOSE {item['port']}", (module / "Dockerfile").read_text())
+            self.assertEqual(select([item["module"]+"/src/main/java/Core.java"])["services"], [name])
+
+    def test_empty(self):
+        self.assertEqual(select(["docs/diagram.svg", "backend/device-service/README.md"]),
+                         dict(all=False, services=[], frontend_clients=[], terraform_envs=[], tests=[]))
+
+    def test_contract(self):
+        for service, consumers in zip(CATALOG, [list(CATALOG), list(CATALOG)[1:],
+                                                 ["device", "publication"], ["publication"]]):
+            paths = [CATALOG[service]["module"] + "/src/main/java/dto/Response.java"]
+            self.assertEqual(select(paths)["services"], consumers)
+            self.assertEqual(select(paths, ci=False)["services"], [service])
+            self.assertEqual(select(paths)["tests"], ["backend", "playwright"])
+
+    def test_build(self):
+        for path in ["pom.xml", ".mvn/wrapper/a", "mvnw.cmd", ".dockerignore",
+                     "scripts/maven-package.sh", "infrastructure/docker/compose.yml", "shared/api.json"]:
+            self.assertEqual(select([path])["services"], list(CATALOG))
+        for path in ["frontend/package-lock.json", "frontend/packages/api-client/a", "frontend/web/src/a"]:
+            self.assertEqual(select([path])["frontend_clients"], list(CLIENTS))
+        for folder, client in [("mobile", "android"), ("desktop", "desktop")]:
+            self.assertEqual(select([f"frontend/{folder}/a"])["frontend_clients"], [client])
+        self.assertEqual(select(["infrastructure/docker/compose.device.yml"])["services"], ["device"])
+
+    def test_suites(self):
+        self.assertEqual(select(["frontend/e2e/a"])["tests"], ["playwright"])
+        self.assertEqual(select(["tests/e2e/run.py"])["tests"], ["backend"])
+        self.assertEqual(select(["backend/device-service/src/test/a"], ci=False)["services"], [])
+
+    def test_terraform(self):
+        topics = ["infrastructure/terraform/modules/kafka/create-topics.sh"]
+        self.assertEqual(select(topics)["services"], ["device", "publication"])
+        self.assertEqual(select(topics, ci=False)["services"], [])
+        for target in ENVIRONMENTS:
+            paths = [f"infrastructure/terraform/environments/{target}/main.tf"]
+            self.assertEqual(select(paths)["terraform_envs"], [target])
+        self.assertEqual(select(["infrastructure/terraform/modules/alb/main.tf"])["terraform_envs"],
+                         list(ENVIRONMENTS))
+
+    def test_full(self):
+        for paths in [None, ["unknown"], [".github/workflows/ci.yml"], ["scripts/ci/services.json"]]:
+            self.assertTrue(select(paths)["all"])
+        self.assertTrue(outputs({"GITHUB_EVENT_NAME":"workflow_dispatch"})["all"])
+        for base in ["", "0"*40, "--bad", "f"*40]:
+            self.assertIsNone(diff(base, "a"*40))
+
+    def test_git_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            previous = os.getcwd()
+            try:
+                os.chdir(folder)
+                def git(*args):
+                    return subprocess.check_output(["git", *args], text=True).strip()
+
+                def commit():
+                    git("add", ".")
+                    git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                        "commit", "-qm", "fixture")
+                    return git("rev-parse", "HEAD")
+
+                git("init", "-q")
+                old = Path("frontend/mobile/a b")
+                new = Path("frontend/desktop/a b")
+                old.parent.mkdir(parents=True)
+                new.parent.mkdir()
+                old.write_text("data")
+                base = commit()
+                old.rename(new)
+                moved = commit()
+                Path("README.md").write_text("docs")
+                head = commit()
+                result = outputs(dict(GITHUB_EVENT_NAME="push", BASE_SHA=moved, HEAD_SHA=head,
+                                      LAST_SUCCESSFUL_QA_SHA=base, LAST_SUCCESSFUL_PROD_SHA=moved))
+                self.assertEqual(result["frontend_clients"], [])
+                self.assertEqual(result["cd_qa"]["clients"], ["desktop", "android"])
+                self.assertEqual(result["cd_prod"]["clients"], [])
+                self.assertIsNone(diff(head, base, deployed=True))
+                new.unlink()
+                self.assertEqual(diff(head, commit()), [new.as_posix()])
+                git("checkout", "-qb", "other", base)
+                Path("other.md").write_text("x")
+                self.assertEqual(diff(head, commit(), pr=True), ["other.md"])
+            finally:
+                os.chdir(previous)

@@ -1,4 +1,6 @@
-export type AuthProvider = 'LOCAL' | 'ACTIVE_DIRECTORY';
+export type * from './publication';
+
+export type AuthProvider = 'LOCAL' | 'OIDC';
 
 export interface User {
   id: string;

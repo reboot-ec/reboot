@@ -1,0 +1,36 @@
+.publications, .publications .card, .publication-picker {
+  display: grid;
+  gap: var(--space);
+  align-content: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.publications .field, .publications select { min-width: 0; max-width: 100%; }
+.publications textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  padding: .75rem;
+  font: inherit;
+  color: var(--ink);
+  resize: vertical;
+}
+.publications .publication-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  align-items: end;
+}
+.publication-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.publication-card { border-top: .25rem solid var(--accent); }
+.publication-card .description { white-space: pre-wrap; }
+.publication-card .excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.publication-card small, .publication-picker small { color: var(--muted); }
+.publications [role="status"] { color: var(--accent); font-weight: 600; }
+@media (max-width: 36rem) {
+  .publication-actions > button, .publication-actions > .secondary-action { flex: 1 1 100%; }
+  .publications .card-header { align-items: start; flex-wrap: wrap; }
+}

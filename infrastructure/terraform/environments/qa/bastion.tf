@@ -2,6 +2,11 @@ variable "bastion_instance_profile_name" {
   description = "Existing EC2 profile for Session Manager access to private resources."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.bastion_instance_profile_name == null ? !var.enable_n8n : can(regex("^[A-Za-z0-9_+=,.@-]{1,128}$", trimspace(var.bastion_instance_profile_name)))
+    error_message = "Use an existing EC2 profile name. QA n8n requires the SSM bastion."
+  }
 }
 
 module "bastion" {
@@ -9,15 +14,11 @@ module "bastion" {
   name                  = "${var.project_name}-${var.environment}-bastion"
   vpc_id                = module.networking.vpc_id
   subnet_id             = module.networking.public_subnet_ids[0]
-  instance_profile_name = var.bastion_instance_profile_name
+  instance_profile_name = var.bastion_instance_profile_name == null ? null : trimspace(var.bastion_instance_profile_name)
   private_routes = merge({
-    identity = {
-      security_group_id = module.identity_database.security_group_id
-      port              = module.identity_database.port
-    }
-    organization = {
-      security_group_id = module.organization_database.security_group_id
-      port              = module.organization_database.port
+    for name, database in module.databases : name => {
+      security_group_id = database.security_group_id
+      port              = database.port
     }
     }, var.enable_n8n ? {
     n8n = {

@@ -19,7 +19,7 @@ Copia `backend.hcl.example` a `backend.hcl` en este directorio, indica el bucket
 ```powershell
 terraform init -input=false '-backend-config=backend.hcl'
 terraform state list
-terraform plan "-var=state_bucket_name=$stateBucket" -out=bootstrap.tfplan
+terraform plan "-var=state_bucket_name=$stateBucket" "-var=aws_region=us-east-1" -out=bootstrap.tfplan
 terraform state list
 terraform apply bootstrap.tfplan
 ```

@@ -1,28 +1,94 @@
 # Despliegue de QA y Prod
 
-## Preparación
+## Primer despliegue de QA
 
-Activa Docker Engine y las credenciales de AWS. Confirma la cuenta con `aws sts get-caller-identity`. Usa Terraform 1.10 o posterior y prepara el [bucket de estado S3](bootstrap-state/README.md). Configura `terraform.tfvars` desde el ejemplo del ambiente e inyecta los secretos con variables `TF_VAR_*` obtenidas de tu almacén de secretos. En QA, sustituye el ARN de LabRole si pertenece a otra cuenta. El rol de ejecución ECS debe permitir ECR, CloudWatch Logs y Secrets Manager. Para el bastion, proporciona `bastion_instance_profile_name` con un perfil EC2 autorizado para Session Manager.
+Sigue la [guía de QA](environments/qa/README.md) para inicializar desde GitHub Actions, configurar el estado remoto S3 y activar Keycloak y los cuatro servicios. El flujo crea el bucket web y publica la URL HTTPS. El script local de dos servicios no cubre esta entrega.
 
-Crea previamente el bucket web dedicado, `reboot-qa-web-<cuenta>` o `reboot-prod-web-<cuenta>` con los valores de ejemplo. Terraform configura el sitio y sus permisos. Los clientes usan el output `api_base_url` para la API HTTPS. El sitio estático de S3 conserva su URL HTTP.
-
-## Despliegue por etapas
-
-Puedes usar Terraform directamente desde el directorio del ambiente. Configura `deploy_ecs = false` en `terraform.tfvars` para el aprovisionamiento inicial. Ejecuta `terraform plan -out=qa.tfplan` y, después de revisar el plan, `terraform apply qa.tfplan`. Para un despliegue con ECS, configura `deploy_ecs = true` y los tags ya publicados en ECR antes de generar el plan. Conserva ese valor y los tags del release activo para los planes posteriores.
-
-Desde la raíz, usa la etapa Foundation únicamente para un ambiente nuevo. Crea ECR, red y datos y deja ECS para la etapa Release. Si ya hay un ECS gestionado en el estado remoto, ejecuta Release directamente.
-
-```powershell
-$stateBucket = 'reboot-terraform-state-123456789012'
-.\infrastructure\terraform\deploy.ps1 -Environment qa -StateBucket $stateBucket -Stage Foundation -Apply
-.\infrastructure\terraform\deploy.ps1 -Environment qa -StateBucket $stateBucket -ReleaseId v1.0.0 -Apply
-```
-
-Para Prod, usa `-Environment prod`. Los tags de una misma versión quedan como `qa-v1.0.0` y `prod-v1.0.0`. Si el tag ya existe, se reutiliza para reintentar el mismo release. La etapa Release publica y verifica las imágenes incluso sin `-Apply`. Terraform resuelve los digests antes de crear ECS. Después del apply, el script espera que ECS se estabilice, verifica que haya tareas y compara los digests de las definiciones activas.
+## Entornos existentes
 
 Antes de aplicar, el script verifica el ambiente del estado S3 y vuelve a comprobar su línea de estado y serial. Terraform aplica el plan guardado con bloqueo. Si el directorio usa otro backend, sigue la guía de bootstrap para migrar o reconfigurar. En una instalación existente, revisa el reemplazo del ALB público por uno interno y el cambio de URL durante una ventana de mantenimiento. Verifica en el plan que se conserven las bases, repositorios y tareas que correspondan. Actualiza la URL de API de los clientes y de la automatización existente.
 
 Este flujo actualiza ECS mediante Terraform. Si el workflow de GitHub Actions existente actualiza ECS directamente, concilia esa automatización antes de alternar ambos mecanismos sobre el mismo ambiente.
+
+## Catálogo de servicios
+
+Cada ambiente reutiliza su ECS Cluster, API Gateway HTTP API, VPC Link, ALB,
+VPC y endpoints privados. Los mapas generan ECR, RDS, security groups,
+target groups y CloudWatch log groups independientes para `device` y
+`publication`; no crean componentes compartidos duplicados.
+
+Los ejemplos versionados de QA y Production incluyen ambos servicios:
+
+| Servicio | Puerto | Ruta pendiente de activar | Health check | Desired count objetivo |
+| --- | ---: | --- | --- | ---: |
+| Device | 8083 | `/api/v1/devices` | `/actuator/health` | QA 1 / Production 2 |
+| Publication | 8084 | `/api/v1/publications` | `/actuator/health` | QA 1 / Production 2 |
+
+El health check del ALB requiere HTTP 200; el servicio futuro debe exponer
+`/actuator/health` en su puerto. CPU/memoria son 512/1024 MiB por tarea en los
+ejemplos. La retención de logs ECS es configurable por ambiente y se conserva
+en 7 días para no alterar la retención actual de servicios existentes.
+
+### Bases y credenciales de aplicación
+
+Cada servicio usa su propia instancia RDS privada, DB (`device_db` o
+`publication_db`), usuario administrador distinto y secreto de administrador.
+El usuario de aplicación (`device_user` o `publication_user`) y su contraseña
+se mantienen en un secreto de aplicación independiente. El rol de ejecución
+ECS existente debe tener autorización para recuperarlo; este cambio no crea
+políticas IAM. Los valores se
+inyectan por `TF_VAR_additional_database_passwords` y
+`TF_VAR_additional_database_application_passwords`; nunca se colocan en
+tfvars versionados. Terraform state y planes guardados contienen valores
+sensibles y deben protegerse.
+
+En el primer release QA el runner prepara los roles mediante SSM y psql antes de activar ECS. Consulta la [guía del entorno](environments/qa/README.md) para permisos y tiempos de aprobación.
+
+### Activación diferida
+
+QA comienza con las rutas deshabilitadas y el clúster preparado. La primera entrega habilita los servicios con imágenes verificadas por digest. En entornos con tareas activas conserva las revisiones gestionadas y revisa cualquier reemplazo antes de aplicar.
+
+Outputs por mapa: `service_ecr_repository_urls`,
+`service_target_group_arns`, `service_target_group_names`,
+`service_security_group_ids`, `service_log_group_names`,
+`service_task_definition_arns`, `service_target_desired_counts`,
+`database_endpoints`, `database_names` y
+`database_application_secret_arns`. También se exponen `ecs_cluster_name`,
+`configured_ecs_cluster_name`, `ecs_service_names`, `service_names`,
+`service_task_definition_families`, `api_base_url`, `api_gateway_id` y
+`api_gateway_vpc_link_id`. Los nombres configurados permanecen disponibles
+antes de activar ECS; los ARNs de task definitions y servicios reales solo
+aparecen después de habilitarlos. Los ARNs de secretos no contienen valores.
+
+Consulta los README de los módulos [ECS](modules/ecs-services/README.md),
+[ALB](modules/alb/README.md), [API Gateway](modules/api-gateway/README.md) y
+[Database](modules/database/README.md). Antes de aplicar, revisa planes
+separados contra el backend y estado autorizados de ambos ambientes. Hay dos
+instancias RDS nuevas por ambiente; confirma cuotas y coste recurrente de AWS
+Academy. No se debe aplicar Production para validar configuración.
+
+La primera entrega QA incluye Identity, Organization, Device, Publication y los clientes. Las siguientes usan el registro de despliegues para seleccionar cambios.
+
+Los `moved` blocks convierten recursos fijos y módulos nombrados a instancias
+indexadas sin cambiar nombres físicos. Antes de aplicar en QA o Prod, revisa
+un plan con el backend y estado correctos. Los cambios intencionales de esta
+refactorización son la separación del security group de Organization y la
+limitación de la salida del ALB a grupos/puertos de servicio; investiga
+cualquier reemplazo, eliminación o cambio adicional de bases, repositorios,
+targets, API, integración o VPC Link.
+
+## Validación y despliegue selectivos
+
+El despliegue a QA es manual desde qa o desde dev con la excepción explícita QA_ALLOW_DEV_DEPLOY=true. Los pushes solo ejecutan CI y los planes opcionales. PROD conserva sus controles de promoción.
+
+En QA con Keycloak, configura los secretos `QA_OIDC_ACCESS_TOKEN` y
+`QA_OIDC_OUTSIDER_ACCESS_TOKEN` para probar las rutas autenticadas. Usa
+tokens vigentes de dos cuentas de prueba distintas. La prueba crea una
+organización, confirma la membresía OWNER y comprueba el 403 para la otra
+cuenta. Activa la variable del ambiente `QA_REQUIRE_OIDC_AUTH=true` si el
+pipeline debe fallar cuando falte un token. Renueva los tokens antes de la
+prueba, ya que caducan.
+
 
 ## Bastion con Session Manager
 
@@ -38,16 +104,6 @@ aws ssm start-session --target $bastion --document-name AWS-StartPortForwardingS
 
 Para OrganizationDB usa `organization_database_endpoint` y el puerto local `15433`. Para n8n usa `n8n_private_ip` y el puerto remoto `5678`. La configuración con bastion deshabilita SSH y el editor directo de n8n. Configura el cliente PostgreSQL con TLS y las credenciales del ambiente. Para activar el correo sigue la [guía del workflow](../n8n/README.md).
 
-## Keycloak opcional
+## Keycloak de QA
 
-Define `bastion_instance_profile_name` y ejecuta `terraform init` con la configuración del backend para instalar el proveedor de contraseñas. Terraform genera y guarda en Secrets Manager las credenciales de PostgreSQL y del administrador inicial. Después del apply, `terraform output -raw keycloak_bootstrap_secret_arn` identifica el secreto de `bootstrap-admin`. Si ya usas credenciales existentes, conserva sus valores mediante `keycloak_bootstrap_secret_arn` y `TF_VAR_keycloak_database_password`. El estado y los planes requieren acceso restringido porque contienen valores sensibles.
-
-Define `$keycloakImage` con el digest aprobado para la imagen oficial en formato `quay.io/keycloak/keycloak@sha256:<digest>`. La imagen construida importa el realm `reboot`.
-
-```powershell
-.\infrastructure\terraform\deploy.ps1 -Environment qa -StateBucket $stateBucket -ReleaseId v1.0.0 -WithKeycloak -KeycloakSource $keycloakImage -Apply
-```
-
-Si migras un ambiente que aún carece del repositorio Keycloak, aplica primero un Release sin `-WithKeycloak` para aprovisionarlo. Conserva `-WithKeycloak` después de activarlo. Comprueba `/.well-known/openid-configuration` bajo el output `keycloak_issuer`. Para la administración, abre un túnel al `alb_dns_name` con `portNumber=8080,localPortNumber=18080` y abre `http://localhost:18080/admin/`. Valida en QA tanto la consola administrativa como un login OIDC antes de promover el cambio.
-
-La configuración del cliente OIDC, URIs de redirección, roles y migración de la validación JWT en Identity y Organization corresponden a la fase de aplicación. Las tareas de esos servicios aún usan su autenticación actual.
+Consulta [identidad y red](environments/qa/README.md#identidad-y-red) para la configuración del realm, clientes, roles y acceso administrativo.

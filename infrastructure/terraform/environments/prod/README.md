@@ -13,6 +13,12 @@ Prod usa `prod/terraform.tfstate` y la red `10.40.0.0/16` con los valores de eje
 
 Ambos ambientes usan `db.t4g.small`, RDS Single-AZ y la misma arquitectura de red y servicios. Con `deploy_ecs = false` se aprovisiona la base sin tareas. Dos tareas permiten demostrar replicación en Prod, pero la configuración mantiene RDS Single-AZ y carece de redundancia regional.
 
+`ecs_desired_count` es el valor heredado para Identity y Organization. Para
+ajustar la capacidad de un solo servicio, usa su entrada en
+`service_overrides`; la misma configuración estructurada se utiliza en QA y
+Prod, con valores independientes por ambiente. Las bases adicionales heredan
+la clase, almacenamiento y backups de Prod salvo que se configuren overrides.
+
 Antes del plan de Prod, revisa **AWS Academy Learner Lab → Launch AWS Academy Learner Lab** y consulta los créditos restantes, las restricciones de servicios y las cuotas de la cuenta activa en `us-east-1`. Cuenta también los recursos de QA si ambos ambientes estarán activos a la vez. Si la cuota o el saldo no permiten dos tareas por microservicio, ajusta `ecs_desired_count = 1` para esa sesión y conserva el perfil de almacenamiento y respaldo de Prod según el presupuesto disponible.
 
 Usa `-Environment prod` con el [flujo de despliegue](../../README.md). Proporciona un rol ECS y secretos propios de Prod. En una migración, revisa el cambio de ALB y que las bases se conserven en el plan.

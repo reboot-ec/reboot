@@ -1,0 +1,407 @@
+name: Selective QA release
+
+on:
+  workflow_call:
+    inputs:
+      validated:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+      infrastructure:
+        required: true
+        type: string
+      load:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  AWS_REGION: us-east-1
+  AWS_RETRY_MODE: standard
+  AWS_MAX_ATTEMPTS: '4'
+
+jobs:
+  scope:
+    name: Accumulated QA changes and validated services
+    runs-on: ubuntu-latest
+    environment: qa
+    outputs:
+      services: ${{ steps.scope.outputs.services }}
+      pins: ${{ steps.scope.outputs.pins }}
+      bootstrap: ${{ steps.scope.outputs.bootstrap }}
+      web: ${{ steps.scope.outputs.web }}
+    steps:
+      - name: Require explicit QA dispatch and separate infrastructure operations
+        if: github.event_name != 'workflow_dispatch' || (github.ref != 'refs/heads/qa' && (github.ref != 'refs/heads/dev' || vars.QA_ALLOW_DEV_DEPLOY != 'true')) || inputs.target != 'qa' || inputs.infrastructure != 'off'
+        run: echo 'Start a fresh manual QA deployment with infrastructure off.' && exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        env: &academy
+          QA_ALLOW_DEV_DEPLOY: ${{ vars.QA_ALLOW_DEV_DEPLOY }}
+          ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          STATE_MODE: ${{ vars.TF_STATE_MODE }}
+          STATE_KEY: ${{ vars.TF_STATE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          VALIDATED: ${{ inputs.validated }}
+        run: python3 scripts/ci/release.py prepare
+
+  bootstrap:
+    name: Terraform - Provision missing ECR repositories
+    needs: scope
+    if: needs.scope.outputs.bootstrap == 'true'
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: qa
+      operation: ecr
+    secrets: inherit
+
+  publish:
+    name: ECR publication - ${{ matrix.service }}
+    needs: [scope, bootstrap]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.services != '[]' &&
+      (needs.scope.outputs.bootstrap == 'false' || needs.bootstrap.result == 'success')
+    environment: qa
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        service: ${{ fromJSON(needs.scope.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify GitHub artifact digest and originating CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          name="backend-image-$SERVICE-$GITHUB_SHA"
+          meta=$(gh api "$api/runs/$GITHUB_RUN_ID/artifacts?name=$name" |
+            jq -e --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg branch "$GITHUB_REF_NAME" '
+              .artifacts | select(length == 1) | .[0] |
+              select(.name == $name and .expired == false and .workflow_run.head_sha == $sha
+              and (.workflow_run.id|tostring) == $run and .workflow_run.head_branch == $branch)')
+          digest=$(jq -er '.digest' <<< "$meta")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "$api/artifacts/$(jq -er '.id' <<< "$meta")/zip" > image.zip
+          echo "${digest#sha256:}  image.zip" | sha256sum -c -
+          unzip -q image.zip SHA256SUMS image-id image.tar.gz tag -d bundle
+      - name: Authenticate and publish verified archive
+        env: *academy
+        run: |
+          set -euo pipefail
+          [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          python3 scripts/ci/release.py publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt-${{ github.run_id }}-${{ matrix.service }}
+          path: ${{ matrix.service }}.json
+          if-no-files-found: error
+          overwrite: true
+
+  resolve:
+    name: ECR immutable digest resolution
+    needs: [scope, publish]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' &&
+      (needs.publish.result == 'success' || needs.scope.outputs.services == '[]')
+    environment: qa
+    runs-on: ubuntu-latest
+    outputs:
+      digests: ${{ steps.resolve.outputs.digests }}
+      evidence: ${{ steps.resolve.outputs.evidence }}
+    env:
+      PINS: ${{ needs.scope.outputs.pins }}
+      SELECTED: ${{ needs.scope.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: env.SELECTED != '[]'
+        with:
+          pattern: receipt-${{ github.run_id }}-*
+          path: receipts
+          merge-multiple: true
+      - id: resolve
+        env: *academy
+        run: python3 scripts/ci/release.py resolve
+
+  keycloak:
+    name: QA database readiness and reviewed Keycloak activation
+    needs: [scope, resolve]
+    if: "!cancelled() && needs.resolve.result == 'success' && needs.scope.outputs.pins == '{}'"
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: qa
+      operation: keycloak
+    secrets: inherit
+
+  apply:
+    name: Terraform - Authorized QA plan and apply
+    needs: [scope, resolve, keycloak]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      (needs.keycloak.result == 'success' ||
+       (needs.scope.outputs.pins != '{}' && needs.keycloak.result == 'skipped'))
+    uses: ./.github/workflows/terraform.yml
+    with:
+      target: qa
+      operation: release
+      selected: ${{ needs.scope.outputs.services }}
+      digests: ${{ needs.resolve.outputs.digests }}
+    secrets: inherit
+
+  stable:
+    name: ECS stability, revisions and running digests
+    needs: [apply, resolve]
+    if: "!cancelled() && needs.apply.result == 'success' && needs.resolve.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: qa
+    env:
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+      PINS: ${{ needs.resolve.outputs.digests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env: *academy
+        run: python3 scripts/ci/release.py stable
+
+  health:
+    name: Health checks - API Gateway and four ALB target groups
+    needs: [apply, stable]
+    if: "!cancelled() && needs.stable.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: qa
+    env:
+      DEPLOYMENT: ${{ needs.apply.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env: *academy
+        run: python3 scripts/ci/release.py health
+
+  web:
+    name: Selective QA web deployment
+    needs: [scope, health, apply]
+    if: "!cancelled() && needs.health.result == 'success' && needs.scope.outputs.web == 'true'"
+    runs-on: ubuntu-latest
+    environment: qa
+    env:
+      VITE_API_BASE_URL: ${{ fromJSON(needs.apply.outputs.deployment).api_base_url }}
+      VITE_IDENTITY_OIDC_ISSUER: ${{ fromJSON(needs.apply.outputs.deployment).keycloak_issuer }}
+      VITE_IDENTITY_OIDC_CLIENT_ID: ${{ vars.VITE_IDENTITY_OIDC_CLIENT_ID || 'reboot-web' }}
+      WEB_BUCKET: ${{ fromJSON(needs.apply.outputs.deployment).web_bucket_name }}
+      WEB_URL: ${{ fromJSON(needs.apply.outputs.deployment).web_https_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-qa-${{ github.sha }}
+          path: frontend/web/dist
+      - name: Require Terraform origins in verified CI web build
+        env:
+          CALLBACK: ${{ vars.VITE_IDENTITY_OIDC_REDIRECT_URI }}
+          ISSUER: ${{ vars.VITE_IDENTITY_OIDC_ISSUER }}
+          ORIGIN: ${{ vars.QA_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+          test -s frontend/web/dist/index.html
+          test "${ORIGIN%/}" = "${VITE_API_BASE_URL%/}"
+          ISSUER="${ISSUER:-${ORIGIN%/}/realms/reboot}"
+          test "${ISSUER%/}" = "${VITE_IDENTITY_OIDC_ISSUER%/}"
+          grep -Fl -- "${VITE_API_BASE_URL%/}" frontend/web/dist/assets/*.js
+          if [[ -n "$ISSUER" ]]; then
+            test -z "$CALLBACK" || test "$CALLBACK" = "$WEB_URL"
+            grep -Fl -- "$ISSUER" frontend/web/dist/assets/*.js
+          fi
+      - env: *academy
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release.py current
+          test "$WEB_BUCKET" = "reboot-qa-web-$ACCOUNT"
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT"
+          aws s3 sync frontend/web/dist "s3://$WEB_BUCKET/" --exclude index.html --only-show-errors
+          aws s3 cp frontend/web/dist/index.html "s3://$WEB_BUCKET/index.html" --cache-control no-cache --content-type text/html
+      - run: curl -fsS --retry 4 "$WEB_URL" | cmp - frontend/web/dist/index.html
+
+  qa:
+    name: QA End-to-End Tests - ${{ matrix.suite }}
+    needs: [scope, apply, health, web]
+    if: >-
+      !cancelled() && needs.health.result == 'success' &&
+      (needs.scope.outputs.web == 'false' || needs.web.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: qa
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Backend, Playwright]
+    env:
+      API_GATEWAY_URL: ${{ fromJSON(needs.apply.outputs.deployment).api_base_url }}
+      OIDC_ISSUER: ${{ fromJSON(needs.apply.outputs.deployment).keycloak_issuer }}
+      PLAYWRIGHT_BASE_URL: ${{ fromJSON(needs.apply.outputs.deployment).web_https_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Backend QA API
+        if: matrix.suite == 'Backend'
+        env:
+          QA_OIDC_ACCESS_TOKEN: ${{ secrets.QA_OIDC_ACCESS_TOKEN }}
+          QA_OIDC_OUTSIDER_ACCESS_TOKEN: ${{ secrets.QA_OIDC_OUTSIDER_ACCESS_TOKEN }}
+          REQUIRE_AUTH: ${{ vars.QA_REQUIRE_OIDC_AUTH }}
+        run: |
+          set -euo pipefail
+          export IDENTITY_BASE_URL="$API_GATEWAY_URL" ORGANIZATION_BASE_URL="$API_GATEWAY_URL"
+          export DEVICE_BASE_URL="$API_GATEWAY_URL" PUBLICATION_BASE_URL="$API_GATEWAY_URL"
+          args=(--behind-alb)
+          if [[ -n "$OIDC_ISSUER" ]]; then args+=(--oidc); fi
+          if [[ "$REQUIRE_AUTH" == true ]]; then args+=(--require-oidc-auth); fi
+          python3 tests/e2e/run.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/backend.log"
+          grep -Eq 'Ran [1-9][0-9]* tests?' "$RUNNER_TEMP/backend.log"
+      - uses: actions/setup-node@v4
+        if: matrix.suite == 'Playwright'
+        with:
+          node-version: '24'
+      - name: Playwright against deployed website
+        if: matrix.suite == 'Playwright'
+        working-directory: frontend
+        run: |
+          test -n "$PLAYWRIGHT_BASE_URL"
+          npm ci
+          npm exec --no -- playwright install --with-deps chromium
+          cat > qa.config.ts <<'TS'
+          import config from './playwright.config'
+          const baseURL = process.env.PLAYWRIGHT_BASE_URL
+          export default { ...config, webServer: undefined, use: {...config.use, baseURL},
+            projects: config.projects?.map(p => ({...p, use: {...p.use, baseURL}})),
+            reporter: [['html', {open:'never'}], ['junit', {outputFile:'test-results/junit.xml'}]] }
+          TS
+          npm exec --no -- playwright test --config qa.config.ts
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('test-results/junit.xml').findall('.//testcase')
+          if not cases or any(c.find('skipped') is not None for c in cases):
+              raise SystemExit('Missing or skipped QA browser tests')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'Playwright'
+        with:
+          name: qa-playwright-${{ github.sha }}
+          path: frontend/playwright-report/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  load:
+    name: QA Load Tests - AWS k6 (advisory)
+    needs: [qa, apply]
+    if: "!cancelled() && inputs.load && needs.qa.result == 'success' && inputs.target == 'qa'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '1.5.0'
+      - id: k6
+        continue-on-error: true
+        env:
+          API_GATEWAY_URL: ${{ fromJSON(needs.apply.outputs.deployment).api_base_url }}
+          OIDC_ISSUER: ${{ fromJSON(needs.apply.outputs.deployment).keycloak_issuer }}
+        run: |
+          test -n "$API_GATEWAY_URL"
+          for profile in smoke load stress; do
+            k6 run --summary-export "$profile.json" "tests/load/$profile.js"
+            test -s "$profile.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-k6-${{ github.sha }}
+          path: |
+            smoke.json
+            load.json
+            stress.json
+          overwrite: true
+      - id: result
+        run: echo "outcome=${{ steps.k6.outcome }}" >> "$GITHUB_OUTPUT"
+    outputs:
+      outcome: ${{ steps.result.outputs.outcome }}
+
+  manifest:
+    name: QA release manifest and successful deployment checkpoint
+    outputs:
+      checksum: ${{ steps.checksum.outputs.value }}
+    needs: [scope, bootstrap, publish, resolve, keycloak, apply, stable, health, web, qa, load]
+    if: >-
+      !cancelled() && needs.qa.result == 'success' && needs.health.result == 'success' &&
+      needs.stable.result == 'success' && needs.apply.result == 'success' &&
+      needs.resolve.result == 'success' && needs.scope.result == 'success' &&
+      (needs.web.result == 'success' || needs.scope.outputs.web == 'false') &&
+      (!inputs.load || needs.load.result == 'success')
+    environment: qa
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record verified images, revisions and CI evidence
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -e --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            {environment:"qa", commit:$commit, run:$run, attempt:$attempt,
+             digests:(.resolve.outputs.digests|fromjson),
+             revisions:(.apply.outputs.deployment|fromjson|.service_task_definition_arns),
+             publications:(.resolve.outputs.evidence|fromjson),
+             artifacts: (["qa-playwright-"+$commit] +
+               (if .web.result=="success" then ["web-qa-"+$commit] else [] end) +
+               (if .load.result=="success" then ["qa-k6-"+$commit] else [] end)),
+             validations:(map_values(.result) + {required_ci:"success",backend_e2e:.qa.result,
+               playwright:.qa.result,k6:(.load.outputs.outcome // "skipped")})}
+          ' <<< "$JOBS" > release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release.json
+          if-no-files-found: error
+      - id: checksum
+        run: echo "value=$(jq -cS . release.json | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Advance persistent QA checkpoint
+        env: *academy
+        run: python3 scripts/ci/release.py finish
+
+  evidence:
+    name: QA manifest SHA256 ${{ needs.manifest.outputs.checksum }}
+    needs: manifest
+    if: "!cancelled() && needs.manifest.result == 'success'"
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHECKSUM: ${{ needs.manifest.outputs.checksum }}
+        run: '[[ "$CHECKSUM" =~ ^[a-f0-9]{64}$ ]]'

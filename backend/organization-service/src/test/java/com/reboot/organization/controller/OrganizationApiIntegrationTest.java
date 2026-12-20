@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -76,6 +77,20 @@ class OrganizationApiIntegrationTest {
     }
 
     @Test
+    @Tag("functional")
+    void rejectsBlankOrganizationName() throws Exception {
+        mockMvc.perform(post("/api/v1/organizations")
+                        .header("Authorization", bearer(token(UUID.randomUUID())))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"  ","organizationType":"NGO"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    @Tag("functional")
     void completesOrganizationAndMembershipFlowAndRejectsUnauthorizedRequests() throws Exception {
         UUID ownerId = UUID.randomUUID();
         UUID memberId = UUID.randomUUID();
@@ -116,6 +131,15 @@ class OrganizationApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(organizationId))
                 .andExpect(jsonPath("$.meta.requestId").isNotEmpty());
+
+        mockMvc.perform(patch("/api/v1/organizations/{organizationId}", organizationId)
+                        .header("Authorization", bearer(ownerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"contactEmail":"invalid"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
         mockMvc.perform(patch("/api/v1/organizations/{organizationId}", organizationId)
                         .header("Authorization", bearer(ownerToken))

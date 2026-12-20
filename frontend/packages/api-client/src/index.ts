@@ -4,6 +4,8 @@ export interface ApiEnvironment {
   VITE_API_BASE_URL?: string;
   VITE_IDENTITY_API_URL?: string;
   VITE_ORGANIZATION_API_URL?: string;
+  VITE_DEVICE_API_URL?: string;
+  VITE_PUBLICATION_API_URL?: string;
 }
 
 interface RequestOptions extends Omit<RequestInit, 'body' | 'redirect'> {
@@ -42,6 +44,8 @@ export function createApiClient(environment: ApiEnvironment = {}) {
     const localUrls: Record<string, string | undefined> = {
       identity: environment.VITE_IDENTITY_API_URL?.trim() || 'http://localhost:8081',
       organizations: environment.VITE_ORGANIZATION_API_URL?.trim() || 'http://localhost:8082',
+      devices: environment.VITE_DEVICE_API_URL?.trim() || 'http://localhost:8083',
+      publications: environment.VITE_PUBLICATION_API_URL?.trim() || 'http://localhost:8084',
     };
     const base = sharedBaseUrl || localUrls[resource];
     if (!base) {
@@ -137,4 +141,6 @@ export function createApiClient(environment: ApiEnvironment = {}) {
 
 export { authService, detectClientType } from './authService.ts';
 export { organizationService } from './organizationService.ts';
+export * from './deviceService.ts';
+export * from './publicationService.ts';
 export type { OrganizationInput, OrganizationPatch, OrganizationQuery, MemberInput, MemberPatch } from './organizationService.ts';

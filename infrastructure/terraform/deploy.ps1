@@ -200,7 +200,39 @@ try {
                 if ($liveImage -ne "$($images[$service])@$($expectedDigests[$service])") {
                     throw "$service stabilized with a different image. Check the ECS deployment events."
                 }
-                Write-Host "$service running with the verified release digest."
+                $targets = @($deployment.loadBalancers | Where-Object targetGroupArn)
+                foreach ($target in $targets) {
+                    Invoke-Checked aws @(
+                        'elbv2', 'wait', 'target-in-service', '--region', $AwsRegion,
+                        '--target-group-arn', $target.targetGroupArn
+                    )
+                }
+                Write-Host "$service running with the verified release digest and healthy load balancer targets."
+            }
+            if ($Environment -eq 'qa') {
+                $api = $stateAfter.outputs.api_base_url.value.TrimEnd('/')
+                foreach ($check in @(
+                    @{ Path = '/api/v1/identity/me'; Status = '401' },
+                    @{ Path = '/api/v1/organizations?pageSize=1'; Status = '200' }
+                )) {
+                    $status = Invoke-Checked curl.exe @(
+                        '--silent', '--show-error', '--max-time', '15', '--output', 'NUL',
+                        '--write-out', '%{http_code}', "$api$($check.Path)"
+                    )
+                    if ($status -ne $check.Status) {
+                        throw "GET $($check.Path) returned $status. Expected $($check.Status)."
+                    }
+                    Write-Host "GET $($check.Path) returned $status."
+                }
+                if ($WithKeycloak) {
+                    $issuer = $stateAfter.outputs.keycloak_issuer.value
+                    $metadata = Invoke-RestMethod "$issuer/.well-known/openid-configuration" -TimeoutSec 15
+                    if ($metadata.issuer -cne $issuer) { throw 'Unexpected QA Keycloak issuer.' }
+                }
+                $verificationPlan = @($planArguments | Where-Object { $_ -notlike '-out=*' })
+                & terraform @verificationPlan -detailed-exitcode
+                if ($LASTEXITCODE -eq 2) { throw 'The repeat QA plan still proposes changes. Review the plan before retrying.' }
+                if ($LASTEXITCODE -ne 0) { throw "The repeat QA plan failed (exit $LASTEXITCODE)." }
             }
         }
     }

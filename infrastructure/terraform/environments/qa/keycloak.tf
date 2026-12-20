@@ -1,3 +1,13 @@
+variable "oidc_audience" {
+  type    = string
+  default = null
+
+  validation {
+    condition     = !var.enable_organization_oidc || try(var.deploy_keycloak && trimspace(var.oidc_audience) != "" && trimspace(var.identity_oidc_public_key) != "", false)
+    error_message = "Enable Keycloak and supply the signed token audience and realm public key."
+  }
+}
+
 variable "identity_oidc_public_key" {
   description = "Base64 RSA public key or X.509 certificate from the Keycloak realm for private Identity tasks."
   type        = string
@@ -11,7 +21,18 @@ variable "enable_organization_oidc" {
 }
 
 locals {
-  keycloak_issuer = var.enable_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
+  keycloak_issuer = var.deploy_keycloak ? "${module.api_gateway.api_endpoint}/realms/reboot" : null
+}
+
+variable "deploy_keycloak" {
+  description = "Start Keycloak only after its immutable image has been published."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.deploy_keycloak || (var.enable_keycloak && var.prepare_cluster)
+    error_message = "Prepare the cluster and enable Keycloak before starting it."
+  }
 }
 
 variable "enable_keycloak" {
@@ -59,7 +80,7 @@ module "keycloak" {
     region                      = var.aws_region
     vpc_id                      = module.networking.vpc_id
     subnet_ids                  = module.networking.private_subnet_ids
-    deploy_ecs                  = var.deploy_ecs
+    deploy_ecs                  = var.deploy_keycloak
     cluster                     = module.ecs_services.ecs_cluster_name
     execution_role_arn          = var.task_execution_role_arn
     image_tag                   = var.keycloak_image_tag

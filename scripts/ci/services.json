@@ -1,0 +1,20 @@
+{
+  "identity": {
+    "module": "backend/identity-service", "port": 8081, "requires": [],
+    "integration": ["IdentityServiceIntegrationTest"]
+  },
+  "organization": {
+    "module": "backend/organization-service", "port": 8082, "requires": ["identity"],
+    "integration": ["OrganizationApiIntegrationTest", "OrganizationOidcIntegrationTest"]
+  },
+  "device": {
+    "module": "backend/device-service", "port": 8083, "requires": ["identity", "organization"],
+    "postgresPort": 5434, "kafka": true,
+    "integration": ["DeviceControllerIT", "DevicePersistenceIT"]
+  },
+  "publication": {
+    "module": "backend/publication-service", "port": 8084, "requires": ["identity", "organization", "device"],
+    "postgresPort": 5435, "kafka": true,
+    "integration": ["PublicationPersistenceIT", "PublicationMessagingIT"]
+  }
+}

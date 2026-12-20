@@ -1,0 +1,35 @@
+name: Manual QA to PROD promotion
+on:
+  workflow_dispatch:
+    inputs:
+      qa_run:
+        description: Latest successful manual QA deployment run ID
+        required: true
+        type: string
+      initialize:
+        description: Provision empty PROD infrastructure (TF_STATE_MODE=new)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+# Serialize with manual PROD infrastructure operations. The called job also
+# holds the QA release group so the source cannot advance during approval.
+concurrency:
+  group: reboot-release-prod
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote validated QA release to PROD
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    concurrency:
+      group: reboot-release-qa
+      cancel-in-progress: false
+    uses: ./.github/workflows/production.yml
+    with:
+      qa_run: ${{ inputs.qa_run }}
+      initialize: ${{ inputs.initialize }}
+    secrets: inherit

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useCallback } from 'react';
 import { ApiError } from '@reboot/api-client';
 import type { Organization, User } from '@reboot/shared-types';
@@ -27,6 +28,8 @@ export function OrganizationManagement({ organization, user, onSaved }: {
 
   return (
     <>
+      {role && organization.status === 'ACTIVE' &&
+        <Link className="secondary-action" to={`/organizations/${id}/devices`}>Organization devices</Link>}
       {(managerRole || systemAdmin) && <EditOrganizationForm organization={organization} onSaved={onSaved} />}
       <section className="card organization-team">
         <header className="directory-header">

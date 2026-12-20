@@ -2,8 +2,18 @@ data "aws_s3_bucket" "web" {
   bucket = var.bucket_name
 }
 
+variable "bucket_created_during_apply" {
+  type    = bool
+  default = false
+}
+
+locals {
+  # A deferred lookup must not make an existing bucket ID unknown during migration.
+  bucket_id = var.bucket_created_during_apply ? var.bucket_name : data.aws_s3_bucket.web.id
+}
+
 resource "aws_s3_bucket_website_configuration" "web" {
-  bucket = data.aws_s3_bucket.web.id
+  bucket = local.bucket_id
 
   index_document {
     suffix = "index.html"
@@ -11,7 +21,7 @@ resource "aws_s3_bucket_website_configuration" "web" {
 }
 
 resource "aws_s3_bucket_public_access_block" "web" {
-  bucket = data.aws_s3_bucket.web.id
+  bucket = local.bucket_id
 
   block_public_acls       = true
   ignore_public_acls      = true
@@ -19,11 +29,16 @@ resource "aws_s3_bucket_public_access_block" "web" {
   restrict_public_buckets = false
 }
 
+variable "https_only" {
+  type    = bool
+  default = false
+}
+
 resource "aws_s3_bucket_policy" "web" {
-  bucket = data.aws_s3_bucket.web.id
+  bucket = local.bucket_id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
+    Statement = [merge({
       Effect    = "Allow"
       Principal = "*"
       Action    = "s3:GetObject"
@@ -31,7 +46,9 @@ resource "aws_s3_bucket_policy" "web" {
         "arn:aws:s3:::${var.bucket_name}/index.html",
         "arn:aws:s3:::${var.bucket_name}/assets/*",
       ]
-    }]
+      }, var.https_only ? {
+      Condition = { Bool = { "aws:SecureTransport" = "true" } }
+    } : {})]
   })
 
   depends_on = [aws_s3_bucket_public_access_block.web]

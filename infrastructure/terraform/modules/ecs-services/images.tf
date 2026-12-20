@@ -1,9 +1,3 @@
-variable "deploy_ecs" {
-  description = "Create the ECS cluster, task definitions and services after both release images exist in ECR."
-  type        = bool
-  default     = false
-}
-
 resource "aws_ecr_repository" "keycloak" {
   name                 = "${var.project_name}-${var.environment}-keycloak"
   image_tag_mutability = "IMMUTABLE"
@@ -22,16 +16,11 @@ output "keycloak_ecr_repository_name" {
   value = aws_ecr_repository.keycloak.name
 }
 
-data "aws_ecr_image" "identity" {
-  count           = var.deploy_ecs ? 1 : 0
-  repository_name = aws_ecr_repository.identity.name
-  image_tag       = var.identity_image_tag
-}
+data "aws_ecr_image" "service" {
+  for_each = { for name, service in local.deployable_services : name => service if !contains(keys(var.image_digests), name) }
 
-data "aws_ecr_image" "organization" {
-  count           = var.deploy_ecs ? 1 : 0
-  repository_name = aws_ecr_repository.organization.name
-  image_tag       = var.organization_image_tag
+  repository_name = aws_ecr_repository.service[each.key].name
+  image_tag       = each.value.image_tag
 }
 
 moved {
@@ -39,22 +28,29 @@ moved {
   to   = aws_ecs_cluster.main[0]
 }
 
-moved {
-  from = aws_ecs_task_definition.identity
-  to   = aws_ecs_task_definition.identity[0]
+variable "prepare_cluster" {
+  type    = bool
+  default = false
 }
 
-moved {
-  from = aws_ecs_task_definition.organization
-  to   = aws_ecs_task_definition.organization[0]
+variable "image_digests" {
+  type    = map(string)
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for name, digest in var.image_digests :
+      contains(["identity", "organization", "device", "publication"], name) &&
+      contains(keys(var.services), name) && can(regex("^sha256:[a-f0-9]{64}$", digest))
+    ])
+    error_message = "Provide SHA-256 digests for configured REBOOT services only."
+  }
 }
 
-moved {
-  from = aws_ecs_service.identity
-  to   = aws_ecs_service.identity[0]
+locals {
+  service_digests = merge({ for name, image in data.aws_ecr_image.service : name => image.image_digest }, var.image_digests)
 }
 
-moved {
-  from = aws_ecs_service.organization
-  to   = aws_ecs_service.organization[0]
+output "service_image_digests" {
+  value = local.service_digests
 }

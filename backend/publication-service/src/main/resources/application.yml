@@ -1,0 +1,67 @@
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+
+server:
+  port: ${SERVER_PORT:8084}
+
+spring:
+  application:
+    name: publication-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 10000
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      group-id: publication-device-v1
+    listener:
+      ack-mode: record
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      connection-timeout: 3000
+      validation-timeout: 1000
+      data-source-properties:
+        sslmode: verify-full
+        sslrootcert: ${PUBLICATION_DB_SSL_ROOT_CERT:/app/rds/global-bundle.pem}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+    clean-disabled: true
+
+publication:
+  allow-local-docker-http: ${PUBLICATION_ALLOW_LOCAL_DOCKER_HTTP:false}
+  identity-url: ${PUBLICATION_IDENTITY_BASE_URL:}
+  organization-url: ${PUBLICATION_ORGANIZATION_BASE_URL:}
+  device-url: ${PUBLICATION_DEVICE_BASE_URL:}
+  jwt:
+    secret: ${JWT_SECRET:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db

@@ -44,21 +44,43 @@ moved {
   to   = module.alb.aws_lb_listener_rule.organizations
 }
 
+moved {
+  from = module.identity_database
+  to   = module.databases["identity"]
+}
+
+moved {
+  from = module.organization_database
+  to   = module.databases["organization"]
+}
+
 resource "aws_security_group" "vpc_link" {
   name   = "${var.project_name}-${var.environment}-vpc-link-sg"
   vpc_id = module.networking.vpc_id
 }
 
+variable "enable_api_access_logs" {
+  description = "Keep enabled unless a documented QA lab restriction prevents stage logging."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 module "api_gateway" {
   source                     = "../../modules/api-gateway"
+  enable_access_logs         = var.enable_api_access_logs
   project_name               = var.project_name
   environment                = var.environment
   private_subnet_ids         = module.networking.private_subnet_ids
   vpc_link_security_group_id = aws_security_group.vpc_link.id
   alb_security_group_id      = module.alb.alb_security_group_id
   alb_listener_arn           = module.alb.http_listener_arn
-  enable_keycloak            = var.enable_keycloak
+  enable_keycloak            = var.deploy_keycloak
   allow_origins              = local.web_cors_origins
+  service_routes = {
+    for name, service in local.service_definitions : name => service.path_prefix
+    if service.routes_enabled
+  }
 }
 
 module "alb" {
@@ -67,24 +89,32 @@ module "alb" {
   project_name               = var.project_name
   environment                = var.environment
   vpc_id                     = module.networking.vpc_id
-  vpc_cidr                   = module.networking.vpc_cidr
   private_subnet_ids         = module.networking.private_subnet_ids
   vpc_link_security_group_id = aws_security_group.vpc_link.id
+  services = {
+    for name, service in local.service_definitions : name => {
+      port              = service.port
+      path_prefix       = service.path_prefix
+      priority          = service.priority
+      health_check_path = service.health_check_path
+    }
+  }
 }
 
-module "identity_database" {
-  source = "../../modules/database"
+module "databases" {
+  for_each = local.database_configs
+  source   = "../../modules/database"
 
-  identifier      = "${var.project_name}-identity-${var.environment}"
-  database_name   = "identity_db"
-  master_username = "identity_admin"
-  master_password = var.identity_db_password
+  identifier      = "${var.project_name}-${each.key}-${var.environment}"
+  database_name   = each.value.database_name
+  master_username = each.value.master_username
+  master_password = local.database_passwords[each.key]
 
-  instance_class          = var.db_instance_class
-  allocated_storage       = var.db_allocated_storage
-  max_allocated_storage   = var.db_max_allocated_storage
-  backup_retention_period = var.backup_retention_period
-  multi_az                = var.multi_az
+  instance_class          = each.value.instance_class
+  allocated_storage       = each.value.allocated_storage
+  max_allocated_storage   = each.value.max_allocated_storage
+  backup_retention_period = each.value.backup_retention_period
+  multi_az                = each.value.multi_az
   deletion_protection     = false
   skip_final_snapshot     = true
 
@@ -94,36 +124,7 @@ module "identity_database" {
   subnet_ids = module.networking.private_subnet_ids
 
   allowed_security_group_ids = concat(
-    [module.ecs_services.ecs_tasks_security_group_id],
-    var.bastion_instance_profile_name == null ? [] : [module.bastion.security_group_id]
-  )
-}
-
-# ORGANIZATION DATABASE
-
-module "organization_database" {
-  source = "../../modules/database"
-
-  identifier      = "${var.project_name}-organization-${var.environment}"
-  database_name   = "organization_db"
-  master_username = "organization_admin"
-  master_password = var.organization_db_password
-
-  instance_class          = var.db_instance_class
-  allocated_storage       = var.db_allocated_storage
-  max_allocated_storage   = var.db_max_allocated_storage
-  backup_retention_period = var.backup_retention_period
-  multi_az                = var.multi_az
-  deletion_protection     = false
-  skip_final_snapshot     = true
-
-  environment = var.environment
-
-  vpc_id     = module.networking.vpc_id
-  subnet_ids = module.networking.private_subnet_ids
-
-  allowed_security_group_ids = concat(
-    [module.ecs_services.ecs_tasks_security_group_id],
+    [module.ecs_services.service_security_group_ids[each.key]],
     var.bastion_instance_profile_name == null ? [] : [module.bastion.security_group_id]
   )
 }
@@ -143,30 +144,62 @@ resource "aws_secretsmanager_secret_version" "jwt" {
   secret_string = var.jwt_secret
 }
 
+resource "aws_secretsmanager_secret" "database_application" {
+  for_each = var.additional_database_configs
+
+  name                    = "${var.project_name}-${each.key}-${var.environment}-application-credentials"
+  recovery_window_in_days = 0
+
+  tags = {
+    Name        = "${var.project_name}-${each.key}-${var.environment}-application-credentials"
+    Environment = var.environment
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "database_application" {
+  for_each = var.additional_database_configs
+
+  secret_id = aws_secretsmanager_secret.database_application[each.key].id
+  secret_string = jsonencode({
+    username = each.value.application_username
+    password = var.additional_database_application_passwords[each.key]
+  })
+}
+
 module "ecs_services" {
   source = "../../modules/ecs-services"
 
-  project_name                  = var.project_name
-  environment                   = var.environment
-  aws_region                    = var.aws_region
-  vpc_id                        = module.networking.vpc_id
-  vpc_cidr                      = module.networking.vpc_cidr
-  private_subnet_ids            = module.networking.private_subnet_ids
-  alb_security_group_id         = module.alb.alb_security_group_id
-  identity_target_group_arn     = module.alb.identity_target_group_arn
-  organization_target_group_arn = module.alb.organization_target_group_arn
+  project_name          = var.project_name
+  environment           = var.environment
+  aws_region            = var.aws_region
+  vpc_id                = module.networking.vpc_id
+  vpc_cidr              = module.networking.vpc_cidr
+  private_subnet_ids    = module.networking.private_subnet_ids
+  alb_security_group_id = module.alb.alb_security_group_id
+  target_group_arns     = module.alb.target_group_arns
+  database_security_group_ids = {
+    for name, database in module.databases : name => database.security_group_id
+  }
+  service_network = {
+    for name, service in local.service_definitions : name => { port = service.port }
+  }
+  services = local.service_runtime_configs
+
+  public_task_subnets = {
+    for name in ["device", "publication"] : name => module.networking.public_subnet_ids
+  }
 
   task_execution_role_arn = var.task_execution_role_arn
   force_delete_ecr        = true
-  desired_count           = var.ecs_desired_count
   deploy_ecs              = var.deploy_ecs
+  prepare_cluster         = var.prepare_cluster
+  image_digests           = var.image_digests
+  log_retention_days      = var.ecs_log_retention_days
   private_aws_endpoints = {
     s3_route_table_ids = [module.networking.private_route_table_id]
   }
 
-  identity_image_tag       = var.identity_image_tag
-  organization_image_tag   = var.organization_image_tag
-  identity_oidc_issuer     = local.keycloak_issuer
+  identity_oidc_issuer     = var.identity_oidc_public_key == null ? null : local.keycloak_issuer
   identity_oidc_public_key = var.identity_oidc_public_key
   organization_oidc = var.enable_organization_oidc ? {
     issuer            = local.keycloak_issuer
@@ -174,13 +207,13 @@ module "ecs_services" {
     identity_base_url = "http://${module.alb.alb_dns_name}"
   } : null
 
-  identity_datasource_url      = "jdbc:postgresql://${module.identity_database.endpoint}:${module.identity_database.port}/identity_db"
-  identity_datasource_username = "identity_admin"
-  identity_db_secret_arn       = module.identity_database.secret_arn
+  identity_datasource_url      = "jdbc:postgresql://${module.databases["identity"].endpoint}:${module.databases["identity"].port}/identity_db"
+  identity_datasource_username = local.database_configs["identity"].master_username
+  identity_db_secret_arn       = module.databases["identity"].secret_arn
 
-  organization_datasource_url      = "jdbc:postgresql://${module.organization_database.endpoint}:${module.organization_database.port}/organization_db"
-  organization_datasource_username = "organization_admin"
-  organization_db_secret_arn       = module.organization_database.secret_arn
+  organization_datasource_url      = "jdbc:postgresql://${module.databases["organization"].endpoint}:${module.databases["organization"].port}/organization_db"
+  organization_datasource_username = local.database_configs["organization"].master_username
+  organization_db_secret_arn       = module.databases["organization"].secret_arn
 
   jwt_secret_arn               = aws_secretsmanager_secret_version.jwt.secret_arn
   identity_mail_health_enabled = false
@@ -205,12 +238,12 @@ module "n8n" {
   public_subnet_id          = module.networking.public_subnet_ids[0]
   allowed_ssh_cidr          = var.n8n_admin_cidr
   key_name                  = var.n8n_key_name
-  instance_profile_name     = var.n8n_instance_profile_name
+  instance_profile_name     = var.n8n_instance_profile_name == null ? null : trimspace(var.n8n_instance_profile_name)
   allocate_elastic_ip       = true
   allow_direct_editor       = var.n8n_allow_direct_editor
   bastion_security_group_id = var.bastion_instance_profile_name == null ? null : module.bastion.security_group_id
-  use_bastion               = var.bastion_instance_profile_name != null
+  use_bastion               = true
   webhook_access = {
-    security_group_id = module.ecs_services.ecs_tasks_security_group_id
+    security_group_id = module.ecs_services.service_security_group_ids["identity"]
   }
 }
