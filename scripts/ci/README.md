@@ -38,11 +38,46 @@ nombre del directorio como `artifactId`. Activar `spring-boot-maven-plugin`
 en `build/plugins` solo para aplicaciones. Las bibliotecas omiten ese plugin.
 
 Desde PowerShell en la raíz, `.\mvnw.cmd -pl backend/device-service -am package`
-incluye los módulos requeridos. Para compilar un servicio aislado sin instalar
-el padre, usar `.\mvnw.cmd -f backend/device-service/pom.xml package` cuando
-no dependa de bibliotecas locales sin publicar. Docker usa el contexto raíz
-y copia ambos POM antes de compilar. Mantener la ruta del JAR
-`target/<artifactId>-<version>.jar` en la imagen.
+incluye las bibliotecas requeridas sin instalación previa. Usar el reactor
+desde la raíz para compilar y probar consumidores. Para iniciar una aplicación
+ejecutar su JAR `target/<artifactId>-<version>.jar`.
+
+### Bibliotecas Java de uso explícito
+
+- `shared/reboot-common-security` ofrece `RsaPublicKeys.parse` y
+  `RoleAuthorities.fromRoles` a Organization, Device y Publication. Solo los
+  dos últimos usan `AccessTokenDecoder.create` (HS256 local u OIDC con clave
+  RSA fija, emisor HTTPS, audiencia, sujeto, vencimiento y tolerancia cero).
+  Conservar en cada servicio la cadena de filtros, el principal y permisos.
+- `shared/reboot-common-web` ofrece `ApiErrors` para detalles de validación
+  y requestId, y `BearerClient` para GET de Device y Publication. Usar solo
+  orígenes HTTPS configurados por el operador, con excepciones para loopback
+  y el origen Docker exacto habilitado explícitamente. Pasar el token por
+  llamada y rutas internas fijas con IDs tipados. No seguir redirecciones.
+  Cada dependencia admite `<servicio>.<destino>-connect-timeout-ms` y
+  `<servicio>.<destino>-read-timeout-ms` positivos (1000 y 2000 por defecto).
+  Ejemplo: `publication.device-read-timeout-ms=3000`. El consumidor interpreta
+  los estados y conserva sus DTO, excepciones y advice.
+- `shared/reboot-common-events` escribe solo eventId, eventType y occurredAt UTC
+  en el nodo Jackson de Device y Publication. Mantener en el productor el ID
+  de Outbox, tipo versionado, datos, claves, temas, transacciones y reintentos.
+
+Para reutilizar una biblioteca, declarar por ejemplo
+`<dependency><groupId>com.reboot</groupId><artifactId>reboot-common-events</artifactId></dependency>`
+y llamar a `EventMetadata.write(event, id, type, occurredAt)` antes de añadir
+`data` si el contrato coincide. No hay registro automático de beans.
+Extraer solo comportamiento técnico coincidente con pruebas en la biblioteca.
+No importar servicios, entidades ni repositorios.
+
+Docker usa el contexto raíz. En los Dockerfile con `--reactor` copiar primero
+todos los POM del agregador y después solo los `src/main` necesarios.
+Actualizar esas listas al agregar módulos. CI conserva la imagen de ejecución
+a partir del JAR validado. `changes.py` sigue dependencias Maven directas e
+indirectas por artifactId literal. Mantenerlo igual al nombre del directorio.
+Rutas compartidas desconocidas o dependencias ambiguas amplían la selección.
+Unit valida los informes de bibliotecas bajo `backend-evidence/shared/`.
+Functional e Integration admiten bibliotecas sin casos de esa categoría y
+siguen exigiendo informes con pruebas ejecutadas en cada servicio.
 
 Registrar módulo, puerto, contratos e integraciones en `scripts/ci/services.json`.
 Revisar los filtros de `backend.sh` y los informes de `backend.py` al añadir

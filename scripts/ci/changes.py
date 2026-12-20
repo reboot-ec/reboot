@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 CATALOG = json.loads(Path(__file__).with_name("services.json").read_text())
 CLIENTS = ("web", "desktop", "android")
@@ -31,9 +32,40 @@ def diff(base, head, *, pr=False, deployed=False):
         return None
 
 
+def shared_dependencies():
+    """Read literal reactor dependencies only. Unknown models must widen selection."""
+    root = Path(__file__).resolve().parents[2]
+    parent = ET.parse(root / "pom.xml")
+    modules = {node.text.strip() for node in parent.findall("./{*}modules/{*}module")}
+    libraries = {Path(m).name: m for m in modules if m.startswith("shared/")}
+    graph = {}
+    for module in modules:
+        pom = ET.parse(root / module / "pom.xml")
+        if pom.findtext("./{*}artifactId") != Path(module).name:
+            raise ValueError("Unexpected reactor artifact name")
+        graph[module] = set()
+        for dep in pom.findall(".//{*}dependency"):
+            artifact = dep.findtext("{*}artifactId", "").strip()
+            if not artifact or "$" in artifact:
+                raise ValueError("Unresolved dependency")
+            if artifact in libraries:
+                graph[module].add(libraries[artifact])
+    return graph
+
+
+def consumers(graph, library):
+    affected = {library}
+    while True:
+        more = {module for module, deps in graph.items() if deps & affected} - affected
+        if not more:
+            return {name for name, item in CATALOG.items() if item["module"] in affected}
+        affected.update(more)
+
+
 def select(paths, *, ci=True):
     services, clients, environments, suites = set(), set(), set(), set()
     full = paths is None
+    graph = None
     for path in paths or ():
         if path.lower().endswith((".md", ".rst")) or path.startswith("docs/"):
             continue
@@ -52,8 +84,19 @@ def select(paths, *, ci=True):
             if ci:
                 services.update(CATALOG)
         elif path.startswith("shared/"):
-            services.update(CATALOG)
-            clients.update(CLIENTS)
+            library = "/".join(path.split("/")[:2])
+            try:
+                if graph is None:
+                    graph = shared_dependencies()
+                affected = consumers(graph, library)
+            except (OSError, ET.ParseError, ValueError, AttributeError):
+                affected = set()
+            if affected:
+                if ci or "/src/test/" not in path:
+                    services.update(affected)
+            else:
+                services.update(CATALOG)
+                clients.update(CLIENTS)
         elif path.startswith(("infrastructure/docker/", ".env.example")):
             if ci:
                 local = next((k for k in CATALOG if path.startswith((

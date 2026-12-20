@@ -30,6 +30,9 @@
     </properties>
 
     <modules>
+        <module>shared/reboot-common-security</module>
+        <module>shared/reboot-common-web</module>
+        <module>shared/reboot-common-events</module>
         <module>backend/identity-service</module>
         <module>backend/organization-service</module>
         <module>backend/device-service</module>
@@ -38,6 +41,21 @@
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.reboot</groupId>
+                <artifactId>reboot-common-security</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.reboot</groupId>
+                <artifactId>reboot-common-web</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.reboot</groupId>
+                <artifactId>reboot-common-events</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>

@@ -8,7 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import com.reboot.common.security.RoleAuthorities;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
@@ -52,9 +52,7 @@ final class DeviceJwtFilter extends OncePerRequestFilter {
                 if (subject != null && !subject.equals(profile.id())) {
                     throw new IllegalArgumentException("Invalid subject.");
                 }
-                var authorities = profile.roles().stream()
-                        .map(role -> new SimpleGrantedAuthority(role.startsWith("ROLE_") ? role : "ROLE_" + role))
-                        .toList();
+                var authorities = RoleAuthorities.fromRoles(profile.roles());
                 var context = SecurityContextHolder.createEmptyContext();
                 context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
                         new DevicePrincipal(profile.id(), profile.email()), token, authorities));

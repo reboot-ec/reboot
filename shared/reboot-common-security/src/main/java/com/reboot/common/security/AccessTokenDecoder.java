@@ -1,4 +1,4 @@
-package com.reboot.publication.config;
+package com.reboot.common.security;
 
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
@@ -13,31 +13,25 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
 import javax.crypto.spec.SecretKeySpec;
-import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.cert.CertificateFactory;
-import java.security.interfaces.RSAPublicKey;
-import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 
-final class PublicationJwtDecoder {
+public final class AccessTokenDecoder {
 
-    private PublicationJwtDecoder() {
+    private AccessTokenDecoder() {
     }
 
-    static JwtDecoder create(String secret, boolean oidc, String issuer, String audience, String publicKey) {
+    public static JwtDecoder create(String secret, boolean oidc, String issuer, String audience, String publicKey,
+                                    String secretProperty) {
         NimbusJwtDecoder decoder;
         if (oidc) {
             URI issuerUri = URI.create(issuer);
             if (!"https".equals(issuerUri.getScheme()) || issuerUri.getHost() == null || audience.isBlank()) {
                 throw new IllegalArgumentException("OIDC requires an HTTPS issuer and an audience.");
             }
-            decoder = NimbusJwtDecoder.withPublicKey(parseKey(publicKey)).build();
+            decoder = NimbusJwtDecoder.withPublicKey(RsaPublicKeys.parse(publicKey)).build();
         } else {
             if (secret.isBlank()) {
                 return token -> {
@@ -46,7 +40,7 @@ final class PublicationJwtDecoder {
             }
             byte[] key = secret.getBytes(StandardCharsets.UTF_8);
             if (key.length < 32) {
-                throw new IllegalArgumentException("PUBLICATION_JWT_SECRET requires at least 32 UTF-8 bytes.");
+                throw new IllegalArgumentException(secretProperty + " requires at least 32 UTF-8 bytes.");
             }
             decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(key, "HmacSHA256"))
                     .macAlgorithm(MacAlgorithm.HS256).build();
@@ -64,19 +58,5 @@ final class PublicationJwtDecoder {
                 : OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token")));
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(validators));
         return decoder;
-    }
-
-    private static RSAPublicKey parseKey(String value) {
-        try {
-            byte[] der = Base64.getDecoder().decode(value.trim());
-            try {
-                return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der));
-            } catch (GeneralSecurityException notPublicKey) {
-                return (RSAPublicKey) CertificateFactory.getInstance("X.509")
-                        .generateCertificate(new ByteArrayInputStream(der)).getPublicKey();
-            }
-        } catch (GeneralSecurityException | IllegalArgumentException | ClassCastException invalid) {
-            throw new IllegalArgumentException("OIDC requires an RSA public key or X.509 certificate.");
-        }
     }
 }

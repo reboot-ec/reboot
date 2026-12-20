@@ -1,5 +1,6 @@
 package com.reboot.publication.config;
 
+import com.reboot.common.security.AccessTokenDecoder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -49,7 +50,8 @@ public class SecurityConfig {
             @Value("${publication.jwt.issuer:}") String issuer,
             @Value("${publication.jwt.audience:}") String audience,
             @Value("${publication.jwt.public-key:}") String publicKey) throws Exception {
-        JwtDecoder decoder = PublicationJwtDecoder.create(secret, oidc, issuer, audience, publicKey);
+        JwtDecoder decoder = AccessTokenDecoder.create(secret, oidc, issuer, audience, publicKey,
+                "PUBLICATION_JWT_SECRET");
         return http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))

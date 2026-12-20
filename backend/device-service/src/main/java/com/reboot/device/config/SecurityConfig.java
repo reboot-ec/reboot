@@ -1,5 +1,6 @@
 package com.reboot.device.config;
 
+import com.reboot.common.security.AccessTokenDecoder;
 import com.reboot.device.service.DeviceAccessClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -54,7 +55,8 @@ public class SecurityConfig {
                                             @Value("${device.jwt.issuer:}") String issuer,
                                             @Value("${device.jwt.audience:}") String audience,
                                             @Value("${device.jwt.public-key:}") String publicKey) throws Exception {
-        var decoder = DeviceJwtDecoder.create(secret, oidc, issuer, audience, publicKey);
+        var decoder = AccessTokenDecoder.create(secret, oidc, issuer, audience, publicKey,
+                "JWT_SECRET");
         return http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))

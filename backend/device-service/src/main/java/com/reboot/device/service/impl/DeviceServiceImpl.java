@@ -1,5 +1,6 @@
 package com.reboot.device.service.impl;
 
+import com.reboot.common.events.EventMetadata;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -197,9 +198,7 @@ public class DeviceServiceImpl implements DeviceService {
     private void enqueue(Device device, String topic, OffsetDateTime occurredAt) {
         UUID eventId = UUID.randomUUID();
         ObjectNode event = objectMapper.createObjectNode();
-        event.put("eventId", eventId.toString());
-        event.put("eventType", topic);
-        event.put("occurredAt", occurredAt.toInstant().toString());
+        EventMetadata.write(event, eventId, topic, occurredAt);
         var data = event.putObject("data").put("deviceId", device.getId().toString());
         if (!OutboxMessage.DEVICE_REGISTERED.equals(topic)) {
             data.put("deviceVersion", device.getVersion());

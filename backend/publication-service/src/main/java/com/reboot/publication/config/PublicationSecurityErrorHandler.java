@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.reboot.publication.dto.ApiErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.MDC;
+import com.reboot.common.web.ApiErrors;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.AuthenticationException;
@@ -14,7 +14,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.UUID;
 
 @Component
 public class PublicationSecurityErrorHandler implements AuthenticationEntryPoint, AccessDeniedHandler {
@@ -47,11 +46,6 @@ public class PublicationSecurityErrorHandler implements AuthenticationEntryPoint
         response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         objectMapper.writeValue(response.getOutputStream(), new ApiErrorResponse(
-                new ApiErrorResponse.ErrorBody(code, message, List.of(), requestId())));
-    }
-
-    private String requestId() {
-        String requestId = MDC.get("requestId");
-        return requestId == null ? UUID.randomUUID().toString() : requestId;
+                new ApiErrorResponse.ErrorBody(code, message, List.of(), ApiErrors.requestId())));
     }
 }

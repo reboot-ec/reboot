@@ -1,5 +1,6 @@
 package com.reboot.publication.service.impl;
 
+import com.reboot.common.events.EventMetadata;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.reboot.publication.dto.PageResponse;
@@ -252,9 +253,7 @@ public class PublicationServiceImpl implements PublicationService {
         UUID eventId = UUID.randomUUID();
         OffsetDateTime occurredAt = OffsetDateTime.now(ZoneOffset.UTC);
         ObjectNode event = objectMapper.createObjectNode();
-        event.put("eventId", eventId.toString());
-        event.put("eventType", eventType);
-        event.put("occurredAt", occurredAt.toInstant().toString());
+        EventMetadata.write(event, eventId, eventType, occurredAt);
         event.putObject("data")
                 .put("publicationId", publication.getId().toString())
                 .put("version", publication.getVersion())
