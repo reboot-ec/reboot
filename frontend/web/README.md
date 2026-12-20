@@ -2,7 +2,7 @@
 
 `@reboot/web` provides Keycloak sign-in and profile management for Identity. The existing local sign-in, registration, and organization routes remain available in builds without OIDC configuration. It uses the contracts from [@reboot/shared-types](../packages/shared-types) and services from [@reboot/api-client](../packages/api-client).
 
-`src/context/api.ts` configures the HTTP client from Vite's environment variables. `AuthContext` restores the tab session using `/me`, and `useOrganizations` connects organization operations to the active session. Future [desktop](../desktop) and [mobile](../mobile) clients can use the same packages and reuse compatible React components and CSS tokens. See the [frontend architecture](../README.md).
+`src/context/api.ts` configures the HTTP client from Vite's environment variables. `AuthContext` restores the tab session using `/me`, and `useOrganizations` connects organization operations to the active session. [Electron](../desktop) and [Capacitor](../mobile) package the web application. See the [frontend architecture](../README.md).
 
 ## Atomic Design
 
@@ -39,7 +39,7 @@ Copy [`.env.example`](.env.example) to `.env` in `frontend/web/`.
 | `VITE_IDENTITY_OIDC_CLIENT_ID` | Public Keycloak client ID for the web application. |
 | `VITE_IDENTITY_OIDC_REDIRECT_URI` | Optional same-origin callback. Defaults to `/auth/callback` in Vite and the site root in S3 build mode. |
 
-When `VITE_API_BASE_URL` is blank, each request uses its service's local URL. To test locally, start [Identity](../../backend/identity-service/README.md) and [Organization](../../backend/organization-service/README.md). Restart Vite in development or rebuild for production to apply configuration changes. Use `VITE_*` variables only for public values.
+When `VITE_API_BASE_URL` is blank, each request uses its service's local URL. For Device and Publication flows, use the [four-service setup and local URL settings](../README.md). Restart Vite in development or rebuild for production to apply configuration changes. Use `VITE_*` variables only for public values.
 
 ## Identity with Keycloak
 

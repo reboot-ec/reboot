@@ -8,7 +8,7 @@ Sigue la [guía de QA](environments/qa/README.md) para inicializar desde GitHub 
 
 Antes de aplicar, el script verifica el ambiente del estado S3 y vuelve a comprobar su línea de estado y serial. Terraform aplica el plan guardado con bloqueo. Si el directorio usa otro backend, sigue la guía de bootstrap para migrar o reconfigurar. En una instalación existente, revisa el reemplazo del ALB público por uno interno y el cambio de URL durante una ventana de mantenimiento. Verifica en el plan que se conserven las bases, repositorios y tareas que correspondan. Actualiza la URL de API de los clientes y de la automatización existente.
 
-Este flujo actualiza ECS mediante Terraform. Si el workflow de GitHub Actions existente actualiza ECS directamente, concilia esa automatización antes de alternar ambos mecanismos sobre el mismo ambiente.
+Los workflows de [QA](../../.github/workflows/cd.yml) y [promoción a PROD](environments/prod/README.md#promoción-desde-qa) usan Terraform para actualizar ECS. Mantener los cambios de infraestructura coordinados con las entregas del ambiente.
 
 ## Catálogo de servicios
 
@@ -24,7 +24,7 @@ Los ejemplos versionados de QA y Production incluyen ambos servicios:
 | Device | 8083 | `/api/v1/devices` | `/actuator/health` | QA 1 / Production 2 |
 | Publication | 8084 | `/api/v1/publications` | `/actuator/health` | QA 1 / Production 2 |
 
-El health check del ALB requiere HTTP 200; el servicio futuro debe exponer
+El health check del ALB requiere HTTP 200; cada servicio debe exponer
 `/actuator/health` en su puerto. CPU/memoria son 512/1024 MiB por tarea en los
 ejemplos. La retención de logs ECS es configurable por ambiente y se conserva
 en 7 días para no alterar la retención actual de servicios existentes.

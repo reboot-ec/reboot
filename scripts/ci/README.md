@@ -1,4 +1,4 @@
-# REBOOT-60 fase 2
+# CI y entrega selectiva
 
 Desde la raiz ejecutar `python -B -m unittest discover -s scripts/ci`.
 El comando `python -B scripts/ci/changes.py` imprime una linea por output.
@@ -136,7 +136,10 @@ tag, image-id y SHA256SUMS. Los JAR y las imagenes se conservan siete dias.
 Para reutilizar una imagen en una fase posterior, descargar el artefacto de
 la ejecucion validada del mismo SHA, comprobar sha256sum -c SHA256SUMS,
 cargarlo con docker load -i image.tar.gz y cotejar la etiqueta y el ID.
-El despliegue existente aun no consume estos artefactos.
+[CD de QA](../../.github/workflows/cd.yml) verifica y consume las imágenes
+seleccionadas de la ejecución de CI. La [promoción a PROD](../../.github/workflows/promote.yml)
+conserva los digests ECR validados en QA. Los clientes se empaquetan según
+la configuración de destino.
 
 El contexto temporal sustituye la etapa Maven del Dockerfile por una copia
 del JAR verificado. Conservar la etapa final basada en eclipse-temurin y la
