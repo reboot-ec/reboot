@@ -1,5 +1,49 @@
 # Device Service
 
+## Reservas internas de equipos
+
+Flyway V4 conserva las identidades sin caducidad. El índice parcial permite una reserva activa por equipo.
+Reservar y archivar bloquean la misma fila de `devices`. El archivo responde 409 `DEVICE_RESERVED` si existe
+una reserva activa. Toda futura transferencia deberá aplicar ese mismo bloqueo y control antes de cambiar titular.
+Las reservas no generan historial ni Outbox del equipo.
+
+### Activación privada
+
+Mantén la ruta fuera de API Gateway. Antes de activar, verifica TLS de extremo a extremo, acceso privado
+restringido a Repair y salida HTTPS al emisor y JWKS. Los endpoints privados de AWS de REBOOT-89 no garantizan
+esa salida. El ALB HTTP compartido con VPC Link no aísla rutas. No reutilices la excepción HTTP de invitaciones.
+Excluye ambos encabezados Bearer y los parámetros de consulta de registros y trazas.
+
+Configura en Device `RESERVATION_ISSUER` y `RESERVATION_JWKS_URI` con URLs HTTPS de confianza,
+`RESERVATION_AUDIENCE=reboot-device`, `RESERVATION_SUBJECT` con el sub exacto de la cuenta de servicio
+y `RESERVATION_CLIENT_ID` con su azp. Sin configuración completa la verificación queda deshabilitada y deniega acceso.
+Asigna solo a ese cliente confidencial el scope `device:reserve:repair`. Repair custodia su secreto y obtiene
+tokens RS256 con iat y exp, de hasta 300 segundos. Mantén estable el sub para recuperar operaciones pendientes.
+
+### Contrato y recuperación
+
+Antes de enviar, persiste un UUID de reserva nuevo y su vínculo completo. Usa sin cuerpo
+`/api/v1/internal/devices/{deviceId}/reservations/{reservationId}?purpose=REPAIR&operationId={uuid}&requesterId={uuid}`.
+Incluye `Authorization: Bearer <workload>` y un `X-Request-Id` opaco. PUT requiere además
+`X-Requester-Authorization: Bearer <usuario>` del titular personal activo, verificado e INDIVIDUAL.
+Device valida el JWT en el modo configurado y consulta Identity. GET y DELETE solo requieren el servicio autorizado.
+
+| Método | Resultado |
+| --- | --- |
+| PUT | 201 ACTIVE o 200 al repetir. 409 DEVICE_ARCHIVED, DEVICE_RESERVED o RESERVATION_CLOSED. |
+| GET | 200 con estado confirmado o 404 si no existe. |
+| DELETE | 200 RELEASED, CANCELLED si llega antes de PUT, o el resultado terminal anterior. |
+
+`data` incluye reservationId, deviceId, purpose, operationId, requesterId, serviceSubject, state y tiempos UTC
+createdAt, acquiredAt y closedAt. Un vínculo distinto devuelve 409 RESERVATION_MISMATCH. Detén reintentos
+ante conflictos definitivos, 403 o 422. Renueva credenciales ante 401.
+
+Tras timeout, respuesta perdida o 503, consulta GET con el mismo vínculo. Continúa solo con ACTIVE confirmado.
+Ante 404 repite PUT si aún se requiere. Para abandonar, repite DELETE incluso tras 404 hasta confirmar estado
+terminal. Limita reintentos con espera progresiva y conserva casos inciertos para conciliación. Nunca cambies
+el UUID para resolver incertidumbre. Observa `reboot.device.reservations` por método, propósito y resultado HTTP,
+`reboot.device.reservation.latency` por plantilla y método, y correlaciona fallos mediante requestId.
+
 ## Contrato con Publication (REBOOT-55)
 
 `GET /api/v1/devices/{id}/publication-access` exige el bearer del actor y

@@ -289,8 +289,13 @@ class DeviceControllerIT {
     }
 
     private ResponseEntity<JsonNode> repair(HttpMethod method, String path, UUID requester) throws Exception {
+        return workload(method, path, requester, "repair", "device:reserve:repair");
+    }
+
+    private ResponseEntity<JsonNode> workload(HttpMethod method, String path, UUID requester,
+                                              String client, String scope) throws Exception {
         var claims = new JWTClaimsSet.Builder().issuer("https://issuer.test").audience("reboot-device")
-                .subject("repair-service").claim("azp", "repair").claim("scope", "device:reserve:repair")
+                .subject("repair-service").claim("azp", client).claim("scope", scope)
                 .issuedAt(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(120))).build();
         var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("fixture").build(), claims);
         jwt.sign(new RSASSASigner(workloadKey));
@@ -298,6 +303,22 @@ class DeviceControllerIT {
         headers.setBearerAuth(jwt.serialize());
         if (requester != null) headers.set("X-Requester-Authorization", "Bearer " + token(requester));
         return http.exchange(path, method, new HttpEntity<>(headers), JsonNode.class);
+    }
+
+    @Test
+    void workloadGrantAndRequesterCredentialsCannotSubstituteForEachOther() throws Exception {
+        UUID device = laptop(PERSONAL);
+        String path = reservation(device, PERSONAL);
+        try {
+            assertError(repair(HttpMethod.PUT, path, null), 401, "UNAUTHORIZED");
+            assertError(workload(HttpMethod.PUT, path, PERSONAL, "repair", "invitation:verify"), 403, "FORBIDDEN");
+            assertError(workload(HttpMethod.DELETE, path, null, "other", "device:reserve:repair"), 403, "FORBIDDEN");
+            assertError(repair(HttpMethod.GET, path, null), 404, "NOT_FOUND");
+            assertError(repair(HttpMethod.GET, path.replace(PERSONAL.toString(), "bad"), null),
+                    422, "VALIDATION_FAILED");
+        } finally {
+            cleanReservations(device);
+        }
     }
 
     private JsonNode state(ResponseEntity<JsonNode> response, int status, String expected) {

@@ -3,6 +3,9 @@ package com.reboot.device.config;
 import com.reboot.common.security.AccessTokenDecoder;
 import com.reboot.device.service.DeviceAccessClient;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.core.env.Environment;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -50,6 +53,7 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, DeviceAccessClient access,
+                                            Environment environment, ObjectProvider<RestTemplateBuilder> builders,
                                             @Value("${device.jwt.secret:}") String secret,
                                             @Value("${device.jwt.oidc-enabled:false}") boolean oidc,
                                             @Value("${device.jwt.issuer:}") String issuer,
@@ -60,6 +64,10 @@ public class SecurityConfig {
         return http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .addFilterBefore(new ReservationFilter(environment,
+                                builders.getIfAvailable(RestTemplateBuilder::new),
+                                decoder, oidc, access, securityErrorHandler),
+                        UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new DeviceJwtFilter(decoder, access, securityErrorHandler, oidc),
                         UsernamePasswordAuthenticationFilter.class)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -67,6 +75,7 @@ public class SecurityConfig {
                         .authenticationEntryPoint(securityErrorHandler)
                         .accessDeniedHandler(securityErrorHandler))
                 .authorizeHttpRequests(requests -> requests
+                        .requestMatchers("/api/v1/internal/devices/**").hasAuthority("SCOPE_device:reserve:repair")
                         .requestMatchers(HttpMethod.GET, "/actuator/health",
                                 "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
