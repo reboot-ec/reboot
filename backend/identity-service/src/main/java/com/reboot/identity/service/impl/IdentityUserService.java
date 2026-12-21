@@ -47,6 +47,9 @@ public class IdentityUserService {
 
     @Transactional
     public UserResponseDto updateMe(UUID authenticatedUserId, ProfilePatchRequestDto request) {
+        if (request.isClassificationAttempt()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Classification cannot be edited.");
+        }
         if (request.getEmail() == null && request.getFullName() == null) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPTY_PROFILE_UPDATE",
                     "At least one profile field must be provided.");

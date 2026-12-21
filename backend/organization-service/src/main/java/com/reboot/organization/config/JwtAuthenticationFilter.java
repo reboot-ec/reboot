@@ -66,7 +66,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
 
                 List<SimpleGrantedAuthority> authorities = extractRoles(claims.get("roles"));
-                JwtPrincipal principal = new JwtPrincipal(userId, email);
+                JwtPrincipal principal = new JwtPrincipal(userId, email, null);
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(principal, null, authorities);
                 authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));

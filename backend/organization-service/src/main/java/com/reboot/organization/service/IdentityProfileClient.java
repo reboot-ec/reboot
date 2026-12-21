@@ -4,7 +4,6 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.retry.Retry;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -21,17 +20,17 @@ import java.util.List;
 import java.util.UUID;
 
 @Component
-@ConditionalOnProperty(name = "organization.oidc.enabled", havingValue = "true")
 public class IdentityProfileClient {
     private final RestTemplate http;
     private final URI profileUrl;
     private final CircuitBreaker circuit;
     private final Retry retry;
 
-    public IdentityProfileClient(@Value("${organization.oidc.identity-base-url}") String identityBaseUrl,
+    public IdentityProfileClient(@Value("${organization.oidc.identity-base-url:}") String identityBaseUrl,
                                  CircuitBreaker identityProfileCircuitBreaker, Retry identityProfileRetry) {
-        URI identityBase = URI.create(identityBaseUrl);
-        Assert.isTrue(("http".equals(identityBase.getScheme()) || "https".equals(identityBase.getScheme()))
+        URI identityBase = URI.create(identityBaseUrl.isBlank() ? "https://unconfigured.invalid" : identityBaseUrl);
+        Assert.isTrue(("https".equals(identityBase.getScheme()) || ("http".equals(identityBase.getScheme())
+                        && java.util.Set.of("localhost", "127.0.0.1", "identity-service").contains(identityBase.getHost())))
                         && identityBase.getHost() != null && identityBase.getUserInfo() == null
                         && identityBase.getQuery() == null && identityBase.getFragment() == null
                         && (identityBase.getPath().isEmpty() || "/".equals(identityBase.getPath())),
@@ -48,13 +47,25 @@ public class IdentityProfileClient {
     }
 
     public IdentityProfile resolve(String accessToken) {
+        if ("unconfigured.invalid".equals(profileUrl.getHost())) throw new RestClientException("Identity not configured");
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(accessToken);
         String requestId = MDC.get("requestId");
         if (requestId != null) headers.set("X-Request-Id", requestId);
         HttpEntity<Void> request = new HttpEntity<>(headers);
 
-        return circuit.executeSupplier(() -> retry.executeSupplier(() -> fetchProfile(request)));
+        long start = System.nanoTime();
+        try {
+            return circuit.executeSupplier(() -> retry.executeSupplier(() -> fetchProfile(request)));
+        } catch (org.springframework.web.client.HttpClientErrorException rejected) {
+            throw rejected;
+        } catch (RuntimeException failure) {
+            com.reboot.organization.CategorySignals.record("dependency", "error", "identity");
+            throw failure;
+        } finally {
+            io.micrometer.core.instrument.Metrics.timer("reboot.verification.latency", "dependency", "identity")
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+        }
     }
 
     private IdentityProfile fetchProfile(HttpEntity<Void> request) {
@@ -71,5 +82,5 @@ public class IdentityProfileClient {
 
     private record IdentityResponse(IdentityProfile data) {}
 
-    public record IdentityProfile(UUID id, String email, String status, List<String> roles) {}
+    public record IdentityProfile(UUID id, String email, String status, List<String> roles, String classificationStatus, String accountCategory) {}
 }

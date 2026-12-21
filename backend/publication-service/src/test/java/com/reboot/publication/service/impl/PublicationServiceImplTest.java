@@ -218,7 +218,9 @@ class PublicationServiceImplTest {
         when(publications.findById(publicationId)).thenReturn(Optional.of(draft));
         assertThatThrownBy(() -> service.publish(publicationId, actorId))
                 .hasMessageContaining("device is required");
-        org.mockito.Mockito.verifyNoInteractions(access, outbox);
+        verify(access).requireScope(actorId, null);
+        org.mockito.Mockito.verifyNoMoreInteractions(access);
+        org.mockito.Mockito.verifyNoInteractions(outbox);
         UUID device = UUID.randomUUID();
         when(access.verifyDevice(device, null, actorId)).thenReturn(
                 new com.reboot.publication.service.PublicationAccessClient.DeviceState(device, "ACTIVE", "WORKING", 1L));

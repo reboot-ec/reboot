@@ -16,12 +16,35 @@ import java.util.Set;
 import java.util.UUID;
 
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "users")
 public class User {
 
     @Id
     @GeneratedValue(strategy = GenerationType.AUTO)
     private UUID id;
+
+    @Column(name = "account_category", length = 20)
+    private String accountCategory;
+
+    @Column(name = "classification_status", nullable = false, length = 12)
+    private String classificationStatus = "PENDING";
+
+    @Column(name = "first_selection_eligible", nullable = false)
+    private boolean firstSelectionEligible;
+
+    public String getAccountCategory() {
+        return "VERIFIED".equals(classificationStatus) ? accountCategory : null;
+    }
+
+    public String getClassificationStatus() { return classificationStatus; }
+    public boolean isFirstSelectionEligible() { return firstSelectionEligible; }
+
+    public void verifyCategory(String category) {
+        accountCategory = category;
+        classificationStatus = "VERIFIED";
+        firstSelectionEligible = false;
+    }
 
     @NotBlank
     @Email

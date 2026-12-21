@@ -55,6 +55,7 @@ public class DeviceServiceImpl implements DeviceService {
     @Override
     @Transactional
     public DeviceResponse createDevice(UUID actorUserId, UUID organizationId, DeviceCreateRequest request) {
+        access.requireScope(actorUserId, organizationId);
         if (organizationId != null) {
             access.requireMembership(organizationId, actorUserId, true);
         }
@@ -97,6 +98,7 @@ public class DeviceServiceImpl implements DeviceService {
                                                     DeviceCondition condition, int page, int pageSize) {
         DeviceStatus selectedStatus = status == null ? DeviceStatus.ACTIVE : status;
         PageRequest pagination = PageRequest.of(page, pageSize);
+        access.requireScope(actorUserId, organizationId);
         if (organizationId == null) {
             return mapPage(devices.findPersonalDevices(actorUserId, selectedStatus, condition, pagination),
                     DeviceServiceImpl::toResponse);
@@ -187,6 +189,7 @@ public class DeviceServiceImpl implements DeviceService {
 
     private Device findAuthorizedDevice(UUID deviceId, UUID actorUserId, boolean write) {
         Device device = devices.findById(deviceId).orElseThrow(DeviceNotFoundException::new);
+        access.requireScope(actorUserId, device.getOwnerOrganizationId());
         if (device.getOwnerOrganizationId() != null) {
             access.requireMembership(device.getOwnerOrganizationId(), actorUserId, write);
         } else if (!actorUserId.equals(device.getOwnerUserId())) {

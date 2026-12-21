@@ -14,6 +14,8 @@ import lombok.ToString;
 @Schema(description = "Credentials and profile details for local registration")
 public class RegisterRequestDto {
 
+    private String accountCategory;
+
     @NotBlank
     @Email
     @Size(max = 255)

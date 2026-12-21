@@ -26,13 +26,14 @@ final class PublicationJwtAuthenticationConverter implements Converter<Jwt, Abst
         try {
             var profile = access.profile(jwt.getTokenValue());
             if (!oidc && !profile.id().equals(UUID.fromString(jwt.getSubject()))) {
-                throw new BadCredentialsException("Invalid subject.");
+                throw new PublicationApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                            "DEPENDENCY_UNAVAILABLE", "Identity subject mismatch.");
             }
             var authorities = RoleAuthorities.fromRoles(profile.roles());
             return new JwtAuthenticationToken(jwt, authorities, profile.id().toString()) {
                 @Override
                 public Object getPrincipal() {
-                    return new PublicationPrincipal(profile.id());
+                    return new PublicationPrincipal(profile.id(), profile.accountCategory());
                 }
             };
         } catch (PublicationApiException | IllegalArgumentException failure) {

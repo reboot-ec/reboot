@@ -50,12 +50,13 @@ final class DeviceJwtFilter extends OncePerRequestFilter {
                 UUID subject = oidc ? null : UUID.fromString(jwt.getSubject());
                 var profile = access.profile(token);
                 if (subject != null && !subject.equals(profile.id())) {
-                    throw new IllegalArgumentException("Invalid subject.");
+                    throw new DeviceApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                            "DEPENDENCY_UNAVAILABLE", "Identity subject mismatch.");
                 }
                 var authorities = RoleAuthorities.fromRoles(profile.roles());
                 var context = SecurityContextHolder.createEmptyContext();
                 context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
-                        new DevicePrincipal(profile.id(), profile.email()), token, authorities));
+                        new DevicePrincipal(profile.id(), profile.email(), profile.accountCategory()), token, authorities));
                 SecurityContextHolder.setContext(context);
             }
         } catch (JwtException | OAuth2AuthenticationException | IllegalArgumentException exception) {
@@ -64,6 +65,8 @@ final class DeviceJwtFilter extends OncePerRequestFilter {
         } catch (DeviceApiException exception) {
             if (exception.getStatus().value() == 503) {
                 errors.dependencyUnavailable(response);
+            } else if (exception.getStatus().value() == 403) {
+                errors.handle(request, response, new org.springframework.security.access.AccessDeniedException("Forbidden"));
             } else {
                 reject(request, response);
             }

@@ -23,7 +23,7 @@ export function LoginPage() {
         usernameOrEmail: String(form.get('usernameOrEmail')).trim(),
         password: String(form.get('password')),
         authProvider: 'LOCAL',
-      }, state);
+      });
       const from: unknown = state?.from;
       if (typeof from === 'string' && /^\/organizations\/[\da-f-]{36}(?:[?#]|$)/i.test(from)) {
         navigate(from, { replace: true });

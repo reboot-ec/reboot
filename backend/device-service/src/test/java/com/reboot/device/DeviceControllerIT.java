@@ -41,6 +41,7 @@ class DeviceControllerIT {
     static final String SECRET = "device-controller-it-key-32-bytes";
     private static final String DEVICES = "/api/v1/devices";
     private static final UUID ORG = UUID.randomUUID();
+    private static final UUID PERSONAL = UUID.randomUUID();
     private static final UUID ADMIN = UUID.randomUUID();
     private static final UUID MEMBER = UUID.randomUUID();
     private static final UUID REVOKED = UUID.randomUUID();
@@ -76,12 +77,12 @@ class DeviceControllerIT {
 
     @Test
     void personalOwnerCanReadWhileAnotherAuthenticatedUserIsDeniedOnEveryIdRoute() throws Exception {
-        var created = request(HttpMethod.POST, DEVICES, ADMIN, "{\"deviceType\":\"Laptop\"}");
+        var created = request(HttpMethod.POST, DEVICES, PERSONAL, "{\"deviceType\":\"Laptop\"}");
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         UUID id = id(created);
         String path = DEVICES + "/" + id;
         try {
-            assertThat(request(HttpMethod.GET, path, ADMIN, null).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(request(HttpMethod.GET, path, PERSONAL, null).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(request(HttpMethod.GET, path, MEMBER, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(request(HttpMethod.GET, path + "/history", MEMBER, null).getStatusCode())
                     .isEqualTo(HttpStatus.FORBIDDEN);
@@ -161,7 +162,7 @@ class DeviceControllerIT {
                 assertThat(changed.getBody().at("/data/version").asLong(-1)).isOne();
             }
             assertThat(list(owner, "?condition=DAMAGED").at("/items/0/id").asText()).isEqualTo(ids.get(0).toString());
-            assertThat(list(MEMBER, "").path("items").isEmpty()).isTrue();
+            assertThat(list(PERSONAL, "").path("items").isEmpty()).isTrue();
             var archived = request(HttpMethod.POST, path + "/archive", owner, null);
             assertThat(archived.getBody().at("/data/status").asText()).isEqualTo("ARCHIVED");
             assertError(request(HttpMethod.POST, path + "/archive", owner, null), 409, "DEVICE_ARCHIVED");
@@ -207,12 +208,12 @@ class DeviceControllerIT {
         assertError(request(HttpMethod.GET, DEVICES + "?status=' OR 'private52'='1", ADMIN, null),
                 400, "INVALID_PARAMETER");
         assertError(request(HttpMethod.GET, DEVICES + "/" + UUID.randomUUID(), ADMIN, null), 404, "NOT_FOUND");
-        assertError(request(HttpMethod.POST, DEVICES, ADMIN, "{\"deviceType\":\"  \"}"), 422, "VALIDATION_FAILED");
+        assertError(request(HttpMethod.POST, DEVICES, PERSONAL, "{\"deviceType\":\"  \"}"), 422, "VALIDATION_FAILED");
         String literal = "private52' OR '1'='1";
-        var created = request(HttpMethod.POST, DEVICES, ADMIN, "{\"deviceType\":\"" + literal + "\"}");
+        var created = request(HttpMethod.POST, DEVICES, PERSONAL, "{\"deviceType\":\"" + literal + "\"}");
         UUID device = id(created);
         try {
-            var result = request(HttpMethod.GET, DEVICES + "/" + device, ADMIN, null);
+            var result = request(HttpMethod.GET, DEVICES + "/" + device, PERSONAL, null);
             assertThat(result.getBody().at("/data/deviceType").asText()).isEqualTo(literal);
             assertError(request(HttpMethod.GET, DEVICES + "/" + device, MEMBER, null), 403, "FORBIDDEN");
         } finally {
@@ -302,9 +303,11 @@ class DeviceControllerIT {
                         return;
                     }
                     respond(exchange, """
-                            {"data":{"id":"%s","email":"device@example.test","status":"ACTIVE","roles":["USER"]},
+                            {"data":{"id":"%s","email":"device@example.test","status":"ACTIVE","roles":["USER"],
+                             "classificationStatus":"VERIFIED","accountCategory":"%s"},
                              "meta":{"requestId":"upstream"}}
-                            """.formatted(actor));
+                            """.formatted(actor, java.util.Set.of(ADMIN, MEMBER, REVOKED, OTHER_OWNER).contains(actor)
+                                    ? "ORGANIZATIONAL" : "INDIVIDUAL"));
                 } catch (java.text.ParseException exception) {
                     exchange.sendResponseHeaders(401, -1);
                     exchange.close();

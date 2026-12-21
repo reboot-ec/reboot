@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid4
 
-from publication_journey import PublicationJourneyMixin
+from publication_journey import PUBLICATION, PUBLICATIONS, PublicationJourneyMixin
 
 IDENTITY = os.getenv("IDENTITY_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 ORGANIZATION = os.getenv("ORGANIZATION_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
@@ -67,7 +67,7 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
         self.assertEqual(error["code"], code)
         self.assertTrue(error["requestId"])
 
-    def register_and_login(self):
+    def register_and_login(self, category="INDIVIDUAL"):
         username = f"e2e-{uuid4().hex}"
         profile = {
             "username": username,
@@ -77,7 +77,7 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
         password = secrets.token_urlsafe(24)
         registered = self.request(
             IDENTITY, "POST", f"{AUTH}/register", 201,
-            body={**profile, "password": password},
+            body={**profile, "password": password, "accountCategory": category},
         )["data"]
         UUID(registered["id"])
         for field, value in profile.items():
@@ -88,6 +88,96 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
         )["data"]
         self.assertEqual(auth["user"]["id"], registered["id"])
         return registered, auth
+
+    def test_category_registration_and_self(self):
+        if self.oidc or self.behind_alb:
+            self.skipTest("Local registration only")
+        for category in ("INDIVIDUAL", "ORGANIZATIONAL"):
+            with self.subTest(category=category):
+                user, auth = self.register_and_login(category)
+                token = auth["accessToken"]
+                profile = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+                self.assertEqual(profile["id"], user["id"])
+                self.assertEqual(profile.get("classificationStatus"), "VERIFIED")
+                self.assertEqual(profile.get("accountCategory"), category)
+                self.assertEqual(profile["status"], "ACTIVE")
+
+    def test_category_profile_tampering(self):
+        if self.oidc or self.behind_alb:
+            self.skipTest("Local registration only")
+        _, auth = self.register_and_login()
+        token = auth["accessToken"]
+        self.request(IDENTITY, "PATCH", f"{AUTH}/me", 403, token=token,
+                     body={"fullName": "Changed", "accountCategory": "ORGANIZATIONAL"})
+        profile = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+        self.assertEqual(profile["accountCategory"], "INDIVIDUAL")
+        self.assertEqual(profile["fullName"], "REBOOT E2E User")
+
+    def test_category_oidc_first_selection(self):
+        if not self.oidc:
+            self.skipTest("Requires fresh OIDC subjects")
+        for category, other in (("INDIVIDUAL", "ORGANIZATIONAL"), ("ORGANIZATIONAL", "INDIVIDUAL")):
+            with self.subTest(category=category):
+                token = self.oidc_token(f"QA_OIDC_NEW_{category}_ACCESS_TOKEN")
+                before = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+                self.assertEqual(before.get("classificationStatus"), "PENDING")
+                path = "/api/v1/me/account-category"
+                chosen = self.request(IDENTITY, "POST", path, 200, token=token,
+                                      body={"accountCategory": category})["data"]
+                self.assertEqual(chosen["accountCategory"], category)
+                self.request(IDENTITY, "POST", path, 403, token=token, body={"accountCategory": other})
+                after = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=token)["data"]
+                self.assertEqual(after["id"], before["id"])
+                self.assertEqual(after["classificationStatus"], "VERIFIED")
+                self.assertEqual(after["accountCategory"], category)
+
+    def test_category_business_scopes(self):
+        if self.oidc or self.behind_alb:
+            self.skipTest("Local four-service stack only")
+        person, personal = self.register_and_login()
+        _, company = self.register_and_login("ORGANIZATIONAL")
+        individual = personal["accessToken"]
+        representative = company["accessToken"]
+        for base, path in ((DEVICE, DEVICES), (PUBLICATION, f"{PUBLICATIONS}/mine")):
+            with self.subTest(personal_list=path):
+                self.request(base, "GET", path, 200, token=individual)
+                self.request(base, "GET", path, 403, token=representative)
+        with self.subTest(action="individual creation"):
+            self.request(ORGANIZATION, "POST", ORGS, 403, token=individual,
+                         body={"name": f"Denied {uuid4().hex}", "organizationType": "NGO"})
+        mine = self.request(ORGANIZATION, "GET", f"{ORGS}/mine", 200, token=representative)["data"]
+        self.assertEqual(mine["totalElements"], 0)
+        org = self.request(ORGANIZATION, "POST", ORGS, 201, token=representative,
+                           body={"name": f"Onboarding {uuid4().hex}", "organizationType": "NGO"})["data"]
+        members = f"{ORGS}/{org['id']}/members"
+        workload = os.getenv("E2E_INVITATION_WORKLOAD") == "true"
+        self.request(ORGANIZATION, "POST", members, 403 if workload else 503, token=representative,
+                     body={"userId": person["id"], "role": "MEMBER"})
+        rows = self.request(ORGANIZATION, "GET", members, 200, token=representative)["data"]
+        self.assertEqual([(row["role"], row["status"]) for row in rows], [("OWNER", "ACTIVE")])
+
+    def test_category_invitation_and_roles(self):
+        if self.oidc or self.behind_alb or os.getenv("E2E_INVITATION_WORKLOAD") != "true":
+            self.skipTest("Requires local registration and approved workload authentication")
+        _, owner = self.register_and_login("ORGANIZATIONAL")
+        target, recipient = self.register_and_login("ORGANIZATIONAL")
+        token = owner["accessToken"]
+        actor = recipient["accessToken"]
+        org = self.request(ORGANIZATION, "POST", ORGS, 201, token=token,
+                           body={"name": f"Roles {uuid4().hex}", "organizationType": "NGO"})["data"]
+        members = f"{ORGS}/{org['id']}/members"
+        devices = f"{DEVICES}?organizationId={org['id']}"
+        invitation = self.request(ORGANIZATION, "POST", members, 201, token=token,
+                                  body={"userId": target["id"], "role": "MEMBER"})["data"]
+        self.assertEqual(invitation["status"], "PENDING")
+        self.request(DEVICE, "GET", devices, 403, token=actor)
+        membership = f"{members}/{invitation['id']}"
+        self.request(ORGANIZATION, "PATCH", membership, 200, token=token, body={"status": "ACTIVE"})
+        self.request(DEVICE, "GET", devices, 200, token=actor)
+        body = {"deviceType": "Monitor", "condition": "WORKING"}
+        self.request(DEVICE, "POST", devices, 403, token=actor, body=body)
+        self.request(ORGANIZATION, "PATCH", membership, 200, token=token, body={"role": "ADMIN"})
+        self.request(DEVICE, "POST", devices, 201, token=actor, body=body)
 
     def test_01_services_healthy(self):
         if self.behind_alb:
@@ -145,8 +235,8 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
             outsider = self.request(IDENTITY, "GET", f"{AUTH}/me", 200, token=outsider_token)["data"]
             self.assertNotEqual(owner["id"], outsider["id"])
         else:
-            owner, owner_auth = self.register_and_login()
-            _, outsider_auth = self.register_and_login()
+            owner, owner_auth = self.register_and_login("ORGANIZATIONAL")
+            _, outsider_auth = self.register_and_login("ORGANIZATIONAL")
             token = owner_auth["accessToken"]
             outsider_token = outsider_auth["accessToken"]
         fields = {
@@ -287,6 +377,8 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
             body={"condition": "WORKING"}, token=owner_token,
         )
 
+        owner, organization_auth = self.register_and_login("ORGANIZATIONAL")
+        owner_token = organization_auth["accessToken"]
         organization = self.request(
             ORGANIZATION, "POST", ORGS, 201,
             body={

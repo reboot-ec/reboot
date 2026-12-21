@@ -20,6 +20,35 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class DeviceAccessClientTest {
 
+    @ParameterizedTest
+    @ValueSource(strings = {"PENDING", "CONFLICT", "VERIFIED", "OUTAGE"})
+    void rejectsUnusableIdentityEvidence(String state) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/identity/me", exchange -> {
+            var body = """
+                    {"data":{"id":"%s","email":"actor@example.test","status":"ACTIVE",
+                    "roles":["USER"],"classificationStatus":"%s","accountCategory":null}}
+                    """.formatted(UUID.randomUUID(), state).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (exchange) {
+                if ("OUTAGE".equals(state)) {
+                    exchange.sendResponseHeaders(503, -1);
+                } else {
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        try {
+            var access = client("http://127.0.0.1:" + server.getAddress().getPort(), "", false);
+            var failure = assertThrows(DeviceApiException.class, () -> access.profile("sample"));
+            assertEquals(List.of("PENDING", "CONFLICT").contains(state) ? 403 : 503, failure.getStatus().value());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private DeviceAccessClient client(String identity, String organization, boolean docker) {
         return new DeviceAccessClient(identity, organization, docker, 1000, 2000, 1000, 2000);
     }
@@ -48,7 +77,7 @@ class DeviceAccessClientTest {
         server.start();
         try (var ignored = MDC.putCloseable("requestId", "membership-check")) {
             var access = client("", "http://127.0.0.1:" + server.getAddress().getPort(), false);
-            var principal = new DevicePrincipal(actor, "actor@example.test");
+            var principal = new DevicePrincipal(actor, "actor@example.test", "ORGANIZATIONAL");
             var credentials = "sample";
             SecurityContextHolder.getContext().setAuthentication(
                     UsernamePasswordAuthenticationToken.authenticated(principal, credentials, List.of()));

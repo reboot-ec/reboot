@@ -28,7 +28,7 @@ class PublicationJourneyMixin:
 
         health = self.request(PUBLICATION, "GET", "/actuator/health", 200)
         self.assertEqual(health["status"], "UP")
-        user, auth = self.register_and_login()
+        user, auth = self.register_and_login("ORGANIZATIONAL")
         token = auth["accessToken"]
         organization = self.request(
             self.organization_base_url, "POST", "/api/v1/organizations", 201,
