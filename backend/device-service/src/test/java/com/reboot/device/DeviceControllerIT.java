@@ -296,7 +296,7 @@ class DeviceControllerIT {
                                               String client, String scope) throws Exception {
         var claims = new JWTClaimsSet.Builder().issuer("https://issuer.test").audience("reboot-device")
                 .subject("repair-service").claim("azp", client).claim("scope", scope)
-                .issuedAt(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(120))).build();
+                .issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(120))).build();
         var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("fixture").build(), claims);
         jwt.sign(new RSASSASigner(workloadKey));
         var headers = new HttpHeaders();
