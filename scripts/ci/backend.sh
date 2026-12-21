@@ -53,9 +53,16 @@ for line in "${service_list[@]}"; do
       compose=(docker compose -p "$REBOOT_RESOURCE_PREFIX"
         --env-file .env.example -f infrastructure/docker/compose.yml)
       if [[ "$SERVICE" == identity ]]; then
-        # The base stack already defines identity-db. Publish only on the runner loopback.
+        # The internal-only bridge prevents host port forwarding. Override it only in CI.
         override="$RUNNER_TEMP/$REBOOT_RESOURCE_PREFIX.yml"
-        printf 'services:\n  identity-db:\n    ports: ["127.0.0.1:%s:5432"]\n' "$POSTGRES_PORT" > "$override"
+        cat > "$override" <<EOF
+services:
+  identity-db:
+    ports: ["127.0.0.1:$POSTGRES_PORT:5432"]
+networks:
+  identity-network:
+    internal: false
+EOF
         compose+=(-f "$override")
       else
         compose+=(-f "infrastructure/docker/compose.$SERVICE.yml")
