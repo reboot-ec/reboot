@@ -23,15 +23,21 @@ public class InvitationVerifier {
     private final String issuer;
     private final String client;
     private final String secret;
+    private final boolean allowPrivateHttp;
+    private final String trustedOrigin;
 
-    public InvitationVerifier(@Value("${organization.oidc.identity-base-url:}") String identity,
+    public InvitationVerifier(@Value("${invitation.identity-base-url:${organization.oidc.identity-base-url:}}") String identity,
                               @Value("${invitation.issuer:}") String issuer,
                               @Value("${invitation.client-id:}") String client,
-                              @Value("${invitation.client-secret:}") String secret) {
+                              @Value("${invitation.client-secret:}") String secret,
+                              @Value("${invitation.allow-private-http:false}") boolean allowPrivateHttp,
+                              @Value("${invitation.trusted-origin:}") String trustedOrigin) {
         this.identity = identity;
         this.issuer = issuer;
         this.client = client;
         this.secret = secret;
+        this.allowPrivateHttp = allowPrivateHttp;
+        this.trustedOrigin = trustedOrigin;
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(1)).followRedirects(HttpClient.Redirect.NEVER).build());
         factory.setReadTimeout(Duration.ofSeconds(2));
@@ -42,6 +48,20 @@ public class InvitationVerifier {
         boolean eligible;
         long start = System.nanoTime();
         try {
+            URI origin = URI.create(identity);
+            boolean pinned = !trustedOrigin.isBlank() && identity.equals(trustedOrigin);
+            boolean privateHttp = allowPrivateHttp && pinned && "http".equals(origin.getScheme())
+                    && origin.getHost() != null && origin.getHost().startsWith("internal-")
+                    && origin.getHost().endsWith(".elb.amazonaws.com") && origin.getPort() == -1;
+            if ((!trustedOrigin.isBlank() && !pinned) || (!privateHttp && !"https".equals(origin.getScheme()))
+                    || origin.getHost() == null || origin.getRawUserInfo() != null || origin.getRawQuery() != null
+                    || origin.getRawFragment() != null || !java.util.Set.of("", "/").contains(origin.getRawPath())) {
+                throw new IllegalStateException();
+            }
+            URI tokenEndpoint = URI.create(issuer.replaceFirst("/$", "") + "/protocol/openid-connect/token");
+            if (!"https".equals(tokenEndpoint.getScheme()) || tokenEndpoint.getHost() == null
+                    || tokenEndpoint.getRawUserInfo() != null || tokenEndpoint.getRawQuery() != null
+                    || tokenEndpoint.getRawFragment() != null) throw new IllegalStateException();
             var form = new LinkedMultiValueMap<String, String>();
             form.add("grant_type", "client_credentials");
             form.add("scope", "invitation:verify");
@@ -49,14 +69,14 @@ public class InvitationVerifier {
             auth.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
             if (client.isBlank() || secret.isBlank()) throw new IllegalStateException();
             auth.setBasicAuth(client, secret);
-            var token = post(issuer, "/protocol/openid-connect/token", new HttpEntity<>(form, auth));
+            var token = post(tokenEndpoint, new HttpEntity<>(form, auth));
             if (!token.path("access_token").isTextual() || token.path("access_token").asText().isBlank()) {
                 throw new IllegalStateException();
             }
             var headers = new HttpHeaders();
             headers.setBearerAuth(token.get("access_token").asText());
             if (MDC.get("requestId") != null) headers.set("X-Request-Id", MDC.get("requestId"));
-            var result = post(identity, "/api/v1/internal/invitation-eligibility",
+            var result = post(origin.resolve("/api/v1/internal/invitation-eligibility"),
                     new HttpEntity<>(Map.of("targetUserId", target), headers));
             if (!result.path("eligible").isBoolean() || result.size() != 1) throw new IllegalStateException();
             eligible = result.get("eligible").booleanValue();
@@ -74,10 +94,7 @@ public class InvitationVerifier {
         if (!eligible) throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is forbidden.");
     }
 
-    private JsonNode post(String base, String path, HttpEntity<?> request) {
-        var uri = URI.create(base.replaceFirst("/$", "") + path);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getQuery() != null || uri.getFragment() != null) throw new IllegalStateException();
+    private JsonNode post(URI uri, HttpEntity<?> request) {
         var response = http.postForEntity(uri, request, JsonNode.class);
         if (response.getStatusCode().value() != 200 || response.getBody() == null) throw new IllegalStateException();
         return response.getBody();

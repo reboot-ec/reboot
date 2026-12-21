@@ -94,6 +94,38 @@ resource "aws_lb_listener" "http" {
   }
 }
 
+variable "enable_invitation_http" {
+  type    = bool
+  default = false
+}
+
+resource "aws_lb_listener_rule" "invitation_verification" {
+  count = var.enable_invitation_http && var.public_subnet_ids == null && contains(keys(var.services), "identity") ? 1 : 0
+
+  listener_arn = aws_lb_listener.http.arn
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.service["identity"].arn
+  }
+
+  condition {
+    host_header {
+      values = [aws_lb.internal.dns_name]
+    }
+  }
+  condition {
+    http_request_method {
+      values = ["POST"]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/api/v1/internal/invitation-eligibility"]
+    }
+  }
+}
+
 resource "aws_lb_listener_rule" "service" {
   for_each = var.services
 
