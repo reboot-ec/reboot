@@ -151,7 +151,7 @@ class DeviceServiceImplTest {
         UUID userId = UUID.randomUUID();
         UUID deviceId = UUID.randomUUID();
         Device device = activeDevice(deviceId, userId, 0L);
-        when(devices.findById(deviceId)).thenReturn(Optional.of(device));
+        when(devices.lockById(deviceId)).thenReturn(Optional.of(device));
         when(devices.saveAndFlush(device)).thenAnswer(invocation -> markPersisted(device, deviceId, 1L));
         when(history.saveAndFlush(any(DeviceHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
 

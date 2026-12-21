@@ -1,0 +1,160 @@
+package com.reboot.device.config;
+
+import com.reboot.common.web.ApiErrors;
+import com.reboot.device.exception.DeviceApiException;
+import com.reboot.device.service.DeviceAccessClient;
+import io.micrometer.core.instrument.Metrics;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.core.env.Environment;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.io.IOException;
+import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+public final class ReservationFilter extends OncePerRequestFilter {
+    public record Workload(String subject, UUID requester) {}
+
+    private static final Logger log = LoggerFactory.getLogger(ReservationFilter.class);
+    private final DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
+    private final DefaultBearerTokenResolver requester = new DefaultBearerTokenResolver();
+    private final JwtDecoder workload;
+    private final JwtDecoder users;
+    private final boolean oidc;
+    private final DeviceAccessClient access;
+    private final DeviceSecurityErrorHandler errors;
+    private final String subject;
+    private final String client;
+    private final String audience;
+
+    ReservationFilter(Environment env, RestTemplateBuilder http, JwtDecoder users, boolean oidc,
+                      DeviceAccessClient access, DeviceSecurityErrorHandler errors) {
+        this.users = users;
+        this.oidc = oidc;
+        this.access = access;
+        this.errors = errors;
+        requester.setBearerTokenHeaderName("X-Requester-Authorization");
+        subject = env.getProperty("reservation.subject", "");
+        client = env.getProperty("reservation.client-id", "");
+        audience = env.getProperty("reservation.audience", "");
+        String issuer = env.getProperty("reservation.issuer", "");
+        String jwks = env.getProperty("reservation.jwks-uri", "");
+        if (List.of(subject, client, audience, issuer, jwks).stream().anyMatch(String::isBlank)) {
+            workload = null;
+            return;
+        }
+        for (String endpoint : List.of(issuer, jwks)) {
+            URI uri = URI.create(endpoint);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+                throw new IllegalArgumentException("Reservation issuer and JWKS require HTTPS.");
+            }
+        }
+        var decoder = NimbusJwtDecoder.withJwkSetUri(jwks)
+                .jwsAlgorithm(org.springframework.security.oauth2.jose.jws.SignatureAlgorithm.RS256)
+                .restOperations(http.setConnectTimeout(Duration.ofSeconds(2))
+                        .setReadTimeout(Duration.ofSeconds(3)).build()).build();
+        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuer));
+        workload = decoder;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return !request.getRequestURI().substring(request.getContextPath().length())
+                .startsWith("/api/v1/internal/devices/");
+    }
+
+    private Workload authenticate(HttpServletRequest request) {
+        String token = bearer.resolve(request);
+        if (token == null) throw new BadJwtException("Missing workload");
+        if (workload == null) throw new JwtException("Workload verification disabled");
+        Jwt jwt = workload.decode(token);
+        Instant now = Instant.now();
+        if (jwt.getAudience() == null || !jwt.getAudience().contains(audience)
+                || jwt.getIssuedAt() == null || jwt.getIssuedAt().isAfter(now)
+                || jwt.getExpiresAt() == null || !jwt.getExpiresAt().isAfter(now)
+                || jwt.getExpiresAt().isAfter(jwt.getIssuedAt().plusSeconds(300))
+                || (jwt.getNotBefore() != null && jwt.getNotBefore().isAfter(now))) {
+            throw new BadJwtException("Invalid workload claims");
+        }
+        if (!subject.equals(jwt.getSubject()) || !client.equals(jwt.getClaims().get("azp"))
+                || !(jwt.getClaims().get("scope") instanceof String scopes)
+                || !Arrays.asList(scopes.split(" ")).contains("device:reserve:repair")) {
+            throw DeviceAccessClient.forbidden();
+        }
+        if (!"PUT".equals(request.getMethod())) return new Workload(subject, null);
+        String raw = requester.resolve(request);
+        if (raw == null) throw new BadJwtException("Missing requester");
+        var user = users.decode(raw);
+        var profile = access.profile(raw);
+        if ((!oidc && !profile.id().equals(UUID.fromString(user.getSubject())))
+                || !"INDIVIDUAL".equals(profile.accountCategory())) {
+            throw DeviceAccessClient.forbidden();
+        }
+        return new Workload(subject, profile.id());
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+            throws IOException, ServletException {
+        long start = System.nanoTime();
+        String method = switch (request.getMethod()) {
+            case "PUT", "GET", "DELETE" -> request.getMethod();
+            default -> "OTHER";
+        };
+        String purpose = "REPAIR".equals(request.getParameter("purpose")) ? "REPAIR" : "OTHER";
+        try {
+            Workload principal;
+            try {
+                principal = authenticate(request);
+            } catch (DeviceApiException ex) {
+                switch (ex.getStatus().value()) {
+                    case 403 -> errors.handle(request, response, new AccessDeniedException("Forbidden"));
+                    case 401 -> errors.commence(request, response, new BadCredentialsException("Invalid requester"));
+                    default -> errors.dependencyUnavailable(response);
+                }
+                return;
+            } catch (BadJwtException | OAuth2AuthenticationException | IllegalArgumentException ex) {
+                errors.commence(request, response, new BadCredentialsException("Invalid token"));
+                return;
+            } catch (JwtException | org.springframework.web.client.RestClientException ex) {
+                errors.dependencyUnavailable(response);
+                return;
+            }
+            var context = SecurityContextHolder.createEmptyContext();
+            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null,
+                    List.of(new SimpleGrantedAuthority("SCOPE_device:reserve:repair"))));
+            SecurityContextHolder.setContext(context);
+            chain.doFilter(request, response);
+        } finally {
+            SecurityContextHolder.clearContext();
+            String result = Integer.toString(response.getStatus());
+            Metrics.counter("reboot.device.reservations", "method", method, "purpose", purpose,
+                    "outcome", result).increment();
+            Metrics.timer("reboot.device.reservation.latency", "method", method,
+                    "route", "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}")
+                    .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
+            String correlation = ApiErrors.requestId();
+            log.info("action=reservation method={} purpose={} result={} requestId={}",
+                    method, purpose, result, correlation.matches("[a-zA-Z0-9._-]{1,128}") ? correlation : "invalid");
+        }
+    }
+}

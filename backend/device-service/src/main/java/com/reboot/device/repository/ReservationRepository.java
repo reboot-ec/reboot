@@ -1,0 +1,27 @@
+package com.reboot.device.repository;
+
+import com.reboot.device.model.DeviceReservation;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
+
+import java.util.Optional;
+import java.util.UUID;
+
+public interface ReservationRepository extends Repository<DeviceReservation, UUID> {
+    Optional<DeviceReservation> findById(UUID id);
+
+    // A competing device can claim the same global ID. Never merge over its binding.
+    @Modifying
+    @Query(value = """
+            INSERT INTO device_reservations
+            (reservation_id, device_id, purpose, operation_id, requester_id, service_subject,
+             state, created_at, acquired_at, closed_at)
+            VALUES (:id, :device, :purpose, :operation, :requester, :subject,
+                    CASE WHEN :acquire THEN 'ACTIVE' ELSE 'CANCELLED' END, statement_timestamp(),
+                    CASE WHEN :acquire THEN statement_timestamp() END,
+                    CASE WHEN NOT :acquire THEN statement_timestamp() END)
+            ON CONFLICT DO NOTHING
+            """, nativeQuery = true)
+    int insert(UUID id, UUID device, String purpose, UUID operation, UUID requester, String subject, boolean acquire);
+}

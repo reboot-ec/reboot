@@ -158,8 +158,12 @@ public class DeviceServiceImpl implements DeviceService {
     @Override
     @Transactional
     public DeviceResponse archiveDevice(UUID deviceId, UUID actorUserId) {
-        Device device = findAuthorizedDevice(deviceId, actorUserId, true);
+        Device device = devices.lockById(deviceId).orElseThrow(DeviceNotFoundException::new);
+        authorize(device, actorUserId, true);
         requireActive(device);
+        if (devices.reserved(deviceId)) {
+            throw new DeviceBusinessException("DEVICE_RESERVED", "Device is reserved.");
+        }
         device.setStatus(DeviceStatus.ARCHIVED);
         Device saved = devices.saveAndFlush(device);
         ObjectNode changes = fields("status");
@@ -189,13 +193,17 @@ public class DeviceServiceImpl implements DeviceService {
 
     private Device findAuthorizedDevice(UUID deviceId, UUID actorUserId, boolean write) {
         Device device = devices.findById(deviceId).orElseThrow(DeviceNotFoundException::new);
+        authorize(device, actorUserId, write);
+        return device;
+    }
+
+    private void authorize(Device device, UUID actorUserId, boolean write) {
         access.requireScope(actorUserId, device.getOwnerOrganizationId());
         if (device.getOwnerOrganizationId() != null) {
             access.requireMembership(device.getOwnerOrganizationId(), actorUserId, write);
         } else if (!actorUserId.equals(device.getOwnerUserId())) {
             throw DeviceAccessClient.forbidden();
         }
-        return device;
     }
 
     private void enqueue(Device device, String topic, OffsetDateTime occurredAt) {
