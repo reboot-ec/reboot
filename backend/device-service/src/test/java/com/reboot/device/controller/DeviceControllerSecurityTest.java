@@ -94,7 +94,7 @@ class DeviceControllerSecurityTest {
     void validTokenCannotSetOwnershipOrServerManagedFieldsInTheBody() throws Exception {
         String token = token(SECRET, 300);
         when(access.profile(token)).thenReturn(new DeviceAccessClient.Profile(
-                actor, "device@example.test", "ACTIVE", List.of("USER")));
+                actor, "device@example.test", "ACTIVE", List.of("USER"), "VERIFIED", "INDIVIDUAL"));
         for (String body : List.of(
                 "{\"deviceType\":\"Laptop\",\"ownerUserId\":\"" + actor + "\"}",
                 "{\"deviceType\":\"Laptop\",\"status\":\"ARCHIVED\"}")) {

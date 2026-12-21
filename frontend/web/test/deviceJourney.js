@@ -1,9 +1,10 @@
-import { saveProfileIntent } from '../src/context/profileIntent';
 
 const { document, history, location, Response, Event, URL, URLSearchParams, setTimeout } = globalThis;
 const scenario = new URLSearchParams(location.search).get('scenario');
 const post = globalThis.fetch.bind(globalThis);
-const user = { id: 'person', fullName: 'Test User', roles: [], email: 'test@example.invalid' };
+const user = { id: scenario === 'organization' ? 'representative' : 'person', status: 'ACTIVE',
+  classificationStatus: 'VERIFIED', firstSelectionEligible: false,
+  accountCategory: scenario === 'organization' ? 'ORGANIZATIONAL' : 'INDIVIDUAL', fullName: 'Test User', roles: [], email: 'test@example.invalid' };
 const team = { id: 'team', name: 'Test Lab', organizationType: 'REPAIR_SHOP', status: 'ACTIVE' };
 const page = items => ({ items, page: 0, totalPages: 1, totalElements: items.length });
 const ok = data => Response.json({ data, meta: { requestId: 'test' } });
@@ -41,6 +42,7 @@ globalThis.fetch = async (url, init = {}) => {
     token = 'renewed';
     return ok({ accessToken: token, refreshToken: 'mock2', expiresIn: 3600 });
   }
+  if (path === 'organizations/invitations/mine') return ok([]);
   if (path === 'identity/me') return ok(user);
   if (path === 'organizations/mine' && scenario === 'oidc') return ok(page([]));
   if (path === 'organizations' || path === 'organizations/mine') return ok(page([team]));
@@ -337,7 +339,6 @@ async function oidc() {
   const { OidcOrganizationArea } = await import('../src/pages/OidcOrganizationArea');
   token = 'oidc-access';
   let signedOut = false;
-  saveProfileIntent(user.id, 'citizen');
   location.hash = '#/dashboard';
   createRoot(find('#root')).render(createElement(HashRouter, null, createElement(OidcOrganizationArea, {
     manager: { getUser: async () => ({ access_token: token, expired: false }) },
@@ -369,7 +370,6 @@ async function run() {
     check(!errors.length, errors.join(', '));
     return;
   }
-  if (scenario === 'organization') saveProfileIntent(user.id, 'representative');
   history.replaceState(null, '', '/devices');
   await import('../src/main.tsx');
   await wait(() => find('[name=usernameOrEmail]'), 'protected route redirect');

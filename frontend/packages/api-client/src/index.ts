@@ -47,7 +47,7 @@ export function createApiClient(environment: ApiEnvironment = {}) {
       devices: environment.VITE_DEVICE_API_URL?.trim() || 'http://localhost:8083',
       publications: environment.VITE_PUBLICATION_API_URL?.trim() || 'http://localhost:8084',
     };
-    const base = sharedBaseUrl || localUrls[resource];
+    const base = sharedBaseUrl || localUrls[resource === 'me' ? 'identity' : resource];
     if (!base) {
       throw new Error(`Configure VITE_API_BASE_URL for resource "${resource}"`);
     }

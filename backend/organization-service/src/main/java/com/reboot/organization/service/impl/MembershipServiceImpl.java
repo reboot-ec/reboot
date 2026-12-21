@@ -30,10 +30,16 @@ public class MembershipServiceImpl implements MembershipService {
     private final OrganizationRepository organizationRepository;
     private final OrganizationMembershipRepository membershipRepository;
     private final MembershipMapper membershipMapper;
+    private final com.reboot.organization.service.InvitationVerifier verifier;
+
+    @org.springframework.beans.factory.annotation.Value("${invitation.valid-days:7}")
+    private int validDays = 7;
 
     public MembershipServiceImpl(OrganizationRepository organizationRepository,
                                  OrganizationMembershipRepository membershipRepository,
-                                 MembershipMapper membershipMapper) {
+                                 MembershipMapper membershipMapper,
+                                 com.reboot.organization.service.InvitationVerifier verifier) {
+        this.verifier = verifier;
         this.organizationRepository = organizationRepository;
         this.membershipRepository = membershipRepository;
         this.membershipMapper = membershipMapper;
@@ -60,6 +66,7 @@ public class MembershipServiceImpl implements MembershipService {
                     "The user already has an active or pending membership in this organization.");
         }
 
+        verifier.requireEligible(request.userId());
         membership.setOrganization(organization);
         membership.setUserId(request.userId());
         membership.setRole(request.role());
@@ -77,7 +84,7 @@ public class MembershipServiceImpl implements MembershipService {
                                                   UUID authenticatedUserId,
                                                   boolean systemAdmin) {
         requireOrganization(organizationId);
-        if (!systemAdmin && !hasActiveMembership(organizationId, authenticatedUserId)) {
+        if (!hasActiveMembership(organizationId, authenticatedUserId)) {
             throw new AccessDeniedException("An active organization membership is required.");
         }
         return membershipRepository.findByOrganizationId(organizationId).stream()
@@ -119,6 +126,10 @@ public class MembershipServiceImpl implements MembershipService {
                     "An organization must have at least one active owner.");
         }
 
+        if (updatedStatus == MembershipStatus.ACTIVE || updatedStatus == MembershipStatus.PENDING) {
+            if (target.getStatus() == MembershipStatus.PENDING && !validInvitation(target)) throw denied();
+            verifier.requireEligible(target.getUserId());
+        }
         target.setRole(updatedRole);
         target.setStatus(updatedStatus);
         OrganizationMembership saved = membershipRepository.save(target);
@@ -142,14 +153,50 @@ public class MembershipServiceImpl implements MembershipService {
                 organizationId, saved.getId(), ownerUserId);
     }
 
+    private AccessDeniedException denied() {
+        return new AccessDeniedException("Access is forbidden.");
+    }
+
+    private Organization requireActive(Organization organization) {
+        if (organization.getStatus() != com.reboot.organization.model.OrganizationStatus.ACTIVE) throw denied();
+        return organization;
+    }
+
+    private boolean validInvitation(OrganizationMembership membership) {
+        return membership.getStatus() == MembershipStatus.PENDING && membership.getUpdatedAt() != null
+                && membership.getUpdatedAt().plusDays(validDays).isAfter(java.time.OffsetDateTime.now())
+                && membership.getOrganization().getStatus() == com.reboot.organization.model.OrganizationStatus.ACTIVE;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<MembershipResponseDto> pending(UUID actor) {
+        return membershipRepository.findByUserId(actor).stream().filter(this::validInvitation)
+                .map(membershipMapper::toDto).toList();
+    }
+
+    @Override
+    @Transactional
+    public MembershipResponseDto accept(UUID organizationId, UUID membershipId, UUID actor) {
+        lockOrganization(organizationId);
+        var target = membershipRepository.findByOrganizationIdAndId(organizationId, membershipId)
+                .filter(item -> actor.equals(item.getUserId())).filter(this::validInvitation)
+                .orElseThrow(this::denied);
+        verifier.requireEligible(actor);
+        target.setStatus(MembershipStatus.ACTIVE);
+        return membershipMapper.toDto(membershipRepository.save(target));
+    }
+
     private Organization lockOrganization(UUID organizationId) {
         return organizationRepository.findByIdForUpdate(organizationId)
+                .map(this::requireActive)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORGANIZATION_NOT_FOUND",
                         "Organization was not found."));
     }
 
     private Organization requireOrganization(UUID organizationId) {
         return organizationRepository.findById(organizationId)
+                .map(this::requireActive)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORGANIZATION_NOT_FOUND",
                         "Organization was not found."));
     }

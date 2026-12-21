@@ -10,6 +10,8 @@ terraform {
 }
 
 locals {
+  organization_alb_access = var.organization_oidc != null || var.invitation_workload != null
+
   deployable_services = var.deploy_ecs ? {
     for name, service in var.services : name => service if service.enabled && service.image_ready
   } : {}
@@ -17,6 +19,20 @@ locals {
   service_environments = {
     for name, service in var.services : name => merge(
       service.environment,
+      var.invitation_workload != null && contains(["identity", "organization"], name) ? {
+        INVITATION_ISSUER    = var.invitation_workload.issuer
+        INVITATION_CLIENT_ID = "reboot-organization-invitations"
+      } : {},
+      var.invitation_workload != null && name == "identity" ? {
+        INVITATION_SUBJECT  = var.invitation_workload.subject
+        INVITATION_AUDIENCE = "reboot-identity"
+        INVITATION_JWKS_URI = "${var.invitation_workload.issuer}/protocol/openid-connect/certs"
+      } : {},
+      var.invitation_workload != null && name == "organization" ? {
+        INVITATION_IDENTITY_BASE_URL  = var.invitation_workload.internal_origin
+        INVITATION_TRUSTED_ORIGIN     = var.invitation_workload.internal_origin
+        INVITATION_ALLOW_PRIVATE_HTTP = "true"
+      } : {},
       name == "identity" ? merge({
         SERVER_PORT                    = tostring(service.port)
         SPRING_DATASOURCE_URL          = var.identity_datasource_url
@@ -48,6 +64,9 @@ locals {
   service_secrets = {
     for name, service in var.services : name => merge(
       service.secrets,
+      var.invitation_workload != null && name == "organization" ? {
+        INVITATION_CLIENT_SECRET = var.invitation_workload.client_secret_arn
+      } : {},
       name == "identity" ? merge({
         SPRING_DATASOURCE_PASSWORD = "${var.identity_db_secret_arn}:password::"
         JWT_SECRET                 = var.jwt_secret_arn
@@ -169,7 +188,7 @@ resource "aws_vpc_security_group_ingress_rule" "service_from_alb" {
 }
 
 resource "aws_security_group" "organization_identity" {
-  count = var.organization_oidc == null ? 0 : 1
+  count = local.organization_alb_access ? 1 : 0
 
   name        = "${var.project_name}-${var.environment}-organization-identity-sg"
   description = "Allow Organization to resolve Identity profiles through the internal ALB."
@@ -177,7 +196,7 @@ resource "aws_security_group" "organization_identity" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_organization" {
-  count = var.organization_oidc == null ? 0 : 1
+  count = local.organization_alb_access ? 1 : 0
 
   security_group_id            = var.alb_security_group_id
   referenced_security_group_id = aws_security_group.organization_identity[0].id
@@ -187,7 +206,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_organization" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "organization_to_alb" {
-  count = var.organization_oidc == null ? 0 : 1
+  count = local.organization_alb_access ? 1 : 0
 
   security_group_id            = aws_security_group.organization_identity[0].id
   referenced_security_group_id = var.alb_security_group_id

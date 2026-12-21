@@ -314,7 +314,7 @@ jobs:
             password="$(openssl rand -hex 20)Aa1"
             echo "::add-mask::$password"
             jq -n --arg user "$user" --arg password "$password" \
-              '{username:$user,email:($user+"@example.test"),fullName:"CI Load User",password:$password}' |
+              '{username:$user,email:($user+"@example.test"),fullName:"CI Load User",password:$password,accountCategory:"INDIVIDUAL"}' |
               curl -fsS -o /dev/null -H 'Content-Type: application/json' --data-binary @- \
                 "$IDENTITY_BASE_URL/api/v1/identity/register"
             export "${FLOW^^}_LOAD_USERNAME=$user" "${FLOW^^}_LOAD_PASSWORD=$password" "${FLOW^^}_LOAD_PROFILE=$PROFILE"

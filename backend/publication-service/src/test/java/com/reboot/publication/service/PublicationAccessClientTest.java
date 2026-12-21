@@ -21,6 +21,35 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PublicationAccessClientTest {
 
+    @ParameterizedTest
+    @ValueSource(strings = {"PENDING", "CONFLICT", "VERIFIED", "OUTAGE"})
+    void rejectsUnusableIdentityEvidence(String state) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/identity/me", exchange -> {
+            var body = """
+                    {"data":{"id":"%s","email":"actor@example.test","status":"ACTIVE",
+                    "roles":["USER"],"classificationStatus":"%s","accountCategory":null}}
+                    """.formatted(UUID.randomUUID(), state).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (exchange) {
+                if ("OUTAGE".equals(state)) {
+                    exchange.sendResponseHeaders(503, -1);
+                } else {
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        try {
+            var access = client("http://127.0.0.1:" + server.getAddress().getPort(), "", "", false);
+            var failure = assertThrows(PublicationApiException.class, () -> access.profile("sample"));
+            assertEquals(List.of("PENDING", "CONFLICT").contains(state) ? 403 : 503, failure.getStatus().value());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private PublicationAccessClient client(String identity, String organization, String device, boolean docker) {
         return new PublicationAccessClient(identity, organization, device, docker, 1000, 2000, 1000, 2000, 1000, 2000);
     }
@@ -49,7 +78,7 @@ class PublicationAccessClientTest {
         server.start();
         try (var ignored = MDC.putCloseable("requestId", "membership-check")) {
             var access = client("", "http://127.0.0.1:" + server.getAddress().getPort(), "", false);
-            var principal = new PublicationPrincipal(actor);
+            var principal = new PublicationPrincipal(actor, "ORGANIZATIONAL");
             var credentials = Jwt.withTokenValue("sample").header("alg", "RS256").subject("actor").build();
             SecurityContextHolder.getContext().setAuthentication(
                     UsernamePasswordAuthenticationToken.authenticated(principal, credentials, List.of()));

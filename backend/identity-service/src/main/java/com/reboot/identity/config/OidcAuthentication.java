@@ -43,6 +43,12 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
     private final OidcProfiles profiles;
     private final JwtDecoder decoder;
 
+    @Value("${invitation.subject:}")
+    private String workloadSubject = "";
+
+    @Value("${invitation.client-id:}")
+    private String workloadClient = "";
+
     public OidcAuthentication(UserRepository users, LoginEmailNotifier notifications, OidcProfiles profiles, RestTemplateBuilder http,
                               @Value("${identity.oidc.issuer}") String issuer,
                               @Value("${identity.oidc.jwk-set-uri}") String jwksUri,
@@ -56,6 +62,12 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
         this.notifications = notifications;
         this.profiles = profiles;
 
+        decoder = buildDecoder(http, issuer, jwksUri, publicKey, audience);
+    }
+
+    static JwtDecoder buildDecoder(RestTemplateBuilder http, String issuer, String jwksUri,
+                                   String publicKey, String audience) {
+        requireHttps(issuer, "issuer");
         NimbusJwtDecoder jwtDecoder;
         if (StringUtils.hasText(jwksUri)) {
             requireHttps(jwksUri, "identity.oidc.jwk-set-uri");
@@ -71,7 +83,7 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
                         ? OAuth2TokenValidatorResult.success()
                         : OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token",
                                 "The token must have an expiration and the configured audience.", null))));
-        decoder = jwtDecoder;
+        return jwtDecoder;
     }
 
     JwtDecoder decoder() {
@@ -81,6 +93,11 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
     @Override
     public AbstractAuthenticationToken convert(Jwt jwt) {
         String issuer = jwt.getClaimAsString("iss");
+        if ((!workloadSubject.isBlank() && workloadSubject.equals(jwt.getSubject()))
+                || (!workloadClient.isBlank() && workloadClient.equals(jwt.getClaimAsString("azp")))
+                || java.util.Arrays.asList(String.valueOf(jwt.getClaims().get("scope")).split(" ")).contains("invitation:verify")) {
+            throw new OAuth2AuthenticationException("invalid_token");
+        }
         String subject = jwt.getSubject();
         if (!StringUtils.hasText(issuer) || !StringUtils.hasText(subject)) {
             throw new OAuth2AuthenticationException("invalid_token");

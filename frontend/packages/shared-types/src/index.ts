@@ -2,7 +2,12 @@ export type * from './publication';
 
 export type AuthProvider = 'LOCAL' | 'OIDC';
 
+export type AccountCategory = 'INDIVIDUAL' | 'ORGANIZATIONAL';
+
 export interface User {
+  accountCategory: AccountCategory | null;
+  classificationStatus: 'VERIFIED' | 'PENDING' | 'CONFLICT';
+  firstSelectionEligible: boolean;
   id: string;
   email: string;
   username: string;
@@ -30,6 +35,7 @@ export interface LoginCredentials {
 }
 
 export interface Registration {
+  accountCategory: AccountCategory;
   email: string;
   username: string;
   fullName: string;

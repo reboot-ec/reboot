@@ -28,7 +28,7 @@ public class PublicationSecurityErrorHandler implements AuthenticationEntryPoint
     public void commence(HttpServletRequest request, HttpServletResponse response,
                          AuthenticationException exception) throws IOException {
         if (exception.getCause() instanceof com.reboot.publication.exception.PublicationApiException failure
-                && failure.getStatus() == HttpStatus.SERVICE_UNAVAILABLE) {
+                && (failure.getStatus() == HttpStatus.SERVICE_UNAVAILABLE || failure.getStatus() == HttpStatus.FORBIDDEN)) {
             write(response, failure.getStatus(), failure.getCode(), failure.getMessage());
             return;
         }

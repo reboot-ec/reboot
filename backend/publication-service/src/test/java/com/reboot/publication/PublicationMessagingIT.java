@@ -44,6 +44,7 @@ import static org.awaitility.Awaitility.await;
 @EnabledIfEnvironmentVariable(named = "PUBLICATION_TEST_KAFKA", matches = "(127[.]0[.]0[.]1|localhost):[0-9]+")
 class PublicationMessagingIT {
     private static final UUID USER = UUID.randomUUID();
+    private static final UUID REPRESENTATIVE = UUID.randomUUID();
     private static final UUID ORG = UUID.randomUUID();
     private static final String SECRET = UUID.randomUUID().toString();
     private static HttpServer server;
@@ -68,12 +69,13 @@ class PublicationMessagingIT {
             if (path.equals("/api/v1/identity/me")) {
                 status = identityStatus;
                 body = """
-                        {"id":"%s","email":"test@example.invalid","status":"ACTIVE","roles":["USER"]}
-                        """.formatted(identityUser);
+                        {"id":"%s","email":"test@example.invalid","status":"ACTIVE","roles":["USER"],
+                         "classificationStatus":"VERIFIED","accountCategory":"%s"}
+                        """.formatted(identityUser, REPRESENTATIVE.equals(identityUser) ? "ORGANIZATIONAL" : "INDIVIDUAL");
             } else if (path.equals("/api/v1/organizations/" + ORG + "/members")) {
                 body = """
                         [{"organizationId":"%s","userId":"%s","role":"%s","status":"ACTIVE"}]
-                        """.formatted(ORG, USER, role);
+                        """.formatted(ORG, REPRESENTATIVE, role);
             } else if (path.endsWith("/publication-access")) {
                 if (deviceResponseDelayMillis > 0) {
                     try {
@@ -148,7 +150,7 @@ class PublicationMessagingIT {
         if (body instanceof Map<?, ?> values && values.get("deviceId") instanceof UUID device) {
             touchedDevices.add(device);
         }
-        return authenticated(HttpMethod.POST, suffix, USER, body);
+        return authenticated(HttpMethod.POST, suffix, identityUser, body);
     }
 
     private ResponseEntity<JsonNode> get(String suffix, UUID actor) throws Exception {
@@ -178,6 +180,7 @@ class PublicationMessagingIT {
 
     @Test
     void verifiesScopeRechecksOnPublishAndCancelsExactlyOnce() throws Exception {
+        identityUser = REPRESENTATIVE;
         UUID device = UUID.randomUUID();
         var body = Map.of("publicationType", "SALE", "deviceId", device, "organizationId", ORG);
         identityStatus = 503;
@@ -194,6 +197,7 @@ class PublicationMessagingIT {
         deviceStatus = 200;
         assertThat(post(publish, null).getStatusCode().value()).isEqualTo(200);
         UUID closingDevice = UUID.randomUUID();
+        identityUser = USER;
         var closingDraft = post("", Map.of("publicationType", "SALE", "deviceId", closingDevice));
         assertThat(closingDraft.getStatusCode().value()).isEqualTo(201);
         UUID closingId = UUID.fromString(closingDraft.getBody().at("/data/id").asText());
@@ -206,6 +210,7 @@ class PublicationMessagingIT {
         deliver(archive, device, "device.archived.v1", 6);
         deliver(UUID.randomUUID(), device, "device.condition-updated.v1", 5);
         assertThat(status(id)).isEqualTo("CANCELLED");
+        identityUser = REPRESENTATIVE;
         assertThat(post("", body).getStatusCode().value()).isEqualTo(409);
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             assertThat(jdbc.queryForList(
@@ -224,6 +229,7 @@ class PublicationMessagingIT {
 
     @Test
     void organizationMembersCanReadButCannotChangePrivateDrafts() throws Exception {
+        identityUser = REPRESENTATIVE;
         role = "ADMIN";
         var organizationDraft = post("", Map.of(
                 "publicationType", "SALE", "organizationId", ORG));
@@ -232,12 +238,13 @@ class PublicationMessagingIT {
                 organizationDraft.getBody().at("/data/id").asText());
 
         role = "MEMBER";
-        assertThat(get("/" + organizationPublicationId, USER).getStatusCode().value()).isEqualTo(200);
+        assertThat(get("/" + organizationPublicationId, REPRESENTATIVE).getStatusCode().value()).isEqualTo(200);
         assertThat(post("/" + organizationPublicationId + "/publish", null).getStatusCode().value())
                 .isEqualTo(403);
         assertThat(post("/" + organizationPublicationId + "/cancel", null).getStatusCode().value())
                 .isEqualTo(403);
 
+        identityUser = USER;
         var personalDraft = post("", Map.of("publicationType", "DONATION"));
         assertThat(personalDraft.getStatusCode().value()).isEqualTo(201);
         UUID personalPublicationId = UUID.fromString(personalDraft.getBody().at("/data/id").asText());

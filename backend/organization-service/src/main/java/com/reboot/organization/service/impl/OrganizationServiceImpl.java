@@ -111,7 +111,8 @@ public class OrganizationServiceImpl implements OrganizationService {
                                           boolean systemAdmin,
                                           PatchOrganizationRequestDto request) {
         Organization organization = findOrganization(organizationId);
-        if (!systemAdmin && !hasOrganizationAdminRole(organizationId, authenticatedUserId)) {
+        if (organization.getStatus() != com.reboot.organization.model.OrganizationStatus.ACTIVE
+                || !hasOrganizationAdminRole(organizationId, authenticatedUserId)) {
             throw new AccessDeniedException("An active organization owner or administrator is required.");
         }
         if (isEmptyPatch(request)) {

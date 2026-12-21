@@ -1,5 +1,37 @@
 # Identity Service
 
+## REBOOT-89 · Operación restringida
+
+Solo el operador autorizado de Identity debe ejecutar el lote en un proceso aislado, con acceso a la base de Identity ya migrada y al manifiesto aprobado de solo lectura. Limita los permisos de ejecución y de lectura del archivo al operador. El campo `reviewer` documenta la revisión y no concede acceso.
+
+Configura el entorno habitual de Identity y `SPRING_PROFILES_ACTIVE=classification-review`. Usa un arreglo JSON con una decisión por ID. Para marcar conflicto usa `expected=PENDING`, `outcome=CONFLICT` y `category=null`. Para verificar acepta origen `PENDING` o `CONFLICT` y categoría `INDIVIDUAL` u `ORGANIZATIONAL`. Usa una referencia nueva por decisión. Omite cuentas sin evidencia.
+
+```json
+[{"id":"00000000-0000-4000-8000-000000000001","expected":"PENDING","outcome":"VERIFIED","category":"INDIVIDUAL","reviewer":"reviewer-1","evidence":"case-1"}]
+```
+
+```sh
+java -jar "$IDENTITY_JAR" --manifest="$MANIFEST"
+java -jar "$IDENTITY_JAR" --manifest="$MANIFEST" --apply
+```
+
+Ejecuta primero la vista previa y coteja los totales. Aplica solo el mismo archivo aprobado. Cada cuenta tiene su propia transacción. Ante `INVALID`, `STALE` o `ERROR`, revisa los resultados antes de reintentar. Las decisiones idénticas devuelven `REPLAY`. Retira el perfil al terminar.
+
+### Verificación de invitaciones
+
+En QA usa [el realm de Keycloak](../../infrastructure/docker/keycloak/qa-realm.json). En un realm persistido configura el cliente confidencial `reboot-organization-invitations` y su cuenta de servicio siguiendo el JSON. Asigna el scope opcional `invitation:verify` solo a ese cliente. Comprueba con un token de 120 s el sujeto de servicio, `azp`, scope y audiencia. Guarda el secreto generado en Secrets Manager.
+
+En QA y PROD omite `invitation_workload` hasta verificar la red. Para activar la excepción configura por entorno ese objeto de Terraform con `allow_private_http = true`, `subject` (el `sub` de la cuenta de servicio) y `client_secret_arn` (ARN de un secreto dedicado que contiene solo el valor del secreto). Comprueba que el rol de ejecución de ECS puede leerlo. Habilita el realm de Keycloak y verifica los siguientes valores que recibe ECS.
+
+- Ambos servicios requieren `INVITATION_ISSUER` (URL HTTPS del realm) e `INVITATION_CLIENT_ID=reboot-organization-invitations`.
+- Identity requiere `INVITATION_JWKS_URI` (URL HTTPS del realm seguida de `/protocol/openid-connect/certs`), `INVITATION_AUDIENCE=reboot-identity` e `INVITATION_SUBJECT` (valor exacto de `sub`).
+- Solo Organization recibe `INVITATION_CLIENT_SECRET` desde Secrets Manager. El token y las claves JWKS requieren HTTPS. Con OIDC y la excepción activa, el perfil usa la URL HTTPS de API Gateway.
+- La verificación exige HTTPS por defecto. Solo con `INVITATION_ALLOW_PRIVATE_HTTP=true` se acepta HTTP al origen exacto del ALB interno, fijado en `INVITATION_IDENTITY_BASE_URL` e `INVITATION_TRUSTED_ORIGIN`. La regla permite `POST /api/v1/internal/invitation-eligibility` sin ruta en API Gateway. No se siguen redirecciones.
+
+Antes de activar, verifica la salida HTTPS de Organization e Identity hacia el emisor y JWKS. Las rutas privadas y los endpoints AWS declarados no proporcionan esa salida. El ALB comparte el puerto 80 con el VPC Link. Los grupos de seguridad no aíslan la ruta por aplicación. HTTP expone el token, el ID y la respuesta a interceptación o modificación en tránsito. Migra a TLS de extremo a extremo y retira la excepción cuando sea posible. Ante fallos de verificación se mantiene el 503.
+
+En CI, Backend Integration Tests inicia PostgreSQL para Identity y ejecuta la migración V8 → V9. La prueba se omite sin las variables de la base efímera del runner.
+
 Servicio REST de perfiles, roles y autenticación de REBOOT. Persiste en IdentityDB (PostgreSQL). El modo OIDC usa cuentas propias de Keycloak. El modo local permite la transición de los clientes existentes.
 
 ## Runtime y health checks

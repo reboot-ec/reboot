@@ -145,7 +145,7 @@ class PublicationControllerSecurityTest {
         UUID actorId = UUID.randomUUID();
         UUID forgedOwnerId = UUID.randomUUID();
         UUID publicationId = UUID.randomUUID();
-        when(publicationService.listMine(actorId, PublicationStatus.DRAFT, PublicationType.SALE, 2, 5))
+        when(publicationService.listMine(actorId, null, PublicationStatus.DRAFT, PublicationType.SALE, 2, 5))
                 .thenReturn(new PageResponse<>(List.of(response(publicationId)), 2, 5, 11, 3));
 
         mockMvc.perform(get("/api/v1/publications/mine")
@@ -161,8 +161,8 @@ class PublicationControllerSecurityTest {
                 .andExpect(jsonPath("$.data.totalElements").value(11))
                 .andExpect(jsonPath("$.meta.requestId").isNotEmpty());
 
-        verify(publicationService).listMine(actorId, PublicationStatus.DRAFT, PublicationType.SALE, 2, 5);
-        verify(publicationService, never()).listMine(eq(forgedOwnerId), any(), any(), anyInt(), anyInt());
+        verify(publicationService).listMine(actorId, null, PublicationStatus.DRAFT, PublicationType.SALE, 2, 5);
+        verify(publicationService, never()).listMine(eq(forgedOwnerId), any(), any(), any(), anyInt(), anyInt());
     }
 
     @Test
@@ -222,7 +222,7 @@ class PublicationControllerSecurityTest {
     }
 
     private static UsernamePasswordAuthenticationToken authenticatedAs(UUID actorId) {
-        return new UsernamePasswordAuthenticationToken(new PublicationPrincipal(actorId), "test", List.of());
+        return new UsernamePasswordAuthenticationToken(new PublicationPrincipal(actorId, "INDIVIDUAL"), "test", List.of());
     }
 
     private static PublicationResponse response(UUID id) {

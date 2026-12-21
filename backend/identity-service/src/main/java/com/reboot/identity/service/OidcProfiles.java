@@ -36,8 +36,8 @@ public class OidcProfiles {
 
         UUID id = UUID.randomUUID();
         int created = database.update("""
-                INSERT INTO users (id, email, username, full_name, auth_provider)
-                VALUES (?, ?, ?, ?, 'OIDC')
+                INSERT INTO users (id, email, username, full_name, auth_provider, first_selection_eligible)
+                VALUES (?, ?, ?, ?, 'OIDC', true)
                 ON CONFLICT DO NOTHING
                 """, id, email.trim().toLowerCase(Locale.ROOT), username.trim(), name.trim());
         if (created == 0) {

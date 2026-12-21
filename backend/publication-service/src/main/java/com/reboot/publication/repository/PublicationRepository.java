@@ -42,4 +42,11 @@ public interface PublicationRepository extends JpaRepository<Publication, UUID> 
                                       @Param("status") PublicationStatus status,
                                       @Param("type") PublicationType type,
                                       Pageable pageable);
+    @Query("""
+            select p from Publication p where p.ownerOrganizationId = :organizationId
+              and (:status is null or p.status = :status)
+              and (:type is null or p.publicationType = :type)
+            """)
+    Page<Publication> findOwnedByOrganization(@Param("organizationId") UUID organizationId,
+            @Param("status") PublicationStatus status, @Param("type") PublicationType type, Pageable pageable);
 }

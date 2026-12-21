@@ -55,6 +55,7 @@ public class PublicationServiceImpl implements PublicationService {
         if (actorUserId == null) {
             throw unauthorized();
         }
+        access.requireScope(actorUserId, request.organizationId());
         if (request.organizationId() != null) {
             access.requireMembership(request.organizationId(), actorUserId, true);
         }
@@ -86,9 +87,14 @@ public class PublicationServiceImpl implements PublicationService {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<PublicationResponse> listMine(UUID actorUserId, PublicationStatus status,
+    public PageResponse<PublicationResponse> listMine(UUID actorUserId, UUID organizationId, PublicationStatus status,
                                                        PublicationType type, int page, int pageSize) {
         requireActor(actorUserId);
+        access.requireScope(actorUserId, organizationId);
+        if (organizationId != null) {
+            access.requireMembership(organizationId, actorUserId, false);
+            return mapPage(publications.findOwnedByOrganization(organizationId, status, type, PageRequest.of(page, pageSize)));
+        }
         return mapPage(publications.findOwnedByUser(actorUserId, status, type, PageRequest.of(page, pageSize)));
     }
 
@@ -207,6 +213,7 @@ public class PublicationServiceImpl implements PublicationService {
         if (actor == null) {
             throw notFound();
         }
+        access.requireScope(actor, publication.getOwnerOrganizationId());
         if (publication.getOwnerOrganizationId() != null) {
             access.requireMembership(publication.getOwnerOrganizationId(), actor, write);
         } else if (!actor.equals(publication.getOwnerUserId())) {

@@ -44,7 +44,8 @@ class MembershipServiceTest {
     @BeforeEach
     void setUp() {
         service = new MembershipServiceImpl(
-                organizationRepository, membershipRepository, membershipMapper);
+                organizationRepository, membershipRepository, membershipMapper,
+                org.mockito.Mockito.mock(InvitationVerifier.class));
     }
 
     @Test

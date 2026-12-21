@@ -49,6 +49,8 @@ class OrganizationOidcIntegrationTest {
     private static final String ISSUER = "https://qa.example.test/realms/reboot";
     private static final UUID OWNER_ID = UUID.randomUUID();
     private static final UUID OTHER_ID = UUID.randomUUID();
+    private static final UUID INDIVIDUAL_ID = UUID.randomUUID();
+    private static final String INDIVIDUAL = bearer("keycloak-individual", "reboot-api");
     private static final String OWNER = bearer("keycloak-owner", "reboot-api");
     private static final String OTHER = bearer("keycloak-other", "reboot-api");
     private static final String DENIED = bearer("disabled-user", "reboot-api");
@@ -78,6 +80,15 @@ class OrganizationOidcIntegrationTest {
     @AfterAll
     static void stopIdentity() {
         IDENTITY.stop(0);
+    }
+
+    @Test
+    void individualCannotCreateAnOrganization() throws Exception {
+        mvc.perform(post("/api/v1/organizations").header("Authorization", INDIVIDUAL)
+                        .contentType("application/json").content("""
+                                {"name":"Individual attempt","organizationType":"NGO"}
+                                """))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -161,14 +172,17 @@ class OrganizationOidcIntegrationTest {
                         exchange.sendResponseHeaders(401, -1);
                         return;
                     }
-                    UUID userId = OWNER.equals(token) ? OWNER_ID : OTHER.equals(token) ? OTHER_ID : null;
+                    UUID userId = OWNER.equals(token) ? OWNER_ID : OTHER.equals(token) ? OTHER_ID
+                            : INDIVIDUAL.equals(token) ? INDIVIDUAL_ID : null;
                     if (userId == null || FAIL_ONCE.getAndSet(false)) {
                         exchange.sendResponseHeaders(503, -1);
                         return;
                     }
                     byte[] body = """
-                            {"data":{"id":"%s","email":"qa@example.test","status":"ACTIVE","roles":[]}}
-                            """.formatted(userId).getBytes(StandardCharsets.UTF_8);
+                            {"data":{"id":"%s","email":"qa@example.test","status":"ACTIVE","roles":[],
+                            "classificationStatus":"VERIFIED","accountCategory":"%s"}}
+                            """.formatted(userId, INDIVIDUAL_ID.equals(userId) ? "INDIVIDUAL" : "ORGANIZATIONAL")
+                            .getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, body.length);
                     exchange.getResponseBody().write(body);

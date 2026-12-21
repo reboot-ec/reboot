@@ -64,9 +64,9 @@ public class OidcAuthentication implements Converter<Jwt, AbstractAuthentication
         } catch (RestClientException | CallNotPermittedException unavailable) {
             throw new OAuth2AuthenticationException("identity_unavailable");
         }
-        if (!"ACTIVE".equals(profile.status())) throw new OAuth2AuthenticationException("invalid_token");
+        if (token.getSubject() == null || token.getSubject().isBlank()) throw new OAuth2AuthenticationException("invalid_token");
         var authorities = RoleAuthorities.fromRoles(profile.roles());
         return UsernamePasswordAuthenticationToken.authenticated(
-                new JwtPrincipal(profile.id(), profile.email()), null, authorities);
+                new JwtPrincipal(profile.id(), profile.email(), profile), null, authorities);
     }
 }

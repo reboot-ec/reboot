@@ -51,6 +51,42 @@ public class SecurityConfig {
     };
 
     @Bean
+    @org.springframework.core.annotation.Order(1)
+    public SecurityFilterChain invitationChain(HttpSecurity http,
+            org.springframework.boot.web.client.RestTemplateBuilder builder,
+            @Value("${invitation.issuer:}") String issuer,
+            @Value("${invitation.jwks-uri:}") String jwks,
+            @Value("${invitation.audience:}") String audience,
+            @Value("${invitation.subject:}") String subject,
+            @Value("${invitation.client-id:}") String client) throws Exception {
+        http.securityMatcher("/api/v1/internal/**")
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(customSecurityHandlers))
+                .authorizeHttpRequests(auth -> auth.requestMatchers(org.springframework.http.HttpMethod.POST,
+                        "/api/v1/internal/invitation-eligibility").hasAuthority("SCOPE_invitation:verify")
+                        .anyRequest().denyAll());
+        if (List.of(issuer, jwks, audience, subject, client).stream().noneMatch(String::isBlank)) {
+            var decoder = OidcAuthentication.buildDecoder(builder, issuer, jwks, "", audience);
+            http.oauth2ResourceServer(server -> server.authenticationEntryPoint(customSecurityHandlers)
+                    .jwt(jwt -> jwt.decoder(raw -> {
+                        var token = decoder.decode(raw);
+                        var now = java.time.Instant.now();
+                        if (!(token.getClaims().get("scope") instanceof String scopes)
+                                || !java.util.Arrays.asList(scopes.split(" ")).contains("invitation:verify")
+                                || !subject.equals(token.getSubject()) || !client.equals(token.getClaimAsString("azp"))
+                                || token.getIssuedAt() == null || token.getIssuedAt().isAfter(now)
+                                || !token.getExpiresAt().isAfter(now)
+                                || token.getExpiresAt().isAfter(token.getIssuedAt().plusSeconds(300))) {
+                            throw new org.springframework.security.oauth2.jwt.BadJwtException("Invalid service token");
+                        }
+                        return token;
+                    })));
+        }
+        return http.build();
+    }
+
+    @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                   ObjectProvider<OidcAuthentication> oidcProvider,
                                                   ObjectProvider<JwtService> jwtService,

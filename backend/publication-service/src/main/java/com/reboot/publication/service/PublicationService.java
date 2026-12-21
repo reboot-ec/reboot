@@ -16,7 +16,7 @@ public interface PublicationService {
     PageResponse<PublicationResponse> listPublic(PublicationType type, String category, String location,
                                                   int page, int pageSize);
 
-    PageResponse<PublicationResponse> listMine(UUID actorUserId, PublicationStatus status, PublicationType type,
+    PageResponse<PublicationResponse> listMine(UUID actorUserId, UUID organizationId, PublicationStatus status, PublicationType type,
                                                 int page, int pageSize);
 
     PublicationResponse get(UUID publicationId, UUID actorUserId);

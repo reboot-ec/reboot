@@ -45,8 +45,15 @@ public class PublicationAccessClient {
                 || profile.roles().stream().anyMatch(role -> role == null || role.isBlank())) {
             throw unavailable();
         }
-        if (!"ACTIVE".equals(profile.status())) {
-            throw new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
+        if (!"ACTIVE".equals(profile.status()) || "PENDING".equals(profile.classificationStatus())
+                || "CONFLICT".equals(profile.classificationStatus())) {
+            com.reboot.publication.CategorySignals.record("profile", "deny",
+                    "CONFLICT".equals(profile.classificationStatus()) ? "conflict" : "unclassified_or_inactive");
+            throw forbidden();
+        }
+        if (!"VERIFIED".equals(profile.classificationStatus())
+                || !("INDIVIDUAL".equals(profile.accountCategory()) || "ORGANIZATIONAL".equals(profile.accountCategory()))) {
+            throw unavailable();
         }
         return profile;
     }
@@ -79,6 +86,15 @@ public class PublicationAccessClient {
     public record DeviceState(UUID id, String status, String condition, Long version) {}
     private record DeviceEnvelope(DeviceState data) {}
 
+    public void requireScope(UUID actor, UUID organizationId) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        String expected = organizationId == null ? "INDIVIDUAL" : "ORGANIZATIONAL";
+        boolean allowed = auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof PublicationPrincipal principal
+                && principal.userId().equals(actor) && expected.equals(principal.accountCategory());
+        com.reboot.publication.CategorySignals.record("scope", allowed ? "allow" : "deny", expected);
+        if (!allowed) throw forbidden();
+    }
+
     public void requireMembership(UUID organizationId, UUID userId, boolean write) {
         String token = token(userId);
         var response = fetch(organization, "/api/v1/organizations/" + organizationId + "/members",
@@ -101,11 +117,21 @@ public class PublicationAccessClient {
     }
 
     private <T> T fetch(BearerClient client, String path, String token, Class<T> type) {
-        return client.get(path, token, type, status -> rejection(client, status), PublicationAccessClient::unavailable);
+        String dependency = client == identity ? "identity" : client == organization ? "organization" : "device";
+        long start = System.nanoTime();
+        try {
+            return client.get(path, token, type, status -> rejection(client, status), PublicationAccessClient::unavailable);
+        } catch (PublicationApiException failure) {
+            if (failure.getStatus().value() == 503) com.reboot.publication.CategorySignals.record("dependency", "error", dependency);
+            throw failure;
+        } finally {
+            io.micrometer.core.instrument.Metrics.timer("reboot.verification.latency", "dependency", dependency)
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+        }
     }
 
     private PublicationApiException rejection(BearerClient client, int status) {
-        if (status == 401 || (client == identity && (status == 403 || status == 404))) {
+        if (status == 401) {
             return new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
         }
         if (client == device && status == 404) {
@@ -118,12 +144,14 @@ public class PublicationAccessClient {
     }
 
     private static PublicationApiException unavailable() {
+        com.reboot.publication.CategorySignals.record("verification", "error", "unavailable");
         return new PublicationApiException(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE",
                 "Access could not be verified.");
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Profile(UUID id, String email, String status, List<String> roles) {}
+    public record Profile(UUID id, String email, String status, List<String> roles,
+                          String classificationStatus, String accountCategory) {}
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ProfileEnvelope(Profile data) {}
     @JsonIgnoreProperties(ignoreUnknown = true)

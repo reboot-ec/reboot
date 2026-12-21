@@ -42,6 +42,11 @@ class OrganizationApiIntegrationTest {
 
     private static final String TEST_SECRET = "test-only-signing-key-not-for-production-2026";
 
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.reboot.organization.service.IdentityProfileClient profiles;
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.reboot.organization.service.InvitationVerifier verifier;
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -201,6 +206,38 @@ class OrganizationApiIntegrationTest {
                 .andExpect(content().string(containsString("\"status\":\"ACTIVE\"")));
     }
 
+    @Test
+    @Tag("functional")
+    void onlyEligibleRecipientCanAcceptOnce() throws Exception {
+        String owner = token(UUID.randomUUID());
+        UUID recipientId = UUID.randomUUID();
+        String recipient = token(recipientId);
+        var created = mockMvc.perform(post("/api/v1/organizations")
+                        .header("Authorization", bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Invitation acceptance","organizationType":"NGO"}
+                                """))
+                .andExpect(status().isCreated()).andReturn();
+        String organization = objectMapper.readTree(created.getResponse().getContentAsString()).at("/data/id").asText();
+        String invitation = invite(organization, owner, recipientId);
+        String path = "/api/v1/organizations/" + organization + "/members/" + invitation + "/accept";
+        mockMvc.perform(post(path).header("Authorization", bearer(owner))).andExpect(status().isForbidden());
+        org.mockito.Mockito.doThrow(new com.reboot.organization.exception.ApiException(
+                        org.springframework.http.HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is forbidden."))
+                .doNothing().when(verifier).requireEligible(recipientId);
+        mockMvc.perform(post(path).header("Authorization", bearer(recipient))).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/organizations/invitations/mine").header("Authorization", bearer(recipient)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(invitation))
+                .andExpect(jsonPath("$.data[0].status").value("PENDING"));
+        mockMvc.perform(post(path).header("Authorization", bearer(recipient)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+        mockMvc.perform(post(path).header("Authorization", bearer(recipient))).andExpect(status().isForbidden());
+        org.mockito.Mockito.verify(verifier, org.mockito.Mockito.times(3)).requireEligible(recipientId);
+    }
+
     private String invite(String organizationId, String ownerToken, UUID userId) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/organizations/{organizationId}/members", organizationId)
                         .header("Authorization", bearer(ownerToken))
@@ -230,7 +267,11 @@ class OrganizationApiIntegrationTest {
     }
 
     private String token(UUID userId) {
-        return tokenBuilder(userId).expiration(java.util.Date.from(java.time.Instant.now().plusSeconds(300))).compact();
+        String value = tokenBuilder(userId).expiration(java.util.Date.from(java.time.Instant.now().plusSeconds(300))).compact();
+        org.mockito.Mockito.when(profiles.resolve(value)).thenReturn(
+                new com.reboot.organization.service.IdentityProfileClient.IdentityProfile(userId, "test@example.test",
+                        "ACTIVE", List.of(), "VERIFIED", "ORGANIZATIONAL"));
+        return value;
     }
 
     private io.jsonwebtoken.JwtBuilder tokenBuilder(UUID userId) {

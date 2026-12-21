@@ -39,10 +39,26 @@ public class DeviceAccessClient {
                 || profile.roles().stream().anyMatch(role -> role == null || role.isBlank())) {
             throw unavailable();
         }
-        if (!"ACTIVE".equals(profile.status())) {
-            throw new DeviceApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
+        if (!"ACTIVE".equals(profile.status()) || "PENDING".equals(profile.classificationStatus())
+                || "CONFLICT".equals(profile.classificationStatus())) {
+            com.reboot.device.CategorySignals.record("profile", "deny",
+                    "CONFLICT".equals(profile.classificationStatus()) ? "conflict" : "unclassified_or_inactive");
+            throw forbidden();
+        }
+        if (!"VERIFIED".equals(profile.classificationStatus())
+                || !("INDIVIDUAL".equals(profile.accountCategory()) || "ORGANIZATIONAL".equals(profile.accountCategory()))) {
+            throw unavailable();
         }
         return profile;
+    }
+
+    public void requireScope(UUID actor, UUID organizationId) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        String expected = organizationId == null ? "INDIVIDUAL" : "ORGANIZATIONAL";
+        boolean allowed = auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof DevicePrincipal principal
+                && principal.userId().equals(actor) && expected.equals(principal.accountCategory());
+        com.reboot.device.CategorySignals.record("scope", allowed ? "allow" : "deny", expected);
+        if (!allowed) throw forbidden();
     }
 
     public void requireMembership(UUID organizationId, UUID userId, boolean write) {
@@ -72,11 +88,22 @@ public class DeviceAccessClient {
     }
 
     private <T> T fetch(BearerClient client, String path, String token, Class<T> type) {
-        return client.get(path, token, type, status -> rejection(client, status), DeviceAccessClient::unavailable);
+        String dependency = client == identity ? "identity" : client == organization ? "organization" : "device";
+        long start = System.nanoTime();
+        try {
+            return client.get(path, token, type, status -> rejection(client, status), DeviceAccessClient::unavailable);
+        } catch (DeviceApiException failure) {
+            if (failure.getStatus().value() == 503) com.reboot.device.CategorySignals.record("dependency", "error", dependency);
+            throw failure;
+        } finally {
+            io.micrometer.core.instrument.Metrics.timer("reboot.verification.latency", "dependency", dependency)
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+        }
     }
 
     private DeviceApiException rejection(BearerClient client, int status) {
-        if (client == identity && (status == 401 || status == 403 || status == 404)) {
+        if (client == identity && status == 403) return forbidden();
+        if (client == identity && status == 401) {
             return new DeviceApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
         }
         if (client == organization && (status == 403 || status == 404)) {
@@ -86,12 +113,14 @@ public class DeviceAccessClient {
     }
 
     private static DeviceApiException unavailable() {
+        com.reboot.device.CategorySignals.record("verification", "error", "unavailable");
         return new DeviceApiException(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE",
                 "Access could not be verified.");
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Profile(UUID id, String email, String status, List<String> roles) {}
+    public record Profile(UUID id, String email, String status, List<String> roles,
+                          String classificationStatus, String accountCategory) {}
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ProfileEnvelope(Profile data) {}
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { User as Profile } from '@reboot/shared-types';
 import type { UserManager } from 'oidc-client-ts';
 import { Button } from '../components/atoms/Button';
@@ -11,7 +11,7 @@ import { IdentityFrame, IdentityProgress } from '../components/templates/Identit
 import { AccountProvider, useAuth } from '../context/AuthContext';
 import type { api } from '../context/api';
 import { identityProfile, oidcRequest } from '../context/identityOidc';
-import { getProfileIntent, saveProfileIntent } from '../context/profileIntent';
+import { getProfileType } from '../context/profileIntent';
 import type { ProfileIntent } from '../context/profileIntent';
 import { useApiQuery } from '../hooks/useApiQuery';
 import { OrganizationsPage } from './OrganizationsPage';
@@ -25,7 +25,21 @@ import { DevicesPage } from './devices/DevicesPage';
 import { MyPublications, publicPublicationRoutes } from './publications/Catalog';
 import { Management } from './publications/Management';
 
+function ScopeGuard() {
+  const { pathname } = useLocation();
+  const { profileType, organizationPending, organizationError, refreshOrganization } = useAuth();
+  if (!profileType) return <AccountDestination />;
+  if (organizationPending) return <Spinner />;
+  if (organizationError) return <><ErrorBanner error={organizationError} /><Button onClick={refreshOrganization}>Retry</Button></>;
+  const organizationalRoute = /^\/organizations\//i.test(pathname);
+  if (organizationalRoute !== (profileType === 'ORG_REPRESENTATIVE')) {
+    return <Navigate replace to={profileType === 'CITIZEN' ? '/dashboard' : '/organizations/mine'} />;
+  }
+  return <Outlet />;
+}
+
 export const organizationRoutes = <>
+  <Route element={<ScopeGuard />}>
   <Route path="/publications/mine" element={<MyPublications />} />
   <Route path="/publications/new" element={<Management />} />
   {['/publications/mine', '/organizations/:organizationId/publications'].map(base =>
@@ -36,6 +50,7 @@ export const organizationRoutes = <>
   <Route path="/organizations/:organizationId/publications/new" element={<Management />} />
   <Route path="/devices" element={<DevicesPage />} />
   <Route path="/organizations/:organizationId/devices" element={<DevicesPage />} />
+  </Route>
   <Route path="/org-dashboard" element={<OrganizationDashboardPage />} />
   <Route path="/organizations" element={<OrganizationsPage />} />
   <Route path="/organizations/new" element={<CreateOrganizationPage />} />
@@ -49,7 +64,8 @@ export function OidcOrganizationArea({ manager, signOut, renderProfile }: {
   renderProfile: (profile: Profile, onSaved: (profile: Profile) => void) => ReactNode;
 }) {
   const navigate = useNavigate();
-  const [chosenIntent, setChosenIntent] = useState<ProfileIntent | null>(null);
+  const [selectionError, setSelectionError] = useState<unknown>();
+  const [selecting, setSelecting] = useState(false);
   const getAccount = useCallback(async () => {
     const current = await manager.getUser();
     if (!current || current.expired) throw new Error('Sign in again to continue.');
@@ -68,12 +84,32 @@ export function OidcOrganizationArea({ manager, signOut, renderProfile }: {
   </main>;
 
   const account = profile.data;
-  const intent = chosenIntent ?? getProfileIntent(account.id);
-  return <AccountProvider discoverMembership session={{
+  const profileType = getProfileType(account);
+  const eligible = account.status === 'ACTIVE' && account.authProvider === 'OIDC' &&
+    account.classificationStatus === 'PENDING' && account.accountCategory === null && account.firstSelectionEligible === true;
+  async function choose(intent: ProfileIntent) {
+    if (!eligible || selecting) return;
+    setSelecting(true);
+    setSelectionError(undefined);
+    try {
+      const current = await getAccount();
+      const selected = await oidcRequest<Profile>(current, '/api/v1/me/account-category', {
+        method: 'POST', json: { accountCategory: intent === 'citizen' ? 'INDIVIDUAL' : 'ORGANIZATIONAL' },
+      });
+      if (selected?.data.id !== account.id) throw new Error('Account verification failed.');
+      profile.reload();
+      navigate('/login', { replace: true });
+    } catch (failure) {
+      setSelectionError(failure);
+    } finally {
+      setSelecting(false);
+    }
+  }
+  return <AccountProvider session={{
     user: account,
     loading: false,
     sessionError: null,
-    profileType: intent === 'representative' ? 'ORG_REPRESENTATIVE' : intent === 'citizen' ? 'CITIZEN' : null,
+    profileType,
     profilePath: '/profile',
     request,
     login: async () => { throw new Error('Sign in through Keycloak.'); },
@@ -81,11 +117,10 @@ export function OidcOrganizationArea({ manager, signOut, renderProfile }: {
   }}>
     <Routes>
       <Route path="/login" element={<AccountDestination />} />
-      <Route path="/choose-profile" element={<AccountDestination choose={intent => {
-        saveProfileIntent(account.id, intent);
-        setChosenIntent(intent);
-        navigate('/login', { replace: true });
-      }} />} />
+      <Route path="/choose-profile" element={eligible ? <>
+        {selectionError != null && <><ErrorBanner error={selectionError} /><Button onClick={profile.reload}>Retry</Button></>}
+        {selecting ? <Spinner /> : <AccountDestination choose={choose} />}
+      </> : <AccountDestination />} />
       <Route path="/profile" element={renderProfile(account, next => profile.updateData(() => next))} />
       <Route element={<DashboardLayout />}>
         <Route path="/dashboard" element={<IndividualDashboard />} />
@@ -105,7 +140,7 @@ function IndividualDashboard() {
 }
 
 function AccountDestination({ choose }: { choose?: (intent: ProfileIntent) => void }) {
-  const { organizationPending, organizationError, organizationId, organizationStatus, profileType,
+  const { user, organizationPending, organizationError, organizationId, organizationStatus, profileType,
     refreshOrganization } = useAuth();
 
   if (organizationPending) return <IdentityProgress message="Preparing your workspace…" />;
@@ -118,7 +153,9 @@ function AccountDestination({ choose }: { choose?: (intent: ProfileIntent) => vo
   if (!choose) {
     if (profileType === 'ORG_REPRESENTATIVE') return <Navigate replace to="/organizations/new" />;
     if (profileType === 'CITIZEN') return <Navigate replace to="/dashboard" />;
-    return <Navigate replace to="/choose-profile" />;
+    if (user?.authProvider === 'OIDC' && user.status === 'ACTIVE' && user.classificationStatus === 'PENDING'
+        && user.accountCategory === null && user.firstSelectionEligible === true) return <Navigate replace to="/choose-profile" />;
+    return <p role="alert">Your account requires review. Contact support to verify your account type.</p>;
   }
 
   return <IdentityFrame><section className="card auth-card">

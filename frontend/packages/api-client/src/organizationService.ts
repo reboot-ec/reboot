@@ -44,6 +44,13 @@ export function organizationService({ request }: Pick<ReturnType<typeof createAp
     create(json: OrganizationInput) {
       return data(request<Organization>(base, { method: 'POST', json }));
     },
+    invitations(signal?: AbortSignal) {
+      return data(request<OrganizationMembership[]>(base + '/invitations/mine', { signal }));
+    },
+    accept({ organizationId, id }: OrganizationMembership) {
+      return data(request<OrganizationMembership>(members(organizationId) + '/' + encodeURIComponent(id) + '/accept',
+        { method: 'POST' }));
+    },
     listMine(page = 0, pageSize = 20, signal?: AbortSignal) {
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       return data(request<OrganizationPage>(`${base}/mine?${params}`, { signal }));
