@@ -36,6 +36,9 @@ for line in "${service_list[@]}"; do
     trap 'echo "::error::$SERVICE ($CATEGORY) failed during $stage (line $LINENO)."' ERR
     export SERVICE MODULE POSTGRES_PORT KAFKA
 
+    if [[ "$CATEGORY" == Integration && "$SERVICE" == identity ]]; then
+      POSTGRES_PORT=5432
+    fi
     if [[ "$CATEGORY" == Integration && -n "$POSTGRES_PORT" ]]; then
       prefix=${SERVICE^^}
       password=$(openssl rand -hex 32)
@@ -48,8 +51,15 @@ for line in "${service_list[@]}"; do
       export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$POSTGRES_PORT/${SERVICE}_db?sslmode=disable"
       export REBOOT_RESOURCE_PREFIX="ci-$SERVICE-${CATEGORY,,}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
       compose=(docker compose -p "$REBOOT_RESOURCE_PREFIX"
-        --env-file .env.example -f infrastructure/docker/compose.yml
-        -f "infrastructure/docker/compose.$SERVICE.yml")
+        --env-file .env.example -f infrastructure/docker/compose.yml)
+      if [[ "$SERVICE" == identity ]]; then
+        # The base stack already defines identity-db. Publish only on the runner loopback.
+        override="$RUNNER_TEMP/$REBOOT_RESOURCE_PREFIX.yml"
+        printf 'services:\n  identity-db:\n    ports: ["127.0.0.1:%s:5432"]\n' "$POSTGRES_PORT" > "$override"
+        compose+=(-f "$override")
+      else
+        compose+=(-f "infrastructure/docker/compose.$SERVICE.yml")
+      fi
 
       "${compose[@]}" config --quiet
       cleanup_docker() {
@@ -114,7 +124,7 @@ for line in "${service_list[@]}"; do
           *) goals=(test '-Dtest=*ControllerSecurityTest') ;;
         esac ;;
       Integration)
-        if [[ -n "$POSTGRES_PORT" ]]; then
+        if [[ -n "$POSTGRES_PORT" && "$SERVICE" != identity ]]; then
           goals=(test-compile failsafe:integration-test failsafe:verify)
         else
           goals=(test '-Dtest=*IntegrationTest' -DexcludedGroups=functional)

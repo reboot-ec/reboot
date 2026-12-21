@@ -84,6 +84,14 @@ resource "aws_apigatewayv2_route" "keycloak" {
   target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
 }
 
+resource "aws_apigatewayv2_route" "account_category" {
+  count = contains(keys(var.service_routes), "identity") ? 1 : 0
+
+  api_id    = aws_apigatewayv2_api.http.id
+  route_key = "POST /api/v1/me/account-category"
+  target    = "integrations/${aws_apigatewayv2_integration.alb.id}"
+}
+
 resource "aws_apigatewayv2_route" "service_root" {
   for_each = var.service_routes
 

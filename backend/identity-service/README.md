@@ -1,5 +1,34 @@
 # Identity Service
 
+## REBOOT-89 · Operación restringida
+
+Solo el operador autorizado de Identity debe ejecutar el lote en un proceso aislado, con acceso a la base de Identity ya migrada y al manifiesto aprobado de solo lectura. Limita los permisos de ejecución y de lectura del archivo al operador. El campo `reviewer` documenta la revisión y no concede acceso.
+
+Configura el entorno habitual de Identity y `SPRING_PROFILES_ACTIVE=classification-review`. Usa un arreglo JSON con una decisión por ID. Para marcar conflicto usa `expected=PENDING`, `outcome=CONFLICT` y `category=null`. Para verificar acepta origen `PENDING` o `CONFLICT` y categoría `INDIVIDUAL` u `ORGANIZATIONAL`. Usa una referencia nueva por decisión. Omite cuentas sin evidencia.
+
+```json
+[{"id":"00000000-0000-4000-8000-000000000001","expected":"PENDING","outcome":"VERIFIED","category":"INDIVIDUAL","reviewer":"reviewer-1","evidence":"case-1"}]
+```
+
+```sh
+java -jar "$IDENTITY_JAR" --manifest="$MANIFEST"
+java -jar "$IDENTITY_JAR" --manifest="$MANIFEST" --apply
+```
+
+Ejecuta primero la vista previa y coteja los totales. Aplica solo el mismo archivo aprobado. Cada cuenta tiene su propia transacción. Ante `INVALID`, `STALE` o `ERROR`, revisa los resultados antes de reintentar. Las decisiones idénticas devuelven `REPLAY`. Retira el perfil al terminar.
+
+### Verificación de invitaciones
+
+En QA usa [el realm de Keycloak](../../infrastructure/docker/keycloak/qa-realm.json). En un realm persistido configura el cliente confidencial `reboot-organization-invitations` y su cuenta de servicio siguiendo el JSON. Asigna el scope opcional `invitation:verify` solo a ese cliente. Comprueba con un token de 120 s el sujeto de servicio, `azp`, scope y audiencia. Guarda el secreto generado en Secrets Manager.
+
+Usa los mapas `environment` y `secrets` de `service_overrides` en ECS. En `secrets` referencia únicamente el ARN del secreto.
+
+- Ambos servicios requieren `INVITATION_ISSUER` (URL HTTPS del realm) e `INVITATION_CLIENT_ID=reboot-organization-invitations`.
+- Identity requiere `INVITATION_JWKS_URI` (URL HTTPS del realm seguida de `/protocol/openid-connect/certs`), `INVITATION_AUDIENCE=reboot-identity` e `INVITATION_SUBJECT` (valor exacto de `sub`).
+- Solo Organization recibe `INVITATION_CLIENT_SECRET` mediante inyección de secretos. Antes de habilitarlo, `ORGANIZATION_IDENTITY_BASE_URL` debe ofrecer HTTPS privado de confianza y permitir a Organization enviar `POST /api/v1/internal/invitation-eligibility`. El ALB HTTP actual no cumple este requisito. Mantén la ruta fuera de API Gateway y las operaciones dependientes en 503 hasta disponer de conectividad y credenciales.
+
+En CI, Backend Integration Tests inicia PostgreSQL para Identity y ejecuta la migración V8 → V9. La prueba se omite sin las variables de la base efímera del runner.
+
 Servicio REST de perfiles, roles y autenticación de REBOOT. Persiste en IdentityDB (PostgreSQL). El modo OIDC usa cuentas propias de Keycloak. El modo local permite la transición de los clientes existentes.
 
 ## Runtime y health checks

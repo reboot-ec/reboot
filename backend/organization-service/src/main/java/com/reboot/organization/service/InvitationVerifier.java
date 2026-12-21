@@ -61,7 +61,10 @@ public class InvitationVerifier {
             if (!result.path("eligible").isBoolean() || result.size() != 1) throw new IllegalStateException();
             eligible = result.get("eligible").booleanValue();
         } catch (RuntimeException failure) {
-            CategorySignals.record("invitation", "error", "workload_verification");
+            Throwable cause = org.springframework.core.NestedExceptionUtils.getMostSpecificCause(failure);
+            boolean timeout = cause instanceof java.net.http.HttpTimeoutException
+                    || cause instanceof java.net.SocketTimeoutException;
+            CategorySignals.record("invitation", "error", timeout ? "timeout" : "workload_verification");
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IDENTITY_UNAVAILABLE", "Verification unavailable.");
         } finally {
             io.micrometer.core.instrument.Metrics.timer("reboot.verification.latency", "dependency", "invitation")

@@ -107,7 +107,10 @@ resource "aws_lb_listener_rule" "service" {
 
   condition {
     path_pattern {
-      values = [each.value.path_prefix, "${trimsuffix(each.value.path_prefix, "/")}/*"]
+      values = concat(
+        [each.value.path_prefix, "${trimsuffix(each.value.path_prefix, "/")}/*"],
+        each.key == "identity" ? ["/api/v1/me/account-category"] : []
+      )
     }
   }
 
