@@ -24,5 +24,11 @@
     "module": "backend/publication-service", "port": 8084, "requires": ["identity", "organization", "device"],
     "postgresPort": 5435, "kafka": true,
     "integration": ["PublicationPersistenceIT", "PublicationMessagingIT"]
+  },
+  "repair": {
+    "coordinates": "com.reboot:repair-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/repairs", "health": "/actuator/health", "priority": 50,
+    "module": "backend/repair-service", "port": 8085, "requires": ["identity", "organization", "device"],
+    "integration": ["RepairServiceIntegrationTest"]
   }
 }
