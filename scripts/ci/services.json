@@ -29,6 +29,7 @@
     "coordinates": "com.reboot:repair-service:1.0.0-SNAPSHOT",
     "route": "/api/v1/repairs", "health": "/actuator/health", "priority": 50,
     "module": "backend/repair-service", "port": 8085, "requires": ["identity", "organization", "device"],
-    "integration": ["RepairServiceIntegrationTest"]
+    "postgresPort": 5436, "kafka": true,
+    "integration": ["RepairServiceIT", "RepairPersistenceIT"]
   }
 }
