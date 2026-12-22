@@ -81,6 +81,21 @@ service_overrides = {
     priority          = 40
     health_check_path = "/actuator/health"
   }
+  repair = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "repair-service"
+    port              = 8085
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 1
+    image_tag         = "qa"
+    path_prefix       = "/api/v1/repairs"
+    priority          = 50
+    health_check_path = "/actuator/health"
+  }
 }
 
 additional_database_configs = {
@@ -93,6 +108,11 @@ additional_database_configs = {
     database_name        = "publication_db"
     master_username      = "pub_admin"
     application_username = "publication_user"
+  }
+  repair = {
+    database_name        = "repair_db"
+    master_username      = "repair_admin"
+    application_username = "repair_user"
   }
 }
 
