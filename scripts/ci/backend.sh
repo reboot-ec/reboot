@@ -111,6 +111,12 @@ EOF
         timeout 30s bash -c 'until (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null; do sleep 1; done'
         topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
         required=(device.registered.v1)
+        if [[ "$SERVICE" == repair ]]; then
+          "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+            --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
+          topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
+          required+=(repair.status-changed.v1)
+        fi
         mapfile -t extra < infrastructure/terraform/modules/kafka/extra-topics.txt
         required+=("${extra[@]}")
         for topic in "${required[@]}"; do

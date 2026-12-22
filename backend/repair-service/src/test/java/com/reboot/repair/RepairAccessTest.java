@@ -18,6 +18,15 @@ class RepairAccessTest {
     private final RepairAccess access = new RepairAccess(owner, shop);
     private final Actor requester = new Actor(owner, "INDIVIDUAL", "VERIFIED", null);
 
+    @ParameterizedTest
+    @EnumSource(Action.class)
+    void contradictoryEvidenceNeverGrantsScopeT15(Action action) {
+        denied(new Actor(owner,"INDIVIDUAL","VERIFIED",new Membership(shop,"OWNER")),action);
+        denied(new Actor(owner,"ORGANIZATIONAL","VERIFIED",null),action);
+        denied(new Actor(owner,"ORGANIZATIONAL","PENDING",new Membership(shop,"ADMIN")),action);
+        denied(new Actor(owner,"ORGANIZATIONAL","CONFLICT",new Membership(shop,"ADMIN")),action);
+    }
+
     @ParameterizedTest(name = "T02 - personal owner may {0}")
     @EnumSource(value = Action.class, names = {"CREATE", "READ", "ACCEPT", "CANCEL"})
     void personalOwner(Action action) {

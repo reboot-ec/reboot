@@ -190,11 +190,13 @@ def local_jobs(result, paths, profile):
     for path in paths or ():
         if path.startswith("tests/load/") and path.endswith(".js"):
             services.add("device" if path.startswith("tests/load/device-") else
+                         "repair" if path.startswith("tests/load/repair-") else
                          "publication" if path.startswith("tests/load/publication-") else "identity")
     for flow, owners, profiles in (
         ("identity-organization", {"identity", "organization"}, ("smoke", "load", "stress")),
         ("device", {"device"}, ("smoke", "baseline", "load", "stress", "spike")),
         ("publication", {"publication"}, ("smoke", "baseline", "load", "stress", "spike")),
+        ("repair", {"repair"}, ("smoke", "baseline", "load", "stress", "spike")),
     ):
         if owners & services:
             for name in profiles:

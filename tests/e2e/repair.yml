@@ -1,0 +1,25 @@
+x-issuer: &issuer
+  extra_hosts:
+    - "issuer.test:${BRIDGE_IP}"
+  volumes:
+    - ${RUNNER_TEMP}/trust.jks:/app/trust.jks:ro
+
+x-auth: &auth
+  JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/trust.jks -Djavax.net.ssl.trustStoreType=JKS
+  INVITATION_ISSUER: https://issuer.test:9443
+  INVITATION_CLIENT_ID: organization
+
+services:
+  identity-service:
+    <<: *issuer
+    environment:
+      <<: *auth
+      INVITATION_JWKS_URI: https://issuer.test:9443/jwks
+      INVITATION_AUDIENCE: reboot-identity
+      INVITATION_SUBJECT: organization
+  organization-service:
+    <<: *issuer
+    environment:
+      <<: *auth
+      INVITATION_IDENTITY_BASE_URL: https://issuer.test:9443
+      INVITATION_CLIENT_SECRET: ${INVITATION_CLIENT_SECRET:?Missing isolated invitation secret}

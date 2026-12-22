@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       local_profile:
-        description: Local k6 profile (baseline and spike apply only to Device and Publication)
+        description: Local k6 profile (baseline and spike apply to Device, Publication and Repair)
         type: choice
         options: [smoke, baseline, load, stress, spike, all]
         default: smoke
@@ -146,7 +146,7 @@ jobs:
           overwrite: true
 
   e2e-tests:
-    name: "${{ matrix.suite == 'backend' && 'Backend — E2E Tests' || matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' || format('Backend — Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}"
+    name: "${{ matrix.suite == 'backend' && 'Backend E2E Tests' || matrix.suite == 'playwright' && 'Frontend - End-to-End Tests (Playwright)' || format('Backend Load Tests ({0}, k6 {1}, local)', matrix.flow, matrix.profile) }}"
     needs: [changes, local-jars]
     if: >-
       !cancelled() && needs.local-jars.result == 'success' &&
@@ -219,18 +219,61 @@ jobs:
           PUBLICATION_DB_ADMIN_PASSWORD=$publication_admin_password
           JWT_SECRET=$jwt_secret
           EOF
+      - name: Prepare isolated Repair credentials and HTTPS issuer
+        if: matrix.suite == 'backend' || matrix.flow == 'repair'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          issuer="$PWD/tests/e2e/workload_issuer.py"
+          cd "$RUNNER_TEMP"
+          export BRIDGE_IP=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          for key in REPAIR_DB_PASSWORD REPAIR_DB_ADMIN_PASSWORD REPAIR_CURSOR_SECRET RESERVATION_CLIENT_SECRET INVITATION_CLIENT_SECRET; do
+            value=$(openssl rand -hex 32)
+            echo "::add-mask::$value"
+            export "$key=$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
+          openssl genrsa -out sign.pem 2048
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=issuer.test \
+            -addext 'subjectAltName=DNS:issuer.test,IP:127.0.0.1' -keyout tls.pem -out issuer.crt
+          keytool -importcert -noprompt -file issuer.crt -keystore trust.jks -storetype JKS -storepass:env REPAIR_CURSOR_SECRET
+          chmod 644 trust.jks
+          nohup python "$issuer" >issuer.log 2>&1 &
+          echo "$!" > issuer-service.pid
+          curl --cacert issuer.crt --retry 10 --retry-connrefused --retry-delay 1 -fsS https://127.0.0.1:9443/jwks >/dev/null
+          cat >> "$GITHUB_ENV" <<EOF
+          BRIDGE_IP=$BRIDGE_IP
+          COMPOSE_FILE=$COMPOSE_FILE:infrastructure/docker/compose.repair.yml:tests/e2e/repair.yml
+          E2E_REPAIR=true
+          E2E_INVITATION_WORKLOAD=true
+          RESERVATION_ISSUER=https://127.0.0.1:9443
+          RESERVATION_JWKS_URI=https://127.0.0.1:9443/jwks
+          RESERVATION_TOKEN_URL=https://127.0.0.1:9443/token
+          RESERVATION_SUBJECT=repair
+          RESERVATION_CLIENT_ID=repair
+          RESERVATION_AUDIENCE=reboot-device
+          EOF
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
         run: |
           docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
           docker compose run --rm --no-deps kafka-topics
+          if [[ "${E2E_REPAIR:-}" == true ]]; then
+            docker compose up -d --no-build --wait --wait-timeout 120 repair-db
+            docker compose exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+              --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
+          fi
       - name: Start Device Service on the runner
         shell: bash
         run: |
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
           export SPRING_DATASOURCE_USERNAME=device_user
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
+          if [[ "${E2E_REPAIR:-}" == true ]]; then
+            export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
+          fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/device-service.pid"
@@ -246,10 +289,23 @@ jobs:
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
+      - name: Start Repair Service on the runner
+        if: matrix.suite == 'backend' || matrix.flow == 'repair'
+        shell: bash
+        run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5436/repair_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=repair_user SPRING_DATASOURCE_PASSWORD="$REPAIR_DB_PASSWORD"
+          export REPAIR_IDENTITY_BASE_URL=http://127.0.0.1:8081 REPAIR_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
+          export REPAIR_DEVICE_BASE_URL=http://127.0.0.1:8083 REPAIR_RELEASE_POLL_MS=300
+          nohup java -Djavax.net.ssl.trustStore="$RUNNER_TEMP/trust.jks" -Djavax.net.ssl.trustStoreType=JKS \
+            -jar e2e-jars/repair.jar > "$RUNNER_TEMP/repair-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/repair-service.pid"
       - name: Wait for all services to report healthy
         shell: bash
         run: |
-          for port in 8081 8082 8083 8084; do
+          ports=(8081 8082 8083 8084)
+          if [[ "${E2E_REPAIR:-}" == true ]]; then ports+=(8085); fi
+          for port in "${ports[@]}"; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
               "http://127.0.0.1:$port/actuator/health" | jq -e '.status == "UP"'
@@ -308,7 +364,10 @@ jobs:
         run: |
           set -euo pipefail
           script="$PROFILE.js"
-          if [[ "$FLOW" != identity-organization ]]; then
+          if [[ "$FLOW" == repair ]]; then
+            script=repair-load.js
+            export REPAIR_LOAD_PROFILE="$PROFILE"
+          elif [[ "$FLOW" != identity-organization ]]; then
             script="$FLOW-load.js"
             user="k6-$(openssl rand -hex 12)"
             password="$(openssl rand -hex 20)Aa1"
@@ -346,7 +405,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for service in device publication; do
+          for service in device publication repair; do
             log="$RUNNER_TEMP/$service-service.log"
             if [[ -f "$log" ]]; then tail -n 200 "$log"; fi
           done
@@ -357,7 +416,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for service in publication device; do
+          for service in repair publication device issuer; do
             pid="$RUNNER_TEMP/$service-service.pid"
             if [[ -f "$pid" ]]; then kill "$(cat "$pid")" || true; fi
           done
