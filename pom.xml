@@ -37,6 +37,7 @@
         <module>backend/organization-service</module>
         <module>backend/device-service</module>
         <module>backend/publication-service</module>
+        <module>backend/repair-service</module>
     </modules>
 
     <dependencyManagement>

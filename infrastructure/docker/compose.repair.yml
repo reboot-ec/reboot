@@ -1,0 +1,71 @@
+services:
+  repair-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${REPAIR_DB_NAME:-repair_db}
+      POSTGRES_PASSWORD: ${REPAIR_DB_ADMIN_PASSWORD:?Set REPAIR_DB_ADMIN_PASSWORD for local initialization}
+      REPAIR_DB_USER: ${REPAIR_DB_USER:-repair_user}
+      REPAIR_DB_PASSWORD: ${REPAIR_DB_PASSWORD:?Set REPAIR_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${REPAIR_DB_HOST_PORT:-5436}:5432"
+    volumes:
+      - repair_data:/var/lib/postgresql/data
+      - ./repair-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - repair-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$REPAIR_DB_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  repair-service:
+    build:
+      context: ../..
+      dockerfile: backend/repair-service/Dockerfile
+    environment:
+      SERVER_PORT: 8085
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-}
+      REPAIR_ALLOW_LOCAL_DOCKER_HTTP: "true"
+      REPAIR_IDENTITY_BASE_URL: ${REPAIR_IDENTITY_BASE_URL:-http://identity-service:8081}
+      REPAIR_ORGANIZATION_BASE_URL: ${REPAIR_ORGANIZATION_BASE_URL:-http://organization-service:8082}
+      REPAIR_DEVICE_BASE_URL: ${REPAIR_DEVICE_BASE_URL:-http://device-service:8083}
+      REPAIR_CURSOR_SECRET: ${REPAIR_CURSOR_SECRET:-}
+      REPAIR_OIDC_ISSUER: ${REPAIR_OIDC_ISSUER:-}
+      REPAIR_OIDC_AUDIENCE: ${REPAIR_OIDC_AUDIENCE:-}
+      REPAIR_OIDC_PUBLIC_KEY: ${REPAIR_OIDC_PUBLIC_KEY:-}
+      RESERVATION_SUBJECT: ${RESERVATION_SUBJECT:-}
+      RESERVATION_CLIENT_ID: ${RESERVATION_CLIENT_ID:-}
+      RESERVATION_CLIENT_SECRET: ${RESERVATION_CLIENT_SECRET:-}
+      RESERVATION_TOKEN_URL: ${RESERVATION_TOKEN_URL:-}
+      REPAIR_OIDC_ENABLED: ${REPAIR_OIDC_ENABLED:-false}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://repair-db:5432/${REPAIR_DB_NAME:-repair_db}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${REPAIR_DB_USER:-repair_user}
+      SPRING_DATASOURCE_PASSWORD: ${REPAIR_DB_PASSWORD:?Set REPAIR_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${REPAIR_HOST_PORT:-8085}:8085"
+    networks:
+      - repair-network
+      - kafka-host
+      - services-network
+    depends_on:
+      repair-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8085/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  repair_data:
+
+networks:
+  repair-network:
+    # Docker Desktop needs a bridge that can publish the loopback ports.
+    driver: bridge
