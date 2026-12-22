@@ -43,11 +43,41 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {"keys": [{"kid": "e2e", "alg": "RS256", "kty": "RSA", "use": "sig",
                                    "n": modulus, "e": "AQAB"}]})
 
+    def read_body(self):
+        # Spring's JDK client streams the eligibility JSON without a known length.
+        encoding = self.headers.get("Transfer-Encoding", "").lower()
+        if not encoding:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 4096:
+                raise ValueError
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError
+            return body
+        if encoding != "chunked" or "Content-Length" in self.headers:
+            raise ValueError
+        body = bytearray()
+        while True:
+            line = self.rfile.readline(128)
+            if not line.endswith(b"\r\n"):
+                raise ValueError
+            size = int(line.partition(b";")[0], 16)
+            if not 0 <= size <= 4096 - len(body):
+                raise ValueError
+            chunk = self.rfile.read(size)
+            if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                raise ValueError
+            if size == 0:
+                if not body:
+                    raise ValueError
+                return bytes(body)
+            body.extend(chunk)
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        if not 0 < length <= 4096:
+        try:
+            body = self.read_body()
+        except ValueError:
             return self.reply(400, {})
-        body = self.rfile.read(length)
         if self.path == "/api/v1/internal/invitation-eligibility":
             conn = http.client.HTTPConnection("127.0.0.1", 8081, timeout=2)
             try:
