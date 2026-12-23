@@ -1,5 +1,13 @@
 # Device Service
 
+## Donación · REBOOT-91
+
+Las rutas privadas `/api/v1/internal/devices/{id}/donation-eligibility` y `/api/v1/internal/devices/{id}/reservations/{reservationId}` con su subruta `/transfers/{transferId}` requieren JWT RS256 de workload. Mantener `donation.enabled=false` hasta verificar HTTPS privado, exclusión de API Gateway, credenciales y migraciones. No publicar estas rutas en Swagger público. Usar azp `reboot-donation-service`, sub de servicio propio, audiencia exacta, iat, exp y vigencia máxima de cinco minutos.
+
+Flyway V5 añade revisión de titularidad desde 1, consentimiento y evidencia de transferencia. Conservar `reservation.issuer`, `reservation.jwks-uri`, `reservation.audience` y las credenciales de Repair. Definir `reservation.donation.subject` y `reservation.publication.subject` distintos. Donation usa `device:eligibility:donation`, `device:reserve:donation` y `device:transfer:donation`. Publication solo puede leer elegibilidad con azp `reboot-publication-service`. Para adquirir y transferir por primera vez enviar `X-Requester-Authorization` con Bearer del donante o representante receptor respectivamente. Reintentar con los mismos identificadores tras consultar la prueba. No liberar COMPLETED.
+
+Consultar los parámetros, respuestas, métricas y recuperación en `reboot-documentation/microservices/device-service/donation-contracts.md`.
+
 ## Reservas internas de equipos
 
 Flyway V4 conserva las identidades sin caducidad. El índice parcial permite una reserva activa por equipo.

@@ -83,7 +83,38 @@ public class PublicationAccessClient {
         return state;
     }
 
-    public record DeviceState(UUID id, String status, String condition, Long version) {}
+    @Value("${donation.device-token-file:}")
+    private String tokenFile;
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record Snapshot(UUID deviceId, UUID ownerUserId, UUID ownerOrganizationId,
+                            Long ownershipRevision, String status, Boolean reserved) {}
+    private record SnapshotResponse(Snapshot data) {}
+
+    public void verifyDonation(UUID deviceId, UUID donor, long revision, UUID reservation, UUID attempt) {
+        String path = "/api/v1/internal/devices/" + deviceId + "/donation-eligibility";
+        if (reservation != null) path += "?reservationId=" + reservation + "&operationId=" + attempt;
+        String workload;
+        try {
+            if (tokenFile == null || tokenFile.isBlank()) throw unavailable();
+            workload = java.nio.file.Files.readString(java.nio.file.Path.of(tokenFile)).strip();
+            if (workload.isBlank() || workload.contains("\n") || workload.contains("\r")) throw unavailable();
+        } catch (java.io.IOException failure) {
+            throw unavailable();
+        }
+        Snapshot snapshot = fetch(device, path, workload, SnapshotResponse.class).data();
+        if (snapshot == null || !deviceId.equals(snapshot.deviceId()) || snapshot.ownershipRevision() == null
+                || snapshot.reserved() == null || snapshot.status() == null) throw unavailable();
+        if (revision != snapshot.ownershipRevision() || !donor.equals(snapshot.ownerUserId())
+                || snapshot.ownerOrganizationId() != null) {
+            throw new PublicationApiException(HttpStatus.CONFLICT, "OWNERSHIP_REVISION_CONFLICT", "Ownership changed.");
+        }
+        if (!"ACTIVE".equals(snapshot.status()) || snapshot.reserved() != (reservation != null)) {
+            throw new PublicationApiException(HttpStatus.CONFLICT, "DEVICE_INELIGIBLE", "Unexpected device availability.");
+        }
+    }
+
+    public record DeviceState(UUID id, String status, String condition, Long version, Long ownershipRevision) {}
     private record DeviceEnvelope(DeviceState data) {}
 
     public void requireScope(UUID actor, UUID organizationId) {
@@ -133,6 +164,9 @@ public class PublicationAccessClient {
     private PublicationApiException rejection(BearerClient client, int status) {
         if (status == 401) {
             return new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
+        }
+        if (client == device && status == 409) {
+            return new PublicationApiException(HttpStatus.CONFLICT, "DEVICE_INELIGIBLE", "Reservation mismatch.");
         }
         if (client == device && status == 404) {
             return new PublicationApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "Device not found.");

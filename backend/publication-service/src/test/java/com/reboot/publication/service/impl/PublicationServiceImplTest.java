@@ -142,9 +142,10 @@ class PublicationServiceImplTest {
         UUID publicationId = UUID.randomUUID();
         UUID deviceId = UUID.randomUUID();
         when(access.verifyDevice(deviceId, null, actorId)).thenReturn(
-                new com.reboot.publication.service.PublicationAccessClient.DeviceState(deviceId, "ACTIVE", "WORKING", 1L));
+                new com.reboot.publication.service.PublicationAccessClient.DeviceState(deviceId, "ACTIVE", "WORKING", 1L, 1L));
         when(observations.observe(deviceId, 1L, false, true)).thenReturn(true);
         Publication draft = new Publication(deviceId, actorId, null, PublicationType.SALE);
+        draft.bindRevision(1L);
         draft.setAiGenerated(true);
         ReflectionTestUtils.setField(draft, "id", publicationId);
         when(publications.findById(publicationId)).thenReturn(Optional.of(draft));
@@ -223,7 +224,7 @@ class PublicationServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(outbox);
         UUID device = UUID.randomUUID();
         when(access.verifyDevice(device, null, actorId)).thenReturn(
-                new com.reboot.publication.service.PublicationAccessClient.DeviceState(device, "ACTIVE", "WORKING", 1L));
+                new com.reboot.publication.service.PublicationAccessClient.DeviceState(device, "ACTIVE", "WORKING", 1L, 1L));
         when(observations.observe(device, 1L, false, true)).thenReturn(true);
         when(publications.saveAndFlush(draft)).thenReturn(draft);
         service.update(publicationId, actorId, new PublicationUpdateRequest(null, null, null, null, null, null, null, device));

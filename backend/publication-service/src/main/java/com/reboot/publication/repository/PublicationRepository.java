@@ -14,6 +14,12 @@ import java.util.UUID;
 
 public interface PublicationRepository extends JpaRepository<Publication, UUID> {
 
+    @Query(value = """
+            select exists(select 1 from donation_holds
+                where device_id=:device and ownership_revision=:revision and state='CLOSED')
+            """, nativeQuery = true)
+    boolean closedRevision(@Param("device") UUID device, @Param("revision") long revision);
+
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Publication p where p.deviceId = :id and p.status in :statuses")
     java.util.Optional<Publication> lockActive(@Param("id") UUID id,
@@ -22,6 +28,7 @@ public interface PublicationRepository extends JpaRepository<Publication, UUID> 
     @Query("""
             select p from Publication p
             where p.status = com.reboot.publication.model.PublicationStatus.PUBLISHED
+              and p.heldAttempt is null
               and (:type is null or p.publicationType = :type)
               and (:category is null or lower(p.category) like lower(concat('%', cast(:category as string), '%')))
               and (:location is null or lower(p.location) like lower(concat('%', cast(:location as string), '%')))

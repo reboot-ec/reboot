@@ -16,12 +16,18 @@ public interface ReservationRepository extends Repository<DeviceReservation, UUI
     @Query(value = """
             INSERT INTO device_reservations
             (reservation_id, device_id, purpose, operation_id, requester_id, service_subject,
-             state, created_at, acquired_at, closed_at)
-            VALUES (:id, :device, :purpose, :operation, :requester, :subject,
+             recipient_organization_id, ownership_revision, consent_at, state, created_at, acquired_at, closed_at)
+            VALUES (:id, :device, :purpose, :operation, :requester, :subject, :recipient, :revision,
+                    CASE WHEN :acquire AND :purpose = 'DONATION' THEN statement_timestamp() END,
                     CASE WHEN :acquire THEN 'ACTIVE' ELSE 'CANCELLED' END, statement_timestamp(),
                     CASE WHEN :acquire THEN statement_timestamp() END,
                     CASE WHEN NOT :acquire THEN statement_timestamp() END)
             ON CONFLICT DO NOTHING
             """, nativeQuery = true)
-    int insert(UUID id, UUID device, String purpose, UUID operation, UUID requester, String subject, boolean acquire);
+    int insert(UUID id, UUID device, String purpose, UUID operation, UUID requester, String subject, boolean acquire,
+               UUID recipient, Long revision);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from DeviceReservation r where r.reservationId = :id")
+    Optional<DeviceReservation> lock(UUID id);
 }

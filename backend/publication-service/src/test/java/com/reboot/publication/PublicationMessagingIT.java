@@ -87,7 +87,7 @@ class PublicationMessagingIT {
                 }
                 status = deviceStatus;
                 body = """
-                        {"id":"%s","version":4,"condition":"%s","status":"%s"}
+                        {"id":"%s","version":4,"ownershipRevision":1,"condition":"%s","status":"%s"}
                         """.formatted(path.split("/")[4], deviceCondition, deviceLifecycleStatus);
             } else {
                 status = 404;

@@ -51,7 +51,10 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"device.outbox.enabled=false", "device.jwt.secret=" + DeviceControllerIT.SECRET,
                 "reservation.issuer=https://issuer.test", "reservation.jwks-uri=https://issuer.test/keys",
-                "reservation.audience=reboot-device", "reservation.subject=repair-service", "reservation.client-id=repair"})
+                "reservation.audience=reboot-device", "reservation.subject=repair-service", "reservation.client-id=repair",
+                "reservation.donation.subject=donation-service", "donation.enabled=true",
+                "reservation.publication.subject=publication-service"})
+@org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
 class DeviceControllerIT {
 
     static final String SECRET = "device-controller-it-key-32-bytes";
@@ -59,6 +62,7 @@ class DeviceControllerIT {
     private static final UUID ORG = UUID.randomUUID();
     private static final UUID PERSONAL = UUID.randomUUID();
     private static final UUID ADMIN = UUID.randomUUID();
+    private static final UUID INSTITUTION_OWNER = UUID.randomUUID();
     private static final UUID MEMBER = UUID.randomUUID();
     private static final UUID REVOKED = UUID.randomUUID();
     private static final UUID OTHER_ORG = UUID.randomUUID();
@@ -294,8 +298,13 @@ class DeviceControllerIT {
 
     private ResponseEntity<JsonNode> workload(HttpMethod method, String path, UUID requester,
                                               String client, String scope) throws Exception {
-        var claims = new JWTClaimsSet.Builder().issuer("https://issuer.test").audience("reboot-device")
-                .subject("repair-service").claim("azp", client).claim("scope", scope)
+        return workload(method, path, requester, "reboot-device", "repair-service", client, scope);
+    }
+
+    private ResponseEntity<JsonNode> workload(HttpMethod method, String path, UUID requester,
+            String audience, String subject, String client, String scope) throws Exception {
+        var claims = new JWTClaimsSet.Builder().issuer("https://issuer.test").audience(audience)
+                .subject(subject).claim("azp", client).claim("scope", scope)
                 .issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(120))).build();
         var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("fixture").build(), claims);
         jwt.sign(new RSASSASigner(workloadKey));
@@ -447,10 +456,322 @@ class DeviceControllerIT {
         }
     }
 
+    // REBOOT-91. Keep the eligibility grant separate from both write grants.
+    private static final String RESERVE = "device:reserve:donation";
+    private static final String TRANSFER = "device:transfer:donation";
+
+    @org.springframework.boot.test.mock.mockito.SpyBean
+    private com.reboot.device.repository.DeviceHistoryRepository transferHistory;
+
+    private ResponseEntity<JsonNode> donation(HttpMethod method, String path, UUID actor) throws Exception {
+        String scope = path.contains("/transfers/") ? TRANSFER : RESERVE;
+        if (path.endsWith("/donation-eligibility")) scope = "device:eligibility:donation";
+        return workload(method, path, actor, "reboot-device", "donation-service", "reboot-donation-service", scope);
+    }
+
+    private JsonNode snapshot(UUID device) throws Exception {
+        var response = donation(HttpMethod.GET, "/api/v1/internal/devices/" + device + "/donation-eligibility", null);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var data = response.getBody().required("data");
+        assertThat(data.required("deviceId").asText()).isEqualTo(device.toString());
+        assertThat(data.required("ownershipRevision").isIntegralNumber()).isTrue();
+        assertThat(data.required("status").asText()).isEqualTo("ACTIVE");
+        assertThat(data.has("serialNumber")).isFalse();
+        return data;
+    }
+
+    private record Attempt(UUID device, UUID reservation, UUID operation, UUID recipient, long revision) {
+        String path() {
+            return "/api/v1/internal/devices/" + device + "/reservations/" + reservation
+                    + "?purpose=DONATION&operationId=" + operation + "&requesterId=" + PERSONAL
+                    + "&recipientOrganizationId=" + recipient + "&ownershipRevision=" + revision;
+        }
+
+        String transfer(UUID id) {
+            return path().replace("?", "/transfers/" + id + "?");
+        }
+    }
+
+    private Attempt attempt(UUID device) throws Exception {
+        var data = snapshot(device);
+        assertThat(data.required("ownerUserId").asText()).isEqualTo(PERSONAL.toString());
+        assertThat(data.path("ownerOrganizationId").asText(null)).isNull();
+        assertThat(data.required("reserved").booleanValue()).isFalse();
+        return new Attempt(device, UUID.randomUUID(), UUID.randomUUID(), ORG, data.get("ownershipRevision").asLong());
+    }
+
+    @Test
+    void donationRequiresDistinctWorkloadAndFreshIndividualOwner() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            String path = new Attempt(device, UUID.randomUUID(), UUID.randomUUID(), ORG, 1).path();
+            assertThat(http.exchange(path, HttpMethod.PUT, HttpEntity.EMPTY, String.class).getStatusCode().value())
+                    .isEqualTo(401);
+            assertThat(request(HttpMethod.PUT, path, PERSONAL, null).getStatusCode().value()).isIn(401, 403);
+            assertThat(repair(HttpMethod.PUT, path, PERSONAL).getStatusCode().value()).isEqualTo(403);
+            assertThat(donation(HttpMethod.PUT, reservation(device, PERSONAL), PERSONAL).getStatusCode().value())
+                    .isEqualTo(403);
+            assertThat(workload(HttpMethod.PUT, path, PERSONAL, "other", "donation-service", "reboot-donation-service", RESERVE)
+                    .getStatusCode().value()).isEqualTo(401);
+            assertThat(workload(HttpMethod.PUT, path, PERSONAL, "reboot-device", "repair-service", "reboot-donation-service", RESERVE)
+                    .getStatusCode().value()).isEqualTo(403);
+            assertThat(workload(HttpMethod.PUT, path, PERSONAL, "reboot-device", "donation-service", "repair", RESERVE)
+                    .getStatusCode().value()).isEqualTo(403);
+            assertThat(workload(HttpMethod.PUT, path, PERSONAL, "reboot-device", "donation-service", "reboot-donation-service", TRANSFER)
+                    .getStatusCode().value()).isEqualTo(403);
+            path = attempt(device).path();
+            assertThat(donation(HttpMethod.PUT, path, null).getStatusCode().value()).isEqualTo(401);
+            assertThat(donation(HttpMethod.PUT, path, ADMIN).getStatusCode().value()).isEqualTo(403);
+            String wrongOwner = path.replace(PERSONAL.toString(), RECLASSIFIED.toString());
+            assertThat(donation(HttpMethod.PUT, wrongOwner, RECLASSIFIED).getStatusCode().value()).isEqualTo(403);
+            state(donation(HttpMethod.PUT, path, PERSONAL), 201, "ACTIVE");
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    @Test
+    void donationReplayBindsRecipientAndRevisionAndFencesObsoleteWrites() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            Attempt a = attempt(device);
+            String path = a.path();
+            String stale = path.replace("ownershipRevision=" + a.revision(), "ownershipRevision=" + (a.revision() + 1));
+            assertThat(donation(HttpMethod.PUT, stale, PERSONAL).getStatusCode().value()).isEqualTo(409);
+            var active = state(donation(HttpMethod.PUT, path, PERSONAL), 201, "ACTIVE");
+            assertThat(active.required("recipientOrganizationId").asText()).isEqualTo(ORG.toString());
+            assertThat(active.required("ownershipRevision").asLong()).isEqualTo(a.revision());
+            assertThat(state(donation(HttpMethod.PUT, path, PERSONAL), 200, "ACTIVE")).isEqualTo(active);
+            assertThat(state(donation(HttpMethod.GET, path, null), 200, "ACTIVE")).isEqualTo(active);
+            String changed = path.replace(ORG.toString(), OTHER_ORG.toString());
+            for (var method : java.util.List.of(HttpMethod.PUT, HttpMethod.GET, HttpMethod.DELETE)) {
+                assertThat(donation(method, changed, method == HttpMethod.PUT ? PERSONAL : null)
+                        .getStatusCode().value()).isEqualTo(409);
+            }
+            assertError(archive(device, PERSONAL), 409, "DEVICE_RESERVED");
+            var released = state(donation(HttpMethod.DELETE, path, null), 200, "RELEASED");
+            String late = attempt(device).path();
+            state(donation(HttpMethod.DELETE, late, null), 200, "CANCELLED");
+            assertThat(donation(HttpMethod.PUT, late, PERSONAL).getStatusCode().value()).isEqualTo(409);
+            String next = reservation(device, PERSONAL);
+            state(repair(HttpMethod.PUT, next, PERSONAL), 201, "ACTIVE");
+            assertThat(state(donation(HttpMethod.DELETE, path, null), 200, "RELEASED")).isEqualTo(released);
+            state(repair(HttpMethod.GET, next, null), 200, "ACTIVE");
+            state(repair(HttpMethod.DELETE, next, null), 200, "RELEASED");
+            assertThat(donation(HttpMethod.PUT, path, PERSONAL).getStatusCode().value()).isEqualTo(409);
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    @Test
+    void repairAndDonationContendForOneActiveReservation() throws Exception {
+        UUID device = laptop(PERSONAL);
+        var start = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            String path = attempt(device).path();
+            var first = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return donation(HttpMethod.PUT, path, PERSONAL).getStatusCode().value();
+            });
+            var second = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return repair(HttpMethod.PUT, reservation(device, PERSONAL), PERSONAL).getStatusCode().value();
+            });
+            assertThat(java.util.List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201, 409);
+            assertThat(jdbc.queryForList("select purpose from device_reservations where device_id=? and state='ACTIVE'",
+                    String.class, device)).containsExactly(first.get() == 201 ? "DONATION" : "REPAIR");
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
+            cleanReservations(device);
+        }
+    }
+
+    @Test
+    void transferRequiresConsentExactBindingAndActiveInstitutionWriter() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            Attempt a = attempt(device);
+            String transfer = a.transfer(UUID.randomUUID());
+            assertThat(donation(HttpMethod.PUT, transfer, ADMIN).getStatusCode().value()).isIn(404, 409);
+            state(donation(HttpMethod.PUT, a.path(), PERSONAL), 201, "ACTIVE");
+            assertThat(donation(HttpMethod.PUT, transfer, null).getStatusCode().value()).isEqualTo(401);
+            assertThat(workload(HttpMethod.PUT, transfer, ADMIN, "reboot-device", "donation-service", "reboot-donation-service", RESERVE)
+                    .getStatusCode().value()).isEqualTo(403);
+            for (UUID actor : java.util.List.of(PERSONAL, MEMBER, REVOKED, OTHER_OWNER)) {
+                assertThat(donation(HttpMethod.PUT, transfer, actor).getStatusCode().value()).isEqualTo(403);
+            }
+            for (String changed : java.util.List.of(transfer.replace(a.operation().toString(), UUID.randomUUID().toString()),
+                    transfer.replace(ORG.toString(), OTHER_ORG.toString()),
+                    transfer.replace("ownershipRevision=" + a.revision(), "ownershipRevision=" + (a.revision() + 1)))) {
+                assertThat(donation(HttpMethod.PUT, changed, ADMIN).getStatusCode().value()).isEqualTo(409);
+            }
+            assertThat(donation(HttpMethod.GET, transfer, null).getStatusCode().value()).isEqualTo(404);
+            state(donation(HttpMethod.GET, a.path(), null), 200, "ACTIVE");
+            state(donation(HttpMethod.DELETE, a.path(), null), 200, "RELEASED");
+            Attempt inactive = new Attempt(device, UUID.randomUUID(), UUID.randomUUID(), OTHER_ORG, a.revision());
+            state(donation(HttpMethod.PUT, inactive.path(), PERSONAL), 201, "ACTIVE");
+            assertThat(donation(HttpMethod.PUT, inactive.transfer(UUID.randomUUID()), OTHER_OWNER)
+                    .getStatusCode().value()).isEqualTo(403);
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    private long deviceVersion(UUID device) {
+        return jdbc.queryForObject("select version from devices where id=?", Long.class, device);
+    }
+
+    private int historyCount(UUID device) {
+        return jdbc.queryForObject("select count(*) from device_history where device_id=?", Integer.class, device);
+    }
+
+    @Test
+    void committedTransferReplaysStoredProofAndChangesOwnershipExactlyOnce() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            Attempt a = attempt(device);
+            UUID id = UUID.randomUUID();
+            String transfer = a.transfer(id);
+            state(donation(HttpMethod.PUT, a.path(), PERSONAL), 201, "ACTIVE");
+            long version = deviceVersion(device);
+            int history = historyCount(device);
+            var created = donation(HttpMethod.PUT, transfer, ADMIN);
+            assertThat(created.getStatusCode().value()).isEqualTo(201);
+            var proof = created.getBody().required("data");
+            assertThat(proof.required("outcome").asText()).isEqualTo("COMMITTED");
+            assertThat(proof.required("transferId").asText()).isEqualTo(id.toString());
+            assertThat(proof.required("reservationId").asText()).isEqualTo(a.reservation().toString());
+            assertThat(proof.required("deviceId").asText()).isEqualTo(device.toString());
+            assertThat(proof.required("donorId").asText()).isEqualTo(PERSONAL.toString());
+            assertThat(proof.required("recipientOrganizationId").asText()).isEqualTo(ORG.toString());
+            assertThat(proof.required("oldRevision").asLong()).isEqualTo(a.revision());
+            assertThat(proof.required("newRevision").asLong()).isEqualTo(a.revision() + 1);
+            assertThat(proof.required("committedAt").asText(null)).isNotBlank();
+            for (var method : java.util.List.of(HttpMethod.GET, HttpMethod.PUT)) {
+                var replay = donation(method, transfer, method == HttpMethod.PUT ? ADMIN : null);
+                assertThat(replay.getStatusCode().value()).isEqualTo(200);
+                assertThat(replay.getBody().required("data")).isEqualTo(proof);
+            }
+            assertThat(donation(HttpMethod.GET, transfer.replace(ORG.toString(), OTHER_ORG.toString()), null)
+                    .getStatusCode().value()).isEqualTo(409);
+            assertThat(donation(HttpMethod.PUT, a.transfer(UUID.randomUUID()), ADMIN).getStatusCode().value()).isEqualTo(409);
+            assertThat(donation(HttpMethod.DELETE, a.path(), null).getStatusCode().value()).isEqualTo(409);
+            var completed = state(donation(HttpMethod.GET, a.path(), null), 200, "COMPLETED");
+            assertThat(completed.required("closedAt").asText(null)).isNotBlank();
+            assertThat(jdbc.queryForObject("select owner_user_id is null and owner_organization_id=? from devices where id=?",
+                    Boolean.class, ORG, device)).isTrue();
+            assertThat(snapshot(device).get("ownershipRevision").asLong()).isEqualTo(a.revision() + 1);
+            assertThat(deviceVersion(device)).isEqualTo(version + 1);
+            assertThat(historyCount(device)).isEqualTo(history + 1);
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    @Test
+    void historyWriteFailureRollsBackTransferAndCompletion() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            Attempt a = attempt(device);
+            String transfer = a.transfer(UUID.randomUUID());
+            state(donation(HttpMethod.PUT, a.path(), PERSONAL), 201, "ACTIVE");
+            long version = deviceVersion(device);
+            int history = historyCount(device);
+            org.mockito.Mockito.doThrow(new IllegalStateException("simulated history failure"))
+                    .when(transferHistory).saveAndFlush(org.mockito.ArgumentMatchers.any(
+                            com.reboot.device.model.DeviceHistory.class));
+            assertThat(donation(HttpMethod.PUT, transfer, INSTITUTION_OWNER).getStatusCode().value()).isEqualTo(500);
+            org.mockito.Mockito.verify(transferHistory).saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                    (com.reboot.device.model.DeviceHistory h) -> h.getId().getDeviceId().equals(device)
+                            && h.getId().getDeviceVersion() == version + 1));
+            assertThat(deviceVersion(device)).isEqualTo(version);
+            assertThat(historyCount(device)).isEqualTo(history);
+            var data = snapshot(device);
+            assertThat(data.required("ownerUserId").asText()).isEqualTo(PERSONAL.toString());
+            assertThat(data.get("ownershipRevision").asLong()).isEqualTo(a.revision());
+            state(donation(HttpMethod.GET, a.path(), null), 200, "ACTIVE");
+            assertThat(donation(HttpMethod.GET, transfer, null).getStatusCode().value()).isEqualTo(404);
+            org.mockito.Mockito.reset(transferHistory);
+            assertThat(donation(HttpMethod.PUT, transfer, INSTITUTION_OWNER).getStatusCode().value()).isEqualTo(201);
+            assertThat(historyCount(device)).isEqualTo(history + 1);
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    @Test
+    void publicationWorkloadCanOnlyReadMatchingDeviceEvidence() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            Attempt a = attempt(device);
+            String path = "/api/v1/internal/devices/" + device + "/donation-eligibility?reservationId="
+                    + a.reservation() + "&operationId=" + a.operation();
+            state(donation(HttpMethod.PUT, a.path(), PERSONAL), 201, "ACTIVE");
+            assertThat(publicationRead(path).getStatusCode().value()).isEqualTo(200);
+            assertThat(publicationRead(path.replace(a.operation().toString(), UUID.randomUUID().toString()))
+                    .getStatusCode().value()).isEqualTo(409);
+            assertThat(workload(HttpMethod.DELETE, a.path(), null, "reboot-device", "publication-service",
+                    "reboot-publication-service", RESERVE).getStatusCode().value()).isEqualTo(403);
+            state(donation(HttpMethod.GET, a.path(), null), 200, "ACTIVE");
+        } finally {
+            cleanReservations(device);
+        }
+    }
+
+    private ResponseEntity<JsonNode> publicationRead(String path) throws Exception {
+        return workload(HttpMethod.GET, path, null, "reboot-device", "publication-service",
+                "reboot-publication-service", "device:eligibility:donation");
+    }
+
+    // Keep both sides of the context restart in the required DeviceControllerIT suite.
+    private static Attempt committed;
+    private static UUID transferId;
+    private static JsonNode evidence;
+
+    @Test
+    @org.junit.jupiter.api.Order(1)
+    @org.springframework.test.annotation.DirtiesContext
+    void commitBeforeApplicationContextRestart() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            committed = attempt(device);
+            transferId = UUID.randomUUID();
+            state(donation(HttpMethod.PUT, committed.path(), PERSONAL), 201, "ACTIVE");
+            var response = donation(HttpMethod.PUT, committed.transfer(transferId), ADMIN);
+            assertThat(response.getStatusCode().value()).isEqualTo(201);
+            evidence = response.getBody().required("data");
+        } finally {
+            if (evidence == null) cleanReservations(device);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Order(2)
+    void recoverAfterApplicationContextRestartWithoutAnotherReceipt() throws Exception {
+        assertThat(evidence).isNotNull();
+        try {
+            int count = historyCount(committed.device());
+            for (HttpMethod method : java.util.List.of(HttpMethod.GET, HttpMethod.PUT)) {
+                var response = donation(method, committed.transfer(transferId), null);
+                assertThat(response.getStatusCode().value()).isEqualTo(200);
+                assertThat(response.getBody().required("data")).isEqualTo(evidence);
+            }
+            assertThat(historyCount(committed.device())).isEqualTo(count);
+        } finally {
+            cleanReservations(committed.device());
+        }
+    }
+
     private void cleanReservations(UUID device) {
         // Keep missing migrations from hiding the original HTTP failure during RED.
         if (Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT to_regclass('device_reservations') IS NOT NULL", Boolean.class))) {
+            jdbc.update("delete from device_transfers where reservation_id in "
+                    + "(select reservation_id from device_reservations where device_id=?)", device);
             jdbc.update("DELETE FROM device_reservations WHERE device_id = ?", device);
         }
         clean(device);
@@ -522,7 +843,8 @@ class DeviceControllerIT {
                             {"data":{"id":"%s","email":"device@example.test","status":"ACTIVE","roles":["USER"],
                              "classificationStatus":"VERIFIED","accountCategory":"%s"},
                              "meta":{"requestId":"upstream"}}
-                            """.formatted(actor, java.util.Set.of(ADMIN, MEMBER, REVOKED, OTHER_OWNER).contains(actor)
+                            """.formatted(actor, java.util.Set.of(ADMIN, MEMBER, REVOKED, OTHER_OWNER, INSTITUTION_OWNER)
+                                    .contains(actor)
                                     || (RECLASSIFIED.equals(actor) && organizational)
                                     ? "ORGANIZATIONAL" : "INDIVIDUAL"));
                 } catch (java.text.ParseException exception) {
@@ -534,13 +856,20 @@ class DeviceControllerIT {
                     {"data":[
                         {"organizationId":"%1$s","userId":"%2$s","role":"ADMIN","status":"ACTIVE"},
                         {"organizationId":"%1$s","userId":"%3$s","role":"MEMBER","status":"ACTIVE"},
-                        {"organizationId":"%1$s","userId":"%4$s","role":"ADMIN","status":"REVOKED"}
+                        {"organizationId":"%1$s","userId":"%4$s","role":"ADMIN","status":"REVOKED"},
+                        {"organizationId":"%1$s","userId":"%5$s","role":"OWNER","status":"ACTIVE"}
                     ]}
-                    """.formatted(ORG, ADMIN, MEMBER, REVOKED)));
+                    """.formatted(ORG, ADMIN, MEMBER, REVOKED, INSTITUTION_OWNER)));
             server.createContext("/api/v1/organizations/" + SLOW_ORG + "/members", DeviceControllerIT::delay);
             server.createContext("/api/v1/organizations/" + OTHER_ORG + "/members", exchange -> respond(exchange, """
                     {"data":[{"organizationId":"%s","userId":"%s","role":"OWNER","status":"ACTIVE"}]}
                     """.formatted(OTHER_ORG, OTHER_OWNER)));
+            server.createContext("/api/v1/organizations/" + ORG, exchange -> respond(exchange, """
+                    {"data":{"id":"%s","organizationType":"INSTITUTION","status":"ACTIVE"}}
+                    """.formatted(ORG)));
+            server.createContext("/api/v1/organizations/" + OTHER_ORG, exchange -> respond(exchange, """
+                    {"data":{"id":"%s","organizationType":"INSTITUTION","status":"INACTIVE"}}
+                    """.formatted(OTHER_ORG)));
             server.start();
             return server;
         } catch (IOException exception) {

@@ -261,7 +261,7 @@ public class DeviceServiceImpl implements DeviceService {
     private static DeviceResponse toResponse(Device device) {
         return new DeviceResponse(device.getId(), device.getDeviceType(), device.getBrand(), device.getModel(),
                 device.getDescription(), device.getCondition(), device.getStatus(), device.getVersion(),
-                device.getCreatedAt(), device.getUpdatedAt());
+                device.getOwnershipRevision(), device.getCreatedAt(), device.getUpdatedAt());
     }
 
     private <T, R> PageResponse<R> mapPage(Page<T> page, java.util.function.Function<T, R> mapper) {
