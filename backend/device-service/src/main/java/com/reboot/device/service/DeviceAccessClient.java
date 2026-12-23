@@ -68,6 +68,24 @@ public class DeviceAccessClient {
             throw forbidden();
         }
 
+        checkMembership(organizationId, userId, write, token);
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record Institution(UUID id, String organizationType, String status) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record Directory(Institution data) {}
+
+    public void requireRecipient(UUID organizationId, UUID actor, String token) {
+        var institution = fetch(organization, "/api/v1/organizations/" + organizationId, token, Directory.class).data();
+        if (institution == null || !organizationId.equals(institution.id())) throw unavailable();
+        if (!"ACTIVE".equals(institution.status()) || !"INSTITUTION".equals(institution.organizationType())) {
+            throw forbidden();
+        }
+        checkMembership(organizationId, actor, true, token);
+    }
+
+    private void checkMembership(UUID organizationId, UUID userId, boolean write, String token) {
         var response = fetch(organization, "/api/v1/organizations/" + organizationId + "/members",
                 token, MembershipEnvelope.class);
         if (response.data() == null) {

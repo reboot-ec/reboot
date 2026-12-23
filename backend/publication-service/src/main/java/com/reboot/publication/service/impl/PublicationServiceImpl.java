@@ -70,9 +70,10 @@ public class PublicationServiceImpl implements PublicationService {
         publication.setCurrency(request.currency() == null ? "USD" : request.currency());
         publication.setAiGenerated(request.aiGenerated());
         if (publication.getDeviceId() != null) {
-            verifyDevice(publication, actorUserId);
+            verifyDevice(publication, actorUserId, true);
         }
         Publication saved = publications.saveAndFlush(publication);
+        checkBarrier(saved);
         return toResponse(saved);
     }
 
@@ -102,6 +103,7 @@ public class PublicationServiceImpl implements PublicationService {
     @Transactional(readOnly = true)
     public PublicationResponse get(UUID publicationId, UUID actorUserId) {
         Publication publication = find(publicationId);
+        if (publication.getHeldAttempt() != null) throw notFound();
         if (publication.getStatus() != PublicationStatus.PUBLISHED) {
             authorize(publication, actorUserId, false);
         }
@@ -144,9 +146,11 @@ public class PublicationServiceImpl implements PublicationService {
                 throw conflict("DEVICE_ASSIGNMENT_CONFLICT", "Cannot replace the device.");
             }
             publication.attachDevice(request.deviceId());
-            verifyDevice(publication, actorUserId);
+            verifyDevice(publication, actorUserId, true);
         }
-        return toResponse(publications.saveAndFlush(publication));
+        var saved = publications.saveAndFlush(publication);
+        checkBarrier(saved);
+        return toResponse(saved);
     }
 
     @Override
@@ -172,7 +176,7 @@ public class PublicationServiceImpl implements PublicationService {
         if (publication.getDeviceId() == null) {
             throw conflict("DEVICE_REQUIRED", "A device is required to publish.");
         }
-        verifyDevice(publication, actorUserId);
+        verifyDevice(publication, actorUserId, false);
         publication.setStatus(PublicationStatus.PUBLISHED);
         Publication saved = publications.saveAndFlush(publication);
         enqueueEvent(saved, "publication.published.v1");
@@ -183,6 +187,12 @@ public class PublicationServiceImpl implements PublicationService {
     @Transactional
     public PublicationResponse close(UUID publicationId, UUID actorUserId) {
         Publication publication = findOwned(publicationId, actorUserId);
+        return closeLocked(publication);
+    }
+
+    // Both callers have already authorized and guarded their respective transitions.
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    PublicationResponse closeLocked(Publication publication) {
         requireStatus(publication, PublicationStatus.PUBLISHED);
         publication.setStatus(PublicationStatus.CLOSED);
         Publication saved = publications.saveAndFlush(publication);
@@ -206,6 +216,7 @@ public class PublicationServiceImpl implements PublicationService {
         requireActor(actorUserId);
         Publication publication = find(publicationId);
         authorize(publication, actorUserId, true);
+        requireAvailable(publication);
         return publication;
     }
 
@@ -221,8 +232,29 @@ public class PublicationServiceImpl implements PublicationService {
         }
     }
 
-    private void verifyDevice(Publication publication, UUID actor) {
+    private static void requireAvailable(Publication publication) {
+        if (publication.getHeldAttempt() != null) throw conflict("PUBLICATION_HELD", "Listing is held.");
+    }
+
+    // A separate READ COMMITTED statement after the insert sees a concurrent closure
+    // even if the active unique index made the insert wait.
+    private void checkBarrier(Publication publication) {
+        if (publication.getOwnershipRevision() != null && publications.closedRevision(
+                publication.getDeviceId(), publication.getOwnershipRevision())) throw stale();
+    }
+
+    private static PublicationApiException stale() {
+        return conflict("OWNERSHIP_REVISION_CONFLICT", "Ownership revision is stale or closed.");
+    }
+
+    private void verifyDevice(Publication publication, UUID actor, boolean attach) {
         var state = access.verifyDevice(publication.getDeviceId(), publication.getOwnerOrganizationId(), actor);
+        if (state.ownershipRevision() == null || state.ownershipRevision() <= 0) {
+            throw new PublicationApiException(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE",
+                    "Device ownership evidence unavailable.");
+        }
+        if (attach) publication.bindRevision(state.ownershipRevision());
+        else if (!state.ownershipRevision().equals(publication.getOwnershipRevision())) throw stale();
         if (!observations.observe(state.id(), state.version(), false, true)
                 || (publication.getDeviceCondition() != null
                 && !state.condition().equals(publication.getDeviceCondition()))) {
@@ -250,6 +282,7 @@ public class PublicationServiceImpl implements PublicationService {
                 && observations.observe(deviceId, version, "device.archived.v1".equals(type), false)) {
             publications.lockActive(deviceId, List.of(PublicationStatus.DRAFT,
                     PublicationStatus.PENDING_CONFIRMATION, PublicationStatus.PUBLISHED)).ifPresent(publication -> {
+                requireAvailable(publication);
                 publication.setStatus(PublicationStatus.CANCELLED);
                 enqueueEvent(publications.saveAndFlush(publication), "publication.cancelled.v1");
             });

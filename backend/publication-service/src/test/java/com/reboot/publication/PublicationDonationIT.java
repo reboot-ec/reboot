@@ -56,7 +56,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "publication.messaging.enabled=false", "publication.jwt.secret=" + PublicationDonationIT.SECRET,
         "donation.issuer=https://issuer.test", "donation.jwks-uri=https://issuer.test/keys",
-        "donation.audience=reboot-publication", "donation.subject=donation-service", "donation.client-id=donation"})
+        "donation.audience=reboot-publication", "donation.subject=donation-service", "donation.enabled=true"})
 class PublicationDonationIT {
     static final String SECRET = "publication-donation-it-key-32-bytes";
     private static final String PUBLIC = "/api/v1/publications";
@@ -64,6 +64,8 @@ class PublicationDonationIT {
     private static final UUID DONOR = UUID.randomUUID();
     private static final java.util.concurrent.ExecutorService HANDLERS = Executors.newCachedThreadPool();
     private static final HttpServer UPSTREAM = upstream();
+    private static java.nio.file.Path tokenFile;
+    private static volatile String readerToken;
     private static volatile long revision;
     private static volatile boolean unavailable;
     private static volatile Gate delayedRead;
@@ -97,7 +99,9 @@ class PublicationDonationIT {
     }
 
     @DynamicPropertySource
-    static void configure(DynamicPropertyRegistry registry) {
+    static void configure(DynamicPropertyRegistry registry) throws IOException {
+        tokenFile = java.nio.file.Files.createTempFile("publication-it-", ".jwt");
+        registry.add("donation.device-token-file", () -> tokenFile.toString());
         PublicationPersistenceIT.localPostgres(registry);
         String base = "http://127.0.0.1:" + UPSTREAM.getAddress().getPort();
         registry.add("publication.identity-url", () -> base);
@@ -129,6 +133,13 @@ class PublicationDonationIT {
         }
         String path = exchange.getRequestURI().getPath();
         String device = path.substring(path.indexOf("/devices/") + "/devices/".length()).split("/")[0];
+        if (path.contains("/internal/") && !("Bearer " + readerToken)
+                .equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            exchange.sendResponseHeaders(401, -1);
+            exchange.close();
+            return;
+        }
+        boolean reserved = path.endsWith("/donation-eligibility") && exchange.getRequestURI().getQuery() != null;
         long captured = revision;
         Gate gate = delayedRead;
         if (gate != null && path.endsWith("/publication-access")) {
@@ -143,8 +154,8 @@ class PublicationDonationIT {
         }
         respond(exchange, """
                 {"data":{"id":"%1$s","deviceId":"%1$s","status":"ACTIVE","condition":"WORKING","version":12,
-                "ownerUserId":"%2$s","ownerOrganizationId":null,"ownershipRevision":%3$d,"reserved":false}}
-                """.formatted(device, DONOR, captured));
+                "ownerUserId":"%2$s","ownerOrganizationId":null,"ownershipRevision":%3$d,"reserved":%4$b}}
+                """.formatted(device, DONOR, captured, reserved));
     }
 
     private static void respond(HttpExchange exchange, String json) throws IOException {
@@ -157,14 +168,18 @@ class PublicationDonationIT {
     }
 
     @AfterAll
-    static void stop() {
+    static void stop() throws IOException {
         UPSTREAM.stop(0);
         HANDLERS.shutdownNow();
+        java.nio.file.Files.deleteIfExists(tokenFile);
     }
 
     @BeforeEach
     void setup() throws Exception {
         http.getRestTemplate().setRequestFactory(new JdkClientHttpRequestFactory());
+        readerToken = grant("reboot-device", "publication-service", "reboot-publication-service",
+                "device:eligibility:donation");
+        java.nio.file.Files.writeString(tokenFile, readerToken);
         revision = 7;
         unavailable = false;
         var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
@@ -179,6 +194,7 @@ class PublicationDonationIT {
         unavailable = false;
         jdbc.update("delete from publication_outbox where publication_id in (select id from publications where device_id=?)",
                 device);
+        jdbc.update("delete from donation_holds where device_id=?", device);
         jdbc.update("delete from publications where device_id=?", device);
         jdbc.update("delete from device_observations where device_id=?", device);
     }
@@ -199,11 +215,10 @@ class PublicationDonationIT {
         return http.exchange(path, method, new HttpEntity<>(body, headers), JsonNode.class);
     }
 
-    // Provisional grant names and hold query encoding pending provider wire contract.
     private ResponseEntity<JsonNode> internal(HttpMethod method, String path) throws Exception {
         String action = path.endsWith("/donation-eligibility") ? "eligibility"
                 : path.contains("/closure?") ? "close" : "hold";
-        return call(method, path, grant("reboot-publication", "donation-service", "donation",
+        return call(method, path, grant("reboot-publication", "donation-service", "reboot-donation-service",
                 "publication:" + action + ":donation"), null);
     }
 
@@ -266,11 +281,11 @@ class PublicationDonationIT {
         assertThat(call(GET, path, null, null).getStatusCode().value()).isEqualTo(401);
         assertThat(call(GET, path, user, null).getStatusCode().value()).isIn(401, 403);
         String scope = "publication:eligibility:donation";
-        assertThat(call(GET, path, grant("reboot-device", "donation-service", "donation", scope), null)
+        assertThat(call(GET, path, grant("reboot-device", "donation-service", "reboot-donation-service", scope), null)
                 .getStatusCode().value()).isEqualTo(401);
-        for (String invalid : List.of(grant("reboot-publication", "repair-service", "donation", scope),
+        for (String invalid : List.of(grant("reboot-publication", "repair-service", "reboot-donation-service", scope),
                 grant("reboot-publication", "donation-service", "repair", scope),
-                grant("reboot-publication", "donation-service", "donation", "publication:hold:donation"))) {
+                grant("reboot-publication", "donation-service", "reboot-donation-service", "publication:hold:donation"))) {
             assertThat(call(GET, path, invalid, null).getStatusCode().value()).isEqualTo(403);
         }
         var snapshot = data(internal(GET, path), 200);
@@ -371,6 +386,28 @@ class PublicationDonationIT {
             pool.shutdown();
             pool.awaitTermination(10, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void heldListingSurvivesScopeConfusionAndDelayedReleaseOfPreviousAttempt() throws Exception {
+        publish();
+        var first = hold();
+        evidence(internal(PUT, first), "HELD", 200, 201);
+        var wrong = grant("reboot-publication", "donation-service", "reboot-donation-service",
+                "publication:hold:donation");
+        assertThat(call(PUT, closure(), wrong, null).getStatusCode().value()).isEqualTo(403);
+        revision++;
+        assertThat(internal(DELETE, first).getStatusCode().value()).isEqualTo(409);
+        visible(false);
+        revision--;
+        evidence(internal(DELETE, first), "RELEASED", 200);
+        String next = first.replace(attempt.toString(), UUID.randomUUID().toString())
+                .replace(reservation.toString(), UUID.randomUUID().toString())
+                .replace("listingVersion=" + version, "listingVersion=" + currentVersion());
+        assertThat(data(internal(PUT, next), 200, 201).required("state").asText()).isEqualTo("HELD");
+        evidence(internal(DELETE, first), "RELEASED", 200);
+        assertThat(internal(PUT, first).getStatusCode().value()).isEqualTo(409);
+        visible(false);
     }
 
     @Test

@@ -28,6 +28,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DeviceApiException.class)
     public ResponseEntity<ApiErrorResponse> handleDeviceException(DeviceApiException exception) {
+        if ("OWNERSHIP_REVISION_CONFLICT".equals(exception.getCode())
+                || "RESERVATION_MISMATCH".equals(exception.getCode())) {
+            io.micrometer.core.instrument.Metrics.counter("reboot.device.conflicts", "reason", exception.getCode()).increment();
+        }
         if (exception.getStatus().is4xxClientError()) {
             log.warn("Device request rejected: code={}, requestId={}", exception.getCode(), ApiErrors.requestId());
         }

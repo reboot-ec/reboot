@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 public final class ReservationFilter extends OncePerRequestFilter {
-    public record Workload(String subject, UUID requester) {}
+    public record Workload(String subject, UUID requester, String scope) {}
 
     private static final Logger log = LoggerFactory.getLogger(ReservationFilter.class);
     private final DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
@@ -45,6 +45,8 @@ public final class ReservationFilter extends OncePerRequestFilter {
     private final String subject;
     private final String client;
     private final String audience;
+    private final String donation;
+    private final String publication;
 
     ReservationFilter(Environment env, RestTemplateBuilder http, JwtDecoder users, boolean oidc,
                       DeviceAccessClient access, DeviceSecurityErrorHandler errors) {
@@ -55,6 +57,9 @@ public final class ReservationFilter extends OncePerRequestFilter {
         requester.setBearerTokenHeaderName("X-Requester-Authorization");
         subject = env.getProperty("reservation.subject", "");
         client = env.getProperty("reservation.client-id", "");
+        donation = env.getProperty("donation.enabled", Boolean.class, false)
+                ? env.getProperty("reservation.donation.subject", "") : "";
+        publication = donation.isBlank() ? "" : env.getProperty("reservation.publication.subject", "");
         audience = env.getProperty("reservation.audience", "");
         String issuer = env.getProperty("reservation.issuer", "");
         String jwks = env.getProperty("reservation.jwks-uri", "");
@@ -95,21 +100,47 @@ public final class ReservationFilter extends OncePerRequestFilter {
                 || (jwt.getNotBefore() != null && jwt.getNotBefore().isAfter(now))) {
             throw new BadJwtException("Invalid workload claims");
         }
-        if (!subject.equals(jwt.getSubject()) || !client.equals(jwt.getClaims().get("azp"))
+        String scope = operation(request);
+        String expectedSubject = subject;
+        String expectedClient = client;
+        if (!scope.equals("device:reserve:repair")) {
+            if (donation.isBlank() || donation.equals(subject) || client.equals("reboot-donation-service")) {
+                throw DeviceAccessClient.forbidden();
+            }
+            expectedSubject = donation;
+            expectedClient = "reboot-donation-service";
+            if (scope.equals("device:eligibility:donation") && !publication.isBlank()
+                    && !publication.equals(subject) && !publication.equals(donation)
+                    && publication.equals(jwt.getSubject())) {
+                expectedSubject = publication;
+                expectedClient = "reboot-publication-service";
+            }
+        }
+        if (!expectedSubject.equals(jwt.getSubject()) || !expectedClient.equals(jwt.getClaims().get("azp"))
                 || !(jwt.getClaims().get("scope") instanceof String scopes)
-                || !Arrays.asList(scopes.split(" ")).contains("device:reserve:repair")) {
+                || !Arrays.asList(scopes.split(" ")).contains(scope)) {
             throw DeviceAccessClient.forbidden();
         }
-        if (!"PUT".equals(request.getMethod())) return new Workload(subject, null);
+        if (!"PUT".equals(request.getMethod())) return new Workload(expectedSubject, null, scope);
+        boolean transfer = scope.equals("device:transfer:donation");
         String raw = requester.resolve(request);
+        if (raw == null && transfer) return new Workload(expectedSubject, null, scope);
         if (raw == null) throw new BadJwtException("Missing requester");
         var user = users.decode(raw);
+        if (user.getSubject() == null || user.getSubject().isBlank()) throw new BadJwtException("Missing subject");
         var profile = access.profile(raw);
         if ((!oidc && !profile.id().equals(UUID.fromString(user.getSubject())))
-                || !"INDIVIDUAL".equals(profile.accountCategory())) {
+                || !(transfer ? "ORGANIZATIONAL" : "INDIVIDUAL").equals(profile.accountCategory())) {
             throw DeviceAccessClient.forbidden();
         }
-        return new Workload(subject, profile.id());
+        return new Workload(expectedSubject, profile.id(), scope);
+    }
+
+    private String operation(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path.endsWith("/donation-eligibility")) return "device:eligibility:donation";
+        if (path.contains("/transfers/")) return "device:transfer:donation";
+        return "DONATION".equals(request.getParameter("purpose")) ? "device:reserve:donation" : "device:reserve:repair";
     }
 
     @Override
@@ -120,7 +151,14 @@ public final class ReservationFilter extends OncePerRequestFilter {
             case "PUT", "GET", "DELETE" -> request.getMethod();
             default -> "OTHER";
         };
-        String purpose = "REPAIR".equals(request.getParameter("purpose")) ? "REPAIR" : "OTHER";
+        String purpose = "REPAIR".equals(request.getParameter("purpose")) ? "REPAIR"
+                : "DONATION".equals(request.getParameter("purpose")) ? "DONATION" : "OTHER";
+        String action = switch (operation(request)) {
+            case "device:transfer:donation" -> "transfers";
+            case "device:eligibility:donation" -> "eligibility";
+            default -> "reservations";
+        };
+        boolean completed = false;
         try {
             Workload principal;
             try {
@@ -140,21 +178,30 @@ public final class ReservationFilter extends OncePerRequestFilter {
                 return;
             }
             var context = SecurityContextHolder.createEmptyContext();
-            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null,
-                    List.of(new SimpleGrantedAuthority("SCOPE_device:reserve:repair"))));
+            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal,
+                    "transfers".equals(action) ? requester.resolve(request) : null,
+                    List.of(new SimpleGrantedAuthority("SCOPE_" + principal.scope()))));
             SecurityContextHolder.setContext(context);
             chain.doFilter(request, response);
+            completed = true;
         } finally {
             SecurityContextHolder.clearContext();
-            String result = Integer.toString(response.getStatus());
-            Metrics.counter("reboot.device.reservations", "method", method, "purpose", purpose,
+            String result = !completed && response.getStatus() < 400 ? "500" : Integer.toString(response.getStatus());
+            if (response.getStatus() == 401 || response.getStatus() == 403) {
+                Metrics.counter("reboot.device.authorization.failures", "action", action).increment();
+            }
+            Metrics.counter("reboot.device." + action, "method", method, "purpose", purpose,
                     "outcome", result).increment();
             Metrics.timer("reboot.device.reservation.latency", "method", method,
-                    "route", "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}")
+                    "route", switch (action) {
+                        case "eligibility" -> "/api/v1/internal/devices/{deviceId}/donation-eligibility";
+                        case "transfers" -> "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}/transfers/{transferId}";
+                        default -> "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}";
+                    })
                     .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
             String correlation = ApiErrors.requestId();
-            log.info("action=reservation method={} purpose={} result={} requestId={}",
-                    method, purpose, result, correlation.matches("[a-zA-Z0-9._-]{1,128}") ? correlation : "invalid");
+            log.info("action={} method={} purpose={} result={} requestId={}",
+                    action, method, purpose, result, correlation.matches("[a-zA-Z0-9._-]{1,128}") ? correlation : "invalid");
         }
     }
 }

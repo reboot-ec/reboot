@@ -42,6 +42,27 @@ public class SecurityConfig {
     }
 
     @Bean
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain donationChain(HttpSecurity http, org.springframework.core.env.Environment env,
+            org.springframework.beans.factory.ObjectProvider<org.springframework.boot.web.client.RestTemplateBuilder> builders,
+            PublicationSecurityErrorHandler errors) throws Exception {
+        return http.securityMatcher("/api/v1/internal/publications/**")
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(new DonationFilter(env,
+                        builders.getIfAvailable(org.springframework.boot.web.client.RestTemplateBuilder::new), errors),
+                        org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class)
+                .authorizeHttpRequests(routes -> routes
+                        .requestMatchers("/api/v1/internal/publications/*/donation-eligibility")
+                        .hasAuthority("SCOPE_publication:eligibility:donation")
+                        .requestMatchers("/api/v1/internal/publications/*/donation-holds/*/closure")
+                        .hasAuthority("SCOPE_publication:close:donation")
+                        .requestMatchers("/api/v1/internal/publications/*/donation-holds/*")
+                        .hasAuthority("SCOPE_publication:hold:donation")
+                        .anyRequest().denyAll()).build();
+    }
+
+    @Bean
     SecurityFilterChain publicationSecurityFilterChain(
             HttpSecurity http, com.reboot.publication.service.PublicationAccessClient access,
             PublicationSecurityErrorHandler errors,
@@ -65,6 +86,7 @@ public class SecurityConfig {
                                 "/actuator/health/readiness", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html", "/api/v1/publications", "/api/v1/publications/{publicationId}")
                         .permitAll()
+                        .requestMatchers("/api/v1/internal/**").denyAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resource -> resource
                         .authenticationEntryPoint(errors)

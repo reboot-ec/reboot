@@ -17,6 +17,7 @@ public record DeviceResponse(
         DeviceCondition condition,
         DeviceStatus status,
         Long version,
+        long ownershipRevision,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt) {
 }

@@ -28,6 +28,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(PublicationApiException.class)
     public ResponseEntity<ApiErrorResponse> handleApiException(PublicationApiException exception) {
+        if ("OWNERSHIP_REVISION_CONFLICT".equals(exception.getCode())) {
+            io.micrometer.core.instrument.Metrics.counter("reboot.publication.ownership.conflicts").increment();
+        }
         return error(exception.getStatus(), exception.getCode(), exception.getMessage(), exception.getDetails());
     }
 

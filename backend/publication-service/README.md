@@ -1,5 +1,13 @@
 # Publication Service
 
+## Donación · REBOOT-91
+
+Las rutas privadas `/api/v1/internal/publications/{id}/donation-eligibility` y `/api/v1/internal/publications/{id}/donation-holds/{attemptId}` con su subruta `/closure` requieren JWT RS256 de workload. Mantener `donation.enabled=false` hasta verificar HTTPS privado, exclusión de API Gateway, credenciales y migraciones. No publicar estas rutas en Swagger público. Usar azp `reboot-donation-service`, sub de servicio propio, audiencia exacta, iat, exp y vigencia máxima de cinco minutos.
+
+Aplicar Device V5 antes de Publication V4. Revisar anuncios previos sin revisión acreditada. Definir `donation.issuer`, `donation.jwks-uri`, `donation.audience`, `donation.subject` y `donation.device-token-file`. El archivo montado debe contener un JWT rotado externamente de `reboot-publication-service` para `device:eligibility:donation`. Donation usa `publication:eligibility:donation`, `publication:hold:donation` y `publication:close:donation`. Liberar Device primero. Ante fallo de verificación conservar HELD y consultar GET. CLOSED es permanente.
+
+Consultar los parámetros, respuestas, métricas y recuperación en `reboot-documentation/microservices/publication-service/donation-contracts.md`.
+
 Servicio REST para borradores y publicaciones. Usa Java 17, Spring Boot 3.2.5,
 PostgreSQL 16, Flyway y Hibernate. Mantiene una base independiente
 (`publication_db`); los UUID de dispositivos y propietarios son referencias

@@ -41,6 +41,10 @@ public class ReservationService {
                 || !binding.requesterId().equals(device.getOwnerUserId()))) {
             throw DeviceAccessClient.forbidden();
         }
+        if (acquire && binding.ownershipRevision() != null
+                && binding.ownershipRevision() != device.getOwnershipRevision()) {
+            throw new DeviceBusinessException("OWNERSHIP_REVISION_CONFLICT", "Ownership revision changed.");
+        }
         if (existing.isPresent()) {
             existing.get().replay(acquire);
             return new Result(existing.get(), false);
@@ -49,7 +53,8 @@ public class ReservationService {
             throw new DeviceBusinessException("DEVICE_ARCHIVED", "Archived devices cannot be reserved.");
         }
         int inserted = reservations.insert(binding.reservationId(), binding.deviceId(), binding.purpose(),
-                binding.operationId(), binding.requesterId(), binding.serviceSubject(), acquire);
+                binding.operationId(), binding.requesterId(), binding.serviceSubject(), acquire,
+                binding.recipientOrganizationId(), binding.ownershipRevision());
         // READ COMMITTED sees the winner after ON CONFLICT waited for its commit.
         var row = reservations.findById(binding.reservationId()).orElseThrow(() ->
                 new DeviceBusinessException("DEVICE_RESERVED", "Device is reserved."));
