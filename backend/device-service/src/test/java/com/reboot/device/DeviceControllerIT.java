@@ -54,6 +54,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
                 "reservation.audience=reboot-device", "reservation.subject=repair-service", "reservation.client-id=repair",
                 "reservation.donation.subject=donation-service", "donation.enabled=true",
                 "reservation.publication.subject=publication-service"})
+@org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
 class DeviceControllerIT {
 
     static final String SECRET = "device-controller-it-key-32-bytes";
@@ -726,45 +727,42 @@ class DeviceControllerIT {
                 "reboot-publication-service", "device:eligibility:donation");
     }
 
-    @org.junit.jupiter.api.Nested
-    @org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
-    class RestartRecovery {
-        private static Attempt committed;
-        private static UUID transferId;
-        private static JsonNode evidence;
+    // Keep both sides of the context restart in the required DeviceControllerIT suite.
+    private static Attempt committed;
+    private static UUID transferId;
+    private static JsonNode evidence;
 
-        @Test
-        @org.junit.jupiter.api.Order(1)
-        @org.springframework.test.annotation.DirtiesContext
-        void commitBeforeApplicationContextRestart() throws Exception {
-            UUID device = laptop(PERSONAL);
-            try {
-                committed = attempt(device);
-                transferId = UUID.randomUUID();
-                state(donation(HttpMethod.PUT, committed.path(), PERSONAL), 201, "ACTIVE");
-                var response = donation(HttpMethod.PUT, committed.transfer(transferId), ADMIN);
-                assertThat(response.getStatusCode().value()).isEqualTo(201);
-                evidence = response.getBody().required("data");
-            } finally {
-                if (evidence == null) cleanReservations(device);
-            }
+    @Test
+    @org.junit.jupiter.api.Order(1)
+    @org.springframework.test.annotation.DirtiesContext
+    void commitBeforeApplicationContextRestart() throws Exception {
+        UUID device = laptop(PERSONAL);
+        try {
+            committed = attempt(device);
+            transferId = UUID.randomUUID();
+            state(donation(HttpMethod.PUT, committed.path(), PERSONAL), 201, "ACTIVE");
+            var response = donation(HttpMethod.PUT, committed.transfer(transferId), ADMIN);
+            assertThat(response.getStatusCode().value()).isEqualTo(201);
+            evidence = response.getBody().required("data");
+        } finally {
+            if (evidence == null) cleanReservations(device);
         }
+    }
 
-        @Test
-        @org.junit.jupiter.api.Order(2)
-        void recoverAfterApplicationContextRestartWithoutAnotherReceipt() throws Exception {
-            assertThat(evidence).isNotNull();
-            try {
-                int count = historyCount(committed.device());
-                for (HttpMethod method : java.util.List.of(HttpMethod.GET, HttpMethod.PUT)) {
-                    var response = donation(method, committed.transfer(transferId), null);
-                    assertThat(response.getStatusCode().value()).isEqualTo(200);
-                    assertThat(response.getBody().required("data")).isEqualTo(evidence);
-                }
-                assertThat(historyCount(committed.device())).isEqualTo(count);
-            } finally {
-                cleanReservations(committed.device());
+    @Test
+    @org.junit.jupiter.api.Order(2)
+    void recoverAfterApplicationContextRestartWithoutAnotherReceipt() throws Exception {
+        assertThat(evidence).isNotNull();
+        try {
+            int count = historyCount(committed.device());
+            for (HttpMethod method : java.util.List.of(HttpMethod.GET, HttpMethod.PUT)) {
+                var response = donation(method, committed.transfer(transferId), null);
+                assertThat(response.getStatusCode().value()).isEqualTo(200);
+                assertThat(response.getBody().required("data")).isEqualTo(evidence);
             }
+            assertThat(historyCount(committed.device())).isEqualTo(count);
+        } finally {
+            cleanReservations(committed.device());
         }
     }
 
