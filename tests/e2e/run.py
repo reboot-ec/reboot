@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid4
 
 from publication_journey import PUBLICATION, PUBLICATIONS, PublicationJourneyMixin
+from repair_journey import RepairJourneyMixin
 
 IDENTITY = os.getenv("IDENTITY_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 ORGANIZATION = os.getenv("ORGANIZATION_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
@@ -32,15 +33,16 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(NoRedirect())
 
 
-class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
+class RebootE2E(RepairJourneyMixin, PublicationJourneyMixin, unittest.TestCase):
     behind_alb = False
     oidc = False
     require_oidc_auth = False
     organization_base_url = ORGANIZATION
     device_base_url = DEVICE
 
-    def request(self, base, method, path, expected, *, body=None, token=None):
+    def request(self, base, method, path, expected, *, body=None, token=None, extra_headers=None):
         headers = {"Accept": "application/json"}
+        headers.update(extra_headers or {})
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         payload = None
@@ -56,7 +58,10 @@ class RebootE2E(PublicationJourneyMixin, unittest.TestCase):
         except OSError as error:
             self.fail(f"{method} {url} failed: {error}")
         with response:
-            self.assertEqual(response.status, expected, f"{method} {url}")
+            if isinstance(expected, tuple):
+                self.assertIn(response.status, expected, f"{method} {path.split('?')[0]}")
+            else:
+                self.assertEqual(response.status, expected, f"{method} {path.split('?')[0]}")
             try:
                 return json.load(response)
             except (UnicodeError, ValueError):

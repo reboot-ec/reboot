@@ -16,6 +16,37 @@ class RepairTest {
     private final Repair requested = new Repair(REQUESTED, 1, null);
     private final Repair quoted = new Repair(QUOTED, 2, quote);
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(Status.class)
+    void forbiddenEdgesAndStaleCommandsT07(Status state) {
+        var row = new Repair(state, 8, state == REQUESTED ? null : quote);
+        assertEquals(java.util.Set.of(CLOSED, REJECTED, CANCELLED).contains(state), row.terminal());
+        checkEdge(state == REQUESTED, v -> row.quote(v, quote));
+        checkEdge(state == QUOTED, v -> row.accept(v, quote.id()));
+        checkEdge(state == QUOTED, v -> row.reject(v, quote.id()));
+        checkEdge(state == ACCEPTED, row::start);
+        checkEdge(state == IN_PROGRESS, row::complete);
+        checkEdge(state == COMPLETED, row::confirm);
+        checkEdge(java.util.Set.of(REQUESTED, QUOTED, ACCEPTED).contains(state), row::cancel);
+    }
+
+    private void checkEdge(boolean allowed, java.util.function.LongFunction<Repair> command) {
+        assertEquals("VERSION_CONFLICT", assertThrows(RepairException.class, () -> command.apply(7)).getCode());
+        if (!allowed) assertEquals("INVALID_TRANSITION",
+                assertThrows(RepairException.class, () -> command.apply(8)).getCode());
+    }
+
+    @Test
+    void quoteBoundariesAndWrongRejectionT07() {
+        for (String amount : java.util.List.of("0.01", "9999999999.99")) {
+            var accepted = requested.quote(1, new Quote(quote.id(), " x ", amount, "USD"));
+            assertEquals(amount, accepted.quote().amount());
+            assertEquals("x", accepted.quote().work());
+        }
+        assertEquals("QUOTE_MISMATCH", assertThrows(RepairException.class,
+                () -> quoted.reject(2, UUID.randomUUID())).getCode());
+    }
+
     @Test
     @DisplayName("T06 - confirmation closes the completed repair with the original quote")
     void lifecycle() {

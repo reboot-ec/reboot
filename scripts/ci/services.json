@@ -30,6 +30,6 @@
     "route": "/api/v1/repairs", "health": "/actuator/health", "priority": 50,
     "module": "backend/repair-service", "port": 8085, "requires": ["identity", "organization", "device"],
     "postgresPort": 5436, "kafka": true,
-    "integration": ["RepairServiceIT", "RepairPersistenceIT"]
+    "integration": ["RepairServiceIT", "RepairPersistenceIT", "RepairRestartIT"]
   }
 }
