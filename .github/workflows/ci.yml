@@ -314,7 +314,7 @@ jobs:
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
       - name: Start Repair Service on the runner
-        if: matrix.suite == 'backend' || matrix.flow == 'repair'
+        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
         shell: bash
         run: |
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5436/repair_db?sslmode=disable'
