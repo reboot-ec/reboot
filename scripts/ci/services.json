@@ -37,6 +37,6 @@
     "route": "/api/v1/donations", "health": "/actuator/health", "priority": 70,
     "module": "backend/donation-service", "port": 8086, "requires": ["identity", "organization", "device", "publication"],
     "postgresPort": 5437, "kafka": true,
-    "integration": ["DonationPersistenceIT"]
+    "integration": ["DonationPersistenceIT", "DonationRestartIT"]
   }
 }

@@ -364,4 +364,152 @@ class DonationServiceTest {
         fails(KEY_REUSED, () -> service.execute(new Command(prior.key(), donor, id, ACCEPT, 1)));
         verify(device, never()).reserve(any(), any());
     }
+
+    @ParameterizedTest
+    @CsvSource({"REQUESTED,REJECT,false","REQUESTED,ACCEPT,false","REQUESTED,CANCEL,true",
+            "ACCEPTED,DELIVER,false","DELIVERED,CONFIRM_RECEIPT,true"})
+    void wrongPartyCannotExerciseValidEdge(Status state, Action action, boolean personal) {
+        long version = state == REQUESTED ? 1 : state == ACCEPTED ? 2 : 3;
+        given(state, version);
+        fails(FORBIDDEN, () -> service.execute(command(personal ? donor : writer, action, version)));
+        verify(repository, never()).start(any(), any());
+        noCompensation();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"REJECTED,ACCEPT,2","REJECTED,REJECT,2","CANCELLED,DELIVER,3",
+            "CANCELLED,ACCEPT,2","COMPLETED,CONFIRM_RECEIPT,4","DELIVERED,DELIVER,3",
+            "ACCEPTED,REJECT,2","ACCEPTED,ACCEPT,2","REQUESTED,CONFIRM_RECEIPT,1"})
+    void freshKeyCannotRestartOrSkipLifecycle(Status state, Action action, long version) {
+        given(state, version);
+        fails(INVALID_TRANSITION, () -> service.execute(command(action == CONFIRM_RECEIPT ? writer : donor,
+                action, version)));
+        noCompensation();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"INDIVIDUAL","UNKNOWN"})
+    void explicitScopeCannotConvertAccountCategory(String category) {
+        when(access.profile(writer.userId())).thenReturn(new Profile("ACTIVE","VERIFIED",category,true));
+        fails(FORBIDDEN, () -> service.read(writer,id));
+        verify(access,never()).membership(any());
+    }
+
+    @Test
+    void missingMembershipDeniesEvenCommittedReplay() {
+        given(CANCELLED,2);
+        Command c = command(writer,CANCEL,1);
+        when(repository.receipt(writer,c.key())).thenReturn(Optional.of(new Receipt(c,donation(CANCELLED,2))));
+        when(access.membership(writer)).thenReturn(null);
+        fails(FORBIDDEN, () -> service.execute(c));
+        verify(repository,never()).receipt(any(),any());
+    }
+
+    @Test
+    void donorCancellationRequiresLiveGrantAndQueuesCleanup() {
+        given(ACCEPTED,2);
+        when(device.active(attempt)).thenReturn(false,true);
+        fails(INELIGIBLE, () -> service.execute(command(donor,CANCEL,2)));
+        assertEquals(donation(CANCELLED,3), service.execute(command(donor,CANCEL,2)));
+        verify(repository).phase(attempt,RELEASING);
+        verify(outbox).append(argThat(e -> e.to()==CANCELLED && e.version()==3));
+    }
+
+    @Test
+    void institutionRevokedAfterHoldAbandonsSelection() {
+        given(REQUESTED,1);
+        when(repository.begin(eq(id),any())).thenReturn(true);
+        when(device.active(any())).thenReturn(true);
+        when(publication.held(any())).thenReturn(true);
+        when(access.activeInstitution(writer.organizationId())).thenReturn(true,false);
+        fails(INELIGIBLE, () -> service.execute(command(donor,ACCEPT,1)));
+        verify(repository).abandon(any(),eq(INELIGIBLE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans={true,false})
+    void lostGrantAtDeliveryQuarantinesOperation(boolean reservation) {
+        given(ACCEPTED,2);
+        when(device.active(attempt)).thenReturn(reservation);
+        when(publication.held(attempt)).thenReturn(!reservation);
+        fails(EVIDENCE_MISMATCH, () -> service.execute(command(donor,DELIVER,2)));
+        verify(repository).suspend(attempt,EVIDENCE_MISMATCH);
+        noCompensation();
+    }
+
+    @Test
+    void changedVersionOnSameKeyIsNotAReplay() {
+        given(DELIVERED,3);
+        Command prior = command(donor,DELIVER,2);
+        when(repository.receipt(donor,prior.key())).thenReturn(Optional.of(new Receipt(prior,donation(DELIVERED,3))));
+        fails(KEY_REUSED, () -> service.execute(new Command(prior.key(),donor,id,DELIVER,3)));
+        noCompensation();
+    }
+
+    @Test
+    void closureForAnotherReservationCannotAuthorizeTransfer() {
+        given(DELIVERED,3);
+        Attempt other = new Attempt(attempt.attemptId(),randomUUID(),listing,writer.organizationId());
+        when(publication.closed(attempt)).thenReturn(Optional.of(new Closure(other,closure.changedAt())));
+        fails(EVIDENCE_MISMATCH, () -> service.execute(command(writer,CONFIRM_RECEIPT,3)));
+        verify(repository).suspend(attempt,EVIDENCE_MISMATCH);
+        verify(device,never()).transfer(any(),any());
+        noCompensation();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"UNKNOWN,4,5","COMMITTED,3,4","COMMITTED,4,6"})
+    void ambiguousOrStaleProofFreezesDelivered(String outcome,long before,long after) {
+        given(DELIVERED,3);
+        Transfer t = new Transfer(randomUUID(),attempt);
+        when(repository.operation(listing.deviceId())).thenReturn(Optional.of(new Operation(attempt,TRANSFERRING,t.transferId())));
+        when(device.lookup(t)).thenReturn(Optional.of(new Proof(t,outcome,before,after,closure.changedAt())));
+        assertEquals(donation(DELIVERED,3),service.reconcile(id));
+        verify(repository).suspend(attempt,EVIDENCE_MISMATCH);
+        verifyNoInteractions(outbox);
+        noCompensation();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"device,reserve_PUT,reservations","publication,hold_PUT,holds",
+            "publication,close_PUT,closure","device,transfer_PUT,transfers"})
+    void providerSignalsRecordLatencyAndTimeout(String provider,String operation,String counter) {
+        var signals = new Signals(mock(org.springframework.jdbc.core.JdbcTemplate.class));
+        try (var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+            io.micrometer.core.instrument.Metrics.addRegistry(meters);
+            try {
+                signals.timed(provider,operation,()->new Dependencies.Reply(200,null));
+                assertThrows(IllegalStateException.class,()->signals.timed(provider,operation,()->{
+                    throw new IllegalStateException(new java.util.concurrent.TimeoutException());
+                }));
+                for (String outcome : List.of("success","timeout")) {
+                    assertEquals(1,meters.get("donation.dependency").tags("provider",provider,
+                            "operation",operation,"outcome",outcome).timer().count());
+                    assertEquals(1,meters.get("donation."+counter).tags("operation",operation,
+                            "outcome",outcome).counter().count());
+                }
+                assertEquals(1,meters.get("donation.dependency.errors")
+                        .tags("provider",provider,"outcome","timeout").counter().count());
+            } finally {
+                io.micrometer.core.instrument.Metrics.removeRegistry(meters);
+            }
+        }
+    }
+
+    @Test
+    void retryAfterTimeoutLooksUpThenReusesSameTransfer() {
+        given(DELIVERED,3);
+        Command c = command(writer,CONFIRM_RECEIPT,3);
+        Transfer t = new Transfer(randomUUID(),attempt);
+        when(repository.receipt(writer,c.key())).thenReturn(Optional.of(new Receipt(c,null)));
+        when(repository.operation(listing.deviceId())).thenReturn(Optional.of(new Operation(attempt,TRANSFERRING,t.transferId())));
+        when(device.transfer(t,writer)).thenThrow(new Failure(DEPENDENCY_UNAVAILABLE));
+        assertEquals(donation(DELIVERED,3),service.execute(c));
+        var ordered = inOrder(device);
+        ordered.verify(device).lookup(t);
+        ordered.verify(device).transfer(t,writer);
+        verify(publication,never()).close(any());
+        verifyNoInteractions(outbox);
+        noCompensation();
+    }
 }
