@@ -1,0 +1,82 @@
+server:
+  port: ${SERVER_PORT:8086}
+
+spring:
+  application:
+    name: donation-service
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5437/donation_db}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      connection-timeout: 3000
+      validation-timeout: 1000
+      data-source-properties:
+        sslmode: verify-full
+        sslrootcert: ${DONATION_DB_SSL_ROOT_CERT:/app/rds/global-bundle.pem}
+        "[logServerErrorDetail]": false
+  flyway:
+    enabled: true
+    clean-disabled: true
+  task:
+    scheduling:
+      pool:
+        size: 2
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 10000
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+
+logging:
+  pattern:
+    dateformat: "yyyy-MM-dd'T'HH:mm:ss.SSSXXX,UTC"
+  level:
+    org.springframework.kafka.support.LoggingProducerListener: "OFF"
+    org.apache.kafka: WARN
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+donation:
+  private-enabled: ${DONATION_PRIVATE_ENABLED:false}
+  outbox-enabled: ${DONATION_OUTBOX_ENABLED:false}
+  recovery-enabled: ${DONATION_RECOVERY_ENABLED:false}
+  workload-issuer: ${DONATION_WORKLOAD_ISSUER:}
+  workload-jwks-uri: ${DONATION_WORKLOAD_JWKS_URI:}
+  workload-subject: ${DONATION_WORKLOAD_SUBJECT:}
+  token-directory: ${DONATION_TOKEN_DIRECTORY:}
+  allow-local-docker-http: ${DONATION_ALLOW_LOCAL_DOCKER_HTTP:false}
+  identity-base-url: ${DONATION_IDENTITY_BASE_URL:}
+  organization-base-url: ${DONATION_ORGANIZATION_BASE_URL:}
+  device-base-url: ${DONATION_DEVICE_BASE_URL:}
+  publication-base-url: ${DONATION_PUBLICATION_BASE_URL:}
+  cursor-secret: ${DONATION_CURSOR_SECRET:}
+  oidc-enabled: ${DONATION_OIDC_ENABLED:false}
+  oidc-issuer: ${DONATION_OIDC_ISSUER:}
+  oidc-audience: ${DONATION_OIDC_AUDIENCE:}
+  oidc-public-key: ${DONATION_OIDC_PUBLIC_KEY:}
