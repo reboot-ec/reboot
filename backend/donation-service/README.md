@@ -133,9 +133,58 @@ Para Failsafe usar una base de pruebas aislada y vacía en loopback. Configurar 
 DONATION_TEST_DB_USER, DONATION_TEST_DB_PASSWORD y DONATION_TEST_JDBC_URL
 (`jdbc:postgresql://127.0.0.1:5437/donation_db?sslmode=disable`). La suite usa PostgreSQL real
 y proveedores simulados. La prueba de orden de envío presupone una cola aislada. CI aprovisiona Kafka
-y expone DONATION_TEST_KAFKA. Las pruebas con el broker y los recorridos E2E completos quedan para el
-issue de pruebas de Donation.
+y expone `DONATION_TEST_KAFKA=127.0.0.1:9092`. Crear el tema con el inicializador local.
+Ejecutar juntas las dos fases ordenadas de DonationRestartIT. El productor usa primero un
+destino local inaccesible y luego el broker real. Se deduplican los eventos por eventId.
 
 ```powershell
-.\mvnw.cmd -pl backend/donation-service -am "-Dit.test=DonationPersistenceIT" "-Dfailsafe.failIfNoSpecifiedTests=false" verify
+.\mvnw.cmd -pl backend/donation-service -am "-Dit.test=DonationPersistenceIT,DonationRestartIT" "-Dfailsafe.failIfNoSpecifiedTests=false" verify
 ```
+
+### Ejemplo de solicitud y consulta
+
+Con un token institucional de prueba y los UUID de la institución y del anuncio en variables locales,
+conservar la clave para repetir la misma solicitud si se pierde la respuesta.
+
+```powershell
+$base = 'http://127.0.0.1:8086/api/v1/donations'
+$key = [guid]::NewGuid().ToString()
+$headers = @{Authorization="Bearer $env:RECIPIENT_TOKEN"; 'Idempotency-Key'=$key}
+$body = @{publicationId=$env:PUBLICATION_ID; purpose='Laboratorio'} | ConvertTo-Json
+$created = Invoke-RestMethod -Method Post -Uri "${base}?organizationId=$env:INSTITUTION_ID" -Headers $headers -ContentType 'application/json' -Body $body
+Invoke-RestMethod -Uri "$base/$($created.data.id)?organizationId=$env:INSTITUTION_ID" -Headers $headers
+```
+
+### REBOOT-75 · E2E y carga local
+
+Estado de todas las ejecuciones **Not Run**. El controlador declara las ocho operaciones con
+`@Operation`. El recorrido de transferencia comprueba rutas y métodos de `/v3/api-docs`.
+La matriz y la guía de evidencias están en `reboot-documentation/services/donation-service/reboot-75.md`.
+
+Usar el entorno Linux aislado de [CI](../../.github/workflows/ci.yml) con los seis servicios,
+PostgreSQL, Kafka, `E2E_REPAIR=true`, `E2E_DONATION=true` y `RUNNER_TEMP`. El emisor de pruebas
+renueva los JWT cada minuto. La prueba de interrupción pausa y reanuda únicamente el proceso
+Publication del runner durante la limpieza. No usar el recorrido contra servicios compartidos.
+
+```powershell
+python tests/e2e/run.py -k donation
+k6 run -e DONATION_LOAD_PROFILE=smoke --summary-export k6-donation-smoke.json tests/load/donation-load.js
+```
+
+Seleccionar un perfil por entorno local limpio con `DONATION_LOAD_PROFILE` o `local_profile` en CI.
+Nunca dirigir carga a AWS.
+
+| Perfil | Tráfico |
+| --- | --- |
+| smoke | 5 VU durante 30 s |
+| baseline | 10 solicitudes/s durante 10 min, 80 % lecturas y 20 % escrituras |
+| load | 20 VU durante 2 min |
+| stress | 20, 40 y 60 VU durante 1 min por nivel |
+| spike | 5, 60 y 5 VU durante 30 s por nivel |
+
+Exigir p95 inferior a 2000 ms, errores inesperados inferiores al 1 % y comprobaciones exitosas
+superiores al 99 %. Revisar `donation_requests`, `donation_latency`, `donation_active_vus` y
+`donation_unexpected`. Baseline exige 6000 solicitudes medidas sin iteraciones perdidas.
+La verificación final exige un conflicto esperado entre dos instituciones, rechazo de la alternativa,
+cancelación, visibilidad restaurada y archivo del equipo tras la liberación. Conservar los XML
+sanitizados y el resumen k6 con SHA y perfil. Verificar por separado el drenaje del Outbox.

@@ -25,6 +25,27 @@ def sign(claims):
     return message + "." + encode(signature)
 
 
+def refresh_donation_tokens():
+    from pathlib import Path
+    directory = Path(os.environ["RUNNER_TEMP"]) / "donation-tokens"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    while True:
+        for provider, operations in (("device", ("eligibility", "reserve", "transfer")),
+                                     ("publication", ("eligibility", "hold", "close")),
+                                     ("device", ("reader",))):
+            for operation in operations:
+                client = "publication" if operation == "reader" else "donation"
+                scope = "eligibility" if operation == "reader" else operation
+                now = int(time.time())
+                token = sign(dict(iss="https://127.0.0.1:9443", sub=client, azp=f"reboot-{client}-service",
+                                  aud=["reboot-" + provider], scope=f"{provider}:{scope}:donation",
+                                  iat=now, exp=now+180))
+                temp = directory / "next.tmp"
+                temp.write_text(token, encoding="ascii")
+                temp.replace(directory / f"{provider}-{operation}.jwt")
+        time.sleep(60)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -114,6 +135,8 @@ if __name__ == "__main__":
     modulus = encode(bytes.fromhex(raw.decode().strip().split("=")[1]))
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("issuer.crt", "tls.pem")
+    if os.getenv("E2E_DONATION") == "true":
+        threading.Thread(target=refresh_donation_tokens, daemon=True).start()
     for host in (os.environ["BRIDGE_IP"], "127.0.0.1"):
         server = ThreadingHTTPServer((host, 9443), Handler)
         server.socket = tls.wrap_socket(server.socket, server_side=True)

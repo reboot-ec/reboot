@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       local_profile:
-        description: Local k6 profile (baseline and spike apply to Device, Publication and Repair)
+        description: Local k6 profile (baseline and spike apply to Device, Publication, Repair and Donation)
         type: choice
         options: [smoke, baseline, load, stress, spike, all]
         default: smoke
@@ -219,12 +219,23 @@ jobs:
           PUBLICATION_DB_ADMIN_PASSWORD=$publication_admin_password
           JWT_SECRET=$jwt_secret
           EOF
-      - name: Prepare isolated Repair credentials and HTTPS issuer
-        if: matrix.suite == 'backend' || matrix.flow == 'repair'
+      - name: Prepare isolated Repair and Donation credentials and HTTPS issuer
+        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
         shell: bash
         run: |
           set -euo pipefail
           umask 077
+          export E2E_DONATION=${{ matrix.suite == 'backend' || matrix.flow == 'donation' }}
+          echo "E2E_DONATION=$E2E_DONATION" >> "$GITHUB_ENV"
+          donation_overlay=""
+          if [[ "$E2E_DONATION" == true ]]; then
+            donation_overlay=:infrastructure/docker/compose.donation.yml
+            for key in DONATION_DB_PASSWORD DONATION_DB_ADMIN_PASSWORD DONATION_CURSOR_SECRET; do
+              value=$(openssl rand -hex 32)
+              echo "::add-mask::$value"
+              echo "$key=$value" >> "$GITHUB_ENV"
+            done
+          fi
           issuer="$PWD/tests/e2e/workload_issuer.py"
           cd "$RUNNER_TEMP"
           export BRIDGE_IP=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
@@ -244,7 +255,7 @@ jobs:
           curl --cacert issuer.crt --retry 10 --retry-connrefused --retry-delay 1 -fsS https://127.0.0.1:9443/jwks >/dev/null
           cat >> "$GITHUB_ENV" <<EOF
           BRIDGE_IP=$BRIDGE_IP
-          COMPOSE_FILE=$COMPOSE_FILE:infrastructure/docker/compose.repair.yml:tests/e2e/repair.yml
+          COMPOSE_FILE=$COMPOSE_FILE:infrastructure/docker/compose.repair.yml:tests/e2e/repair.yml$donation_overlay
           E2E_REPAIR=true
           E2E_INVITATION_WORKLOAD=true
           RESERVATION_ISSUER=https://127.0.0.1:9443
@@ -265,6 +276,9 @@ jobs:
             docker compose exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
               --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
           fi
+          if [[ "$E2E_DONATION" == true ]]; then
+            docker compose up -d --no-build --wait --wait-timeout 120 donation-db
+          fi
       - name: Start Device Service on the runner
         shell: bash
         run: |
@@ -273,6 +287,9 @@ jobs:
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
           if [[ "${E2E_REPAIR:-}" == true ]]; then
             export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
+          fi
+          if [[ "$E2E_DONATION" == true ]]; then
+            export DONATION_ENABLED=true RESERVATION_DONATION_SUBJECT=donation RESERVATION_PUBLICATION_SUBJECT=publication
           fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
@@ -286,11 +303,18 @@ jobs:
           export PUBLICATION_IDENTITY_BASE_URL=http://127.0.0.1:8081
           export PUBLICATION_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
           export PUBLICATION_DEVICE_BASE_URL=http://127.0.0.1:8083
+          if [[ "$E2E_DONATION" == true ]]; then
+            export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
+            export DONATION_ENABLED=true DONATION_SUBJECT=donation DONATION_AUDIENCE=reboot-publication
+            export DONATION_ISSUER="$RESERVATION_ISSUER" DONATION_JWKS_URI="$RESERVATION_JWKS_URI"
+            export DONATION_DEVICE_TOKEN_FILE="$RUNNER_TEMP/donation-tokens/device-reader.jwt"
+            test -s "$DONATION_DEVICE_TOKEN_FILE"
+          fi
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
       - name: Start Repair Service on the runner
-        if: matrix.suite == 'backend' || matrix.flow == 'repair'
+        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
         shell: bash
         run: |
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5436/repair_db?sslmode=disable'
@@ -300,11 +324,26 @@ jobs:
           nohup java -Djavax.net.ssl.trustStore="$RUNNER_TEMP/trust.jks" -Djavax.net.ssl.trustStoreType=JKS \
             -jar e2e-jars/repair.jar > "$RUNNER_TEMP/repair-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/repair-service.pid"
+      - name: Start Donation Service on the runner
+        if: matrix.suite == 'backend' || matrix.flow == 'donation'
+        run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5437/donation_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=donation_user SPRING_DATASOURCE_PASSWORD="$DONATION_DB_PASSWORD"
+          export DONATION_IDENTITY_BASE_URL=http://127.0.0.1:8081 DONATION_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
+          export DONATION_DEVICE_BASE_URL=http://127.0.0.1:8083 DONATION_PUBLICATION_BASE_URL=http://127.0.0.1:8084
+          export DONATION_WORKLOAD_ISSUER="$RESERVATION_ISSUER" DONATION_WORKLOAD_JWKS_URI="$RESERVATION_JWKS_URI"
+          export DONATION_WORKLOAD_SUBJECT=donation DONATION_TOKEN_DIRECTORY="$RUNNER_TEMP/donation-tokens"
+          export DONATION_PRIVATE_ENABLED=true DONATION_OUTBOX_ENABLED=true DONATION_RECOVERY_ENABLED=true
+          export DONATION_OUTBOX_POLL_MS=20 DONATION_RECOVERY_POLL_MS=300
+          nohup java -Djavax.net.ssl.trustStore="$RUNNER_TEMP/trust.jks" -Djavax.net.ssl.trustStoreType=JKS \
+            -jar e2e-jars/donation.jar > "$RUNNER_TEMP/donation-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/donation-service.pid"
       - name: Wait for all services to report healthy
         shell: bash
         run: |
           ports=(8081 8082 8083 8084)
           if [[ "${E2E_REPAIR:-}" == true ]]; then ports+=(8085); fi
+          if [[ "$E2E_DONATION" == true ]]; then ports+=(8086); fi
           for port in "${ports[@]}"; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
@@ -364,7 +403,10 @@ jobs:
         run: |
           set -euo pipefail
           script="$PROFILE.js"
-          if [[ "$FLOW" == repair ]]; then
+          if [[ "$FLOW" == donation ]]; then
+            script=donation-load.js
+            export DONATION_LOAD_PROFILE="$PROFILE"
+          elif [[ "$FLOW" == repair ]]; then
             script=repair-load.js
             export REPAIR_LOAD_PROFILE="$PROFILE"
           elif [[ "$FLOW" != identity-organization ]]; then
@@ -416,7 +458,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for service in repair publication device issuer; do
+          for service in donation repair publication device issuer; do
             pid="$RUNNER_TEMP/$service-service.pid"
             if [[ -f "$pid" ]]; then kill "$(cat "$pid")" || true; fi
           done
