@@ -34,6 +34,7 @@ class DonationServiceTest {
     private final Actor writer = new Actor(randomUUID(), randomUUID());
     private final Listing listing = new Listing(randomUUID(), randomUUID(), donor.userId(), 9, 4);
     private final Attempt attempt = new Attempt(randomUUID(), randomUUID(), listing, writer.organizationId());
+    private final Closure closure = new Closure(attempt, java.time.Instant.parse("2026-12-22T18:00:00Z"));
     private final Request request = new Request(listing.publicationId(), "  School lab  ");
 
     @BeforeEach
@@ -252,9 +253,9 @@ class DonationServiceTest {
 
         given(DELIVERED, 3);
         Command receipt = command(writer, CONFIRM_RECEIPT, 3);
-        when(publication.closed(attempt)).thenReturn(true);
+        when(publication.closed(attempt)).thenReturn(Optional.of(closure));
         when(device.transfer(any(), eq(writer))).thenAnswer(invocation ->
-                Optional.of(new Proof(invocation.getArgument(0), "COMMITTED", 4, 5)));
+                Optional.of(new Proof(invocation.getArgument(0), "COMMITTED", 4, 5, closure.changedAt().plusSeconds(1))));
         assertEquals(donation(COMPLETED, 4), service.execute(receipt));
 
         var order = inOrder(repository, device, publication);
@@ -265,9 +266,9 @@ class DonationServiceTest {
         assertEquals(attempt, transfer.attempt());
         order.verify(publication).close(attempt);
         order.verify(publication).closed(attempt);
-        order.verify(repository).recordClosure(transfer);
+        order.verify(repository).recordClosure(transfer, closure);
         order.verify(device).transfer(transfer, writer);
-        order.verify(repository).recordTransfer(new Proof(transfer, "COMMITTED", 4, 5));
+        order.verify(repository).recordTransfer(new Proof(transfer, "COMMITTED", 4, 5, closure.changedAt().plusSeconds(1)));
         order.verify(repository).save(donation(COMPLETED, 4));
         var events = ArgumentCaptor.forClass(Event.class);
         verify(outbox, times(2)).append(events.capture());
@@ -284,7 +285,7 @@ class DonationServiceTest {
     @Test
     void missingClosureProofFreezesDeliveryWithoutTransferOrRelease() {
         given(DELIVERED, 3);
-        when(publication.closed(attempt)).thenReturn(false);
+        when(publication.closed(attempt)).thenReturn(Optional.empty());
         assertEquals(donation(DELIVERED, 3), service.execute(command(writer, CONFIRM_RECEIPT, 3)));
         verify(publication).closed(attempt);
         verify(device, never()).transfer(any(), any());
@@ -296,7 +297,7 @@ class DonationServiceTest {
     @Test
     void uncertainTransferRecoversOnlyFromMatchingProofWithOriginalIds() {
         given(DELIVERED, 3);
-        when(publication.closed(attempt)).thenReturn(true);
+        when(publication.closed(attempt)).thenReturn(Optional.of(closure));
         when(device.transfer(any(), eq(writer))).thenReturn(Optional.empty());
         assertEquals(donation(DELIVERED, 3), service.execute(command(writer, CONFIRM_RECEIPT, 3)));
         var capture = ArgumentCaptor.forClass(Transfer.class);
@@ -304,10 +305,10 @@ class DonationServiceTest {
         Transfer original = capture.getValue();
         assertEquals(attempt, original.attempt());
         assertNotNull(original.transferId());
-        verify(repository).recordClosure(original);
+        verify(repository).recordClosure(original, closure);
         when(repository.operation(listing.deviceId())).thenReturn(Optional.of(
                 new Operation(attempt, TRANSFERRING, original.transferId())));
-        Proof proof = new Proof(original, "COMMITTED", 4, 5);
+        Proof proof = new Proof(original, "COMMITTED", 4, 5, closure.changedAt().plusSeconds(1));
         when(device.lookup(original)).thenReturn(Optional.empty()).thenReturn(Optional.of(proof));
 
         var restarted = new DonationService(repository, access, device, publication, outbox);
@@ -330,7 +331,7 @@ class DonationServiceTest {
         when(repository.operation(listing.deviceId())).thenReturn(Optional.of(
                 new Operation(attempt, TRANSFERRING, original.transferId())));
         when(device.lookup(original)).thenReturn(Optional.of(
-                new Proof(new Transfer(randomUUID(), attempt), "COMMITTED", 4, 5)));
+                new Proof(new Transfer(randomUUID(), attempt), "COMMITTED", 4, 5, closure.changedAt().plusSeconds(1))));
         assertEquals(donation(DELIVERED, 3), service.reconcile(id));
         verify(device).lookup(original);
         verify(device, never()).transfer(any(), any());
@@ -348,7 +349,7 @@ class DonationServiceTest {
         Receipt receipt = new Receipt(reject, rejected);
         verify(repository).finish(receipt);
         given(REJECTED, 2);
-        when(repository.receipt(reject.key())).thenReturn(Optional.of(receipt));
+        when(repository.receipt(donor, reject.key())).thenReturn(Optional.of(receipt));
         assertEquals(rejected, service.execute(reject));
         verify(repository, times(1)).save(any());
         verify(outbox, times(1)).append(any());
@@ -359,7 +360,7 @@ class DonationServiceTest {
     void sameKeyWithChangedActionIsRejected() {
         given(REJECTED, 2);
         Command prior = command(donor, REJECT, 1);
-        when(repository.receipt(prior.key())).thenReturn(Optional.of(new Receipt(prior, donation(REJECTED, 2))));
+        when(repository.receipt(donor, prior.key())).thenReturn(Optional.of(new Receipt(prior, donation(REJECTED, 2))));
         fails(KEY_REUSED, () -> service.execute(new Command(prior.key(), donor, id, ACCEPT, 1)));
         verify(device, never()).reserve(any(), any());
     }

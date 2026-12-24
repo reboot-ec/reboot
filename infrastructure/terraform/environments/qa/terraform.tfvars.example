@@ -96,6 +96,21 @@ service_overrides = {
     priority          = 50
     health_check_path = "/actuator/health"
   }
+  donation = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "donation-service"
+    port              = 8086
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 1
+    image_tag         = "qa"
+    path_prefix       = "/api/v1/donations"
+    priority          = 70
+    health_check_path = "/actuator/health"
+  }
 }
 
 additional_database_configs = {
@@ -113,6 +128,11 @@ additional_database_configs = {
     database_name        = "repair_db"
     master_username      = "repair_admin"
     application_username = "repair_user"
+  }
+  donation = {
+    database_name        = "donation_db"
+    master_username      = "donation_admin"
+    application_username = "donation_user"
   }
 }
 

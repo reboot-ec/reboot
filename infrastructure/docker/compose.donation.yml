@@ -1,0 +1,75 @@
+services:
+  donation-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DONATION_DB_NAME:-donation_db}
+      POSTGRES_PASSWORD: ${DONATION_DB_ADMIN_PASSWORD:?Set DONATION_DB_ADMIN_PASSWORD for local initialization}
+      DONATION_DB_USER: ${DONATION_DB_USER:-donation_user}
+      DONATION_DB_PASSWORD: ${DONATION_DB_PASSWORD:?Set DONATION_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${DONATION_DB_HOST_PORT:-5437}:5432"
+    volumes:
+      - donation_data:/var/lib/postgresql/data
+      - ./donation-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - donation-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$DONATION_DB_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  donation-service:
+    build:
+      context: ../..
+      dockerfile: backend/donation-service/Dockerfile
+    environment:
+      SERVER_PORT: 8086
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-}
+      DONATION_ALLOW_LOCAL_DOCKER_HTTP: "true"
+      DONATION_IDENTITY_BASE_URL: ${DONATION_IDENTITY_BASE_URL:-http://identity-service:8081}
+      DONATION_ORGANIZATION_BASE_URL: ${DONATION_ORGANIZATION_BASE_URL:-http://organization-service:8082}
+      DONATION_DEVICE_BASE_URL: ${DONATION_DEVICE_BASE_URL:-http://device-service:8083}
+      DONATION_PUBLICATION_BASE_URL: ${DONATION_PUBLICATION_BASE_URL:-http://publication-service:8084}
+      DONATION_PRIVATE_ENABLED: ${DONATION_PRIVATE_ENABLED:-false}
+      DONATION_OUTBOX_ENABLED: ${DONATION_OUTBOX_ENABLED:-false}
+      DONATION_RECOVERY_ENABLED: ${DONATION_RECOVERY_ENABLED:-false}
+      DONATION_WORKLOAD_ISSUER: ${DONATION_WORKLOAD_ISSUER:-}
+      DONATION_WORKLOAD_JWKS_URI: ${DONATION_WORKLOAD_JWKS_URI:-}
+      DONATION_WORKLOAD_SUBJECT: ${DONATION_WORKLOAD_SUBJECT:-}
+      DONATION_TOKEN_DIRECTORY: ${DONATION_TOKEN_DIRECTORY:-}
+      DONATION_CURSOR_SECRET: ${DONATION_CURSOR_SECRET:-}
+      DONATION_OIDC_ISSUER: ${DONATION_OIDC_ISSUER:-}
+      DONATION_OIDC_AUDIENCE: ${DONATION_OIDC_AUDIENCE:-}
+      DONATION_OIDC_PUBLIC_KEY: ${DONATION_OIDC_PUBLIC_KEY:-}
+      DONATION_OIDC_ENABLED: ${DONATION_OIDC_ENABLED:-false}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://donation-db:5432/${DONATION_DB_NAME:-donation_db}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${DONATION_DB_USER:-donation_user}
+      SPRING_DATASOURCE_PASSWORD: ${DONATION_DB_PASSWORD:?Set DONATION_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${DONATION_HOST_PORT:-8086}:8086"
+    networks:
+      - donation-network
+      - kafka-host
+      - services-network
+    depends_on:
+      donation-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8086/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  donation_data:
+
+networks:
+  donation-network:
+    # Docker Desktop needs a bridge that can publish the loopback ports.
+    driver: bridge

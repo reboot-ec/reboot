@@ -5,3 +5,4 @@ publication.published.v1
 publication.closed.v1
 publication.cancelled.v1
 reboot.publication.events.v1
+donation.status-changed.v1

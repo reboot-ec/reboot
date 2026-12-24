@@ -31,5 +31,12 @@
     "module": "backend/repair-service", "port": 8085, "requires": ["identity", "organization", "device"],
     "postgresPort": 5436, "kafka": true,
     "integration": ["RepairServiceIT", "RepairPersistenceIT", "RepairRestartIT"]
+  },
+  "donation": {
+    "coordinates": "com.reboot:donation-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/donations", "health": "/actuator/health", "priority": 70,
+    "module": "backend/donation-service", "port": 8086, "requires": ["identity", "organization", "device", "publication"],
+    "postgresPort": 5437, "kafka": true,
+    "integration": ["DonationPersistenceIT"]
   }
 }
