@@ -288,7 +288,8 @@ class DonationPersistenceIT {
 
     @Test
     void rollbackDoesNotCountOrExposeTransition() {
-        try (var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
             io.micrometer.core.instrument.Metrics.addRegistry(registry);
             try {
                 var count = registry.counter("donation.transitions","action","REJECTED","outcome","committed");
@@ -308,6 +309,8 @@ class DonationPersistenceIT {
             } finally {
                 io.micrometer.core.instrument.Metrics.removeRegistry(registry);
             }
+        } finally {
+            registry.close();
         }
     }
 
@@ -321,7 +324,8 @@ class DonationPersistenceIT {
                 next_attempt_at=now() where attempt_id=?
                 """,binding.attemptId());
         var worker = new Recovery(db,service,store);
-        try (var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
             new Signals(db).bindTo(meters);
             io.micrometer.core.instrument.Metrics.addRegistry(meters);
             try {
@@ -335,6 +339,8 @@ class DonationPersistenceIT {
             } finally {
                 io.micrometer.core.instrument.Metrics.removeRegistry(meters);
             }
+        } finally {
+            meters.close();
         }
         assertTrue(db.queryForObject("""
                 select attempts=10 and suspended_at is not null and phase='RELEASING'

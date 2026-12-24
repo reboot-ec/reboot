@@ -475,7 +475,8 @@ class DonationServiceTest {
             "publication,close_PUT,closure","device,transfer_PUT,transfers"})
     void providerSignalsRecordLatencyAndTimeout(String provider,String operation,String counter) {
         var signals = new Signals(mock(org.springframework.jdbc.core.JdbcTemplate.class));
-        try (var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
             io.micrometer.core.instrument.Metrics.addRegistry(meters);
             try {
                 signals.timed(provider,operation,()->new Dependencies.Reply(200,null));
@@ -493,6 +494,8 @@ class DonationServiceTest {
             } finally {
                 io.micrometer.core.instrument.Metrics.removeRegistry(meters);
             }
+        } finally {
+            meters.close();
         }
     }
 

@@ -74,7 +74,8 @@ class DonationRestartIT {
         assertEquals(3,initialIds.size());
         var offline = new DefaultKafkaProducerFactory<String,String>(
                 Map.of("bootstrap.servers","127.0.0.1:1","max.block.ms",500),new StringSerializer(),new StringSerializer());
-        try (var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
             new Signals(db).bindTo(meters);
             io.micrometer.core.instrument.Metrics.addRegistry(meters);
             try {
@@ -85,6 +86,7 @@ class DonationRestartIT {
                 io.micrometer.core.instrument.Metrics.removeRegistry(meters);
             }
         } finally {
+            meters.close();
             offline.destroy();
         }
         assertTrue(db.queryForObject("""
@@ -120,9 +122,12 @@ class DonationRestartIT {
         db.update("update donation_outbox set next_attempt_at=now() where donation_id=?",id);
         var publisher = new OutboxPublisher(db,kafka);
         expected.forEach(ignored -> publisher.publish());
-        try (var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry()) {
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
             new Signals(db).bindTo(meters);
             assertEquals(0,meters.get("donation.outbox.pending").gauge().value());
+        } finally {
+            meters.close();
         }
         assertEquals(4,db.queryForObject("select count(*) from donation_outbox where donation_id=? and published_at is not null",
                 Integer.class,id));
