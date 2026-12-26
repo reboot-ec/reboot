@@ -47,6 +47,8 @@ public final class ReservationFilter extends OncePerRequestFilter {
     private final String audience;
     private final String donation;
     private final String publication;
+    private final String recycling;
+    private final String publicationReader;
 
     ReservationFilter(Environment env, RestTemplateBuilder http, JwtDecoder users, boolean oidc,
                       DeviceAccessClient access, DeviceSecurityErrorHandler errors) {
@@ -60,6 +62,8 @@ public final class ReservationFilter extends OncePerRequestFilter {
         donation = env.getProperty("donation.enabled", Boolean.class, false)
                 ? env.getProperty("reservation.donation.subject", "") : "";
         publication = donation.isBlank() ? "" : env.getProperty("reservation.publication.subject", "");
+        recycling = env.getProperty("reservation.recycling.subject", "");
+        publicationReader = env.getProperty("reservation.publication.subject", "");
         audience = env.getProperty("reservation.audience", "");
         String issuer = env.getProperty("reservation.issuer", "");
         String jwks = env.getProperty("reservation.jwks-uri", "");
@@ -103,7 +107,21 @@ public final class ReservationFilter extends OncePerRequestFilter {
         String scope = operation(request);
         String expectedSubject = subject;
         String expectedClient = client;
-        if (!scope.equals("device:reserve:repair")) {
+        if (scope.endsWith(":recycling")) {
+            if (recycling.isBlank() || recycling.equals(subject) || recycling.equals(donation)) {
+                throw DeviceAccessClient.forbidden();
+            }
+            expectedSubject = recycling;
+            expectedClient = "reboot-recycling-service";
+            boolean readOnly = scope.equals("device:eligibility:recycling")
+                    || (scope.equals("device:reserve:recycling") && "GET".equals(request.getMethod()));
+            if (readOnly && !publicationReader.isBlank() && !publicationReader.equals(subject)
+                    && !publicationReader.equals(donation) && !publicationReader.equals(recycling)
+                    && publicationReader.equals(jwt.getSubject())) {
+                expectedSubject = publicationReader;
+                expectedClient = "reboot-publication-service";
+            }
+        } else if (!scope.equals("device:reserve:repair")) {
             if (donation.isBlank() || donation.equals(subject) || client.equals("reboot-donation-service")) {
                 throw DeviceAccessClient.forbidden();
             }
@@ -121,7 +139,10 @@ public final class ReservationFilter extends OncePerRequestFilter {
                 || !Arrays.asList(scopes.split(" ")).contains(scope)) {
             throw DeviceAccessClient.forbidden();
         }
-        if (!"PUT".equals(request.getMethod())) return new Workload(expectedSubject, null, scope);
+        // Recycling acquisition relies on the stored consent, never on an owner token.
+        if (!"PUT".equals(request.getMethod()) || scope.equals("device:reserve:recycling")) {
+            return new Workload(expectedSubject, null, scope);
+        }
         boolean transfer = scope.equals("device:transfer:donation");
         String raw = requester.resolve(request);
         if (raw == null && transfer) return new Workload(expectedSubject, null, scope);
@@ -138,9 +159,13 @@ public final class ReservationFilter extends OncePerRequestFilter {
 
     private String operation(HttpServletRequest request) {
         String path = request.getRequestURI();
+        if (path.endsWith("/eligibility/recycling")) return "device:eligibility:recycling";
+        if (path.contains("/recycling-consents/")) return "device:consent:recycling";
         if (path.endsWith("/donation-eligibility")) return "device:eligibility:donation";
         if (path.contains("/transfers/")) return "device:transfer:donation";
-        return "DONATION".equals(request.getParameter("purpose")) ? "device:reserve:donation" : "device:reserve:repair";
+        String purpose = request.getParameter("purpose");
+        if ("RECYCLING".equals(purpose)) return "device:reserve:recycling";
+        return "DONATION".equals(purpose) ? "device:reserve:donation" : "device:reserve:repair";
     }
 
     @Override
@@ -152,10 +177,12 @@ public final class ReservationFilter extends OncePerRequestFilter {
             default -> "OTHER";
         };
         String purpose = "REPAIR".equals(request.getParameter("purpose")) ? "REPAIR"
-                : "DONATION".equals(request.getParameter("purpose")) ? "DONATION" : "OTHER";
+                : "DONATION".equals(request.getParameter("purpose")) ? "DONATION"
+                : operation(request).endsWith(":recycling") ? "RECYCLING" : "OTHER";
         String action = switch (operation(request)) {
             case "device:transfer:donation" -> "transfers";
-            case "device:eligibility:donation" -> "eligibility";
+            case "device:eligibility:donation", "device:eligibility:recycling" -> "eligibility";
+            case "device:consent:recycling" -> "consents";
             default -> "reservations";
         };
         boolean completed = false;
@@ -194,7 +221,10 @@ public final class ReservationFilter extends OncePerRequestFilter {
                     "outcome", result).increment();
             Metrics.timer("reboot.device.reservation.latency", "method", method,
                     "route", switch (action) {
-                        case "eligibility" -> "/api/v1/internal/devices/{deviceId}/donation-eligibility";
+                        case "eligibility" -> "RECYCLING".equals(purpose)
+                                ? "/api/v1/internal/devices/{deviceId}/eligibility/recycling"
+                                : "/api/v1/internal/devices/{deviceId}/donation-eligibility";
+                        case "consents" -> "/api/v1/internal/devices/{deviceId}/recycling-consents/{consentId}";
                         case "transfers" -> "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}/transfers/{transferId}";
                         default -> "/api/v1/internal/devices/{deviceId}/reservations/{reservationId}";
                     })

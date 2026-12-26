@@ -28,6 +28,11 @@ public class DeviceReservation {
     @Column(updatable = false) @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Instant consentAt;
 
+    @Column(updatable = false) @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private UUID providerOrganizationId;
+    @Column(updatable = false) @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private UUID consentId;
+
     public void requireConsent() {
         if (!"DONATION".equals(purpose) || !"ACTIVE".equals(state) || consentAt == null) {
             throw new DeviceBusinessException("CONSENT_REQUIRED", "Active donation consent required.");
@@ -43,11 +48,18 @@ public class DeviceReservation {
     protected DeviceReservation() {}
 
     public record Binding(UUID reservationId, UUID deviceId, String purpose, UUID operationId,
-                          UUID requesterId, String serviceSubject, UUID recipientOrganizationId, Long ownershipRevision) {}
+                          UUID requesterId, String serviceSubject, UUID recipientOrganizationId, Long ownershipRevision,
+                          UUID providerOrganizationId, UUID consentId) {
+        public Binding(UUID reservationId, UUID deviceId, String purpose, UUID operationId, UUID requesterId,
+                       String serviceSubject, UUID recipientOrganizationId, Long ownershipRevision) {
+            this(reservationId, deviceId, purpose, operationId, requesterId, serviceSubject,
+                    recipientOrganizationId, ownershipRevision, null, null);
+        }
+    }
 
     public void verify(Binding binding) {
         if (!binding.equals(new Binding(reservationId, deviceId, purpose, operationId, requesterId, serviceSubject,
-                recipientOrganizationId, ownershipRevision))) {
+                recipientOrganizationId, ownershipRevision, providerOrganizationId, consentId))) {
             throw new DeviceBusinessException("RESERVATION_MISMATCH", "Reservation binding differs.");
         }
     }

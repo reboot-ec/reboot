@@ -77,7 +77,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers("/api/v1/internal/devices/**").hasAnyAuthority(
                                 "SCOPE_device:reserve:repair", "SCOPE_device:reserve:donation",
-                                "SCOPE_device:transfer:donation", "SCOPE_device:eligibility:donation")
+                                "SCOPE_device:transfer:donation", "SCOPE_device:eligibility:donation",
+                                "SCOPE_device:reserve:recycling", "SCOPE_device:consent:recycling",
+                                "SCOPE_device:eligibility:recycling")
                         .requestMatchers(HttpMethod.GET, "/actuator/health",
                                 "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()

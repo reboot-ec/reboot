@@ -17,7 +17,11 @@ public class ReservationService {
     private final DeviceRepository devices;
     private final ReservationRepository reservations;
 
-    public ReservationService(DeviceRepository devices, ReservationRepository reservations) {
+    private final RecyclingConsentService consents;
+
+    public ReservationService(DeviceRepository devices, ReservationRepository reservations,
+                              RecyclingConsentService consents) {
+        this.consents = consents;
         this.devices = devices;
         this.reservations = reservations;
     }
@@ -52,9 +56,14 @@ public class ReservationService {
         if (acquire && device.getStatus() != DeviceStatus.ACTIVE) {
             throw new DeviceBusinessException("DEVICE_ARCHIVED", "Archived devices cannot be reserved.");
         }
+        // The device lock above serializes this check with consent revocation.
+        if (acquire && "RECYCLING".equals(binding.purpose())) {
+            consents.requireGranted(binding);
+        }
         int inserted = reservations.insert(binding.reservationId(), binding.deviceId(), binding.purpose(),
                 binding.operationId(), binding.requesterId(), binding.serviceSubject(), acquire,
-                binding.recipientOrganizationId(), binding.ownershipRevision());
+                binding.recipientOrganizationId(), binding.ownershipRevision(),
+                binding.providerOrganizationId(), binding.consentId());
         // READ COMMITTED sees the winner after ON CONFLICT waited for its commit.
         var row = reservations.findById(binding.reservationId()).orElseThrow(() ->
                 new DeviceBusinessException("DEVICE_RESERVED", "Device is reserved."));
