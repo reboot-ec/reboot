@@ -54,6 +54,14 @@ device:
     public-key: ${DEVICE_OIDC_PUBLIC_KEY:}
   outbox:
     enabled: ${DEVICE_OUTBOX_ENABLED:true}
+  publication-url: ${DEVICE_PUBLICATION_BASE_URL:}
+  publication-closure-token-file: ${DEVICE_PUBLICATION_CLOSURE_TOKEN_FILE:}
+
+reservation:
+  recycling:
+    subject: ${RECYCLING_SERVICE_SUBJECT:recycling-service}
+    client-id: ${RECYCLING_SERVICE_CLIENT_ID:reboot-recycling-service}
+    audience: ${RECYCLING_SERVICE_AUDIENCE:reboot-device}
 
 management:
   endpoints:

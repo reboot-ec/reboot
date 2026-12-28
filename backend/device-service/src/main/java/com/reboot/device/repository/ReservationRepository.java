@@ -18,7 +18,7 @@ public interface ReservationRepository extends Repository<DeviceReservation, UUI
             (reservation_id, device_id, purpose, operation_id, requester_id, service_subject,
              recipient_organization_id, ownership_revision, consent_at, state, created_at, acquired_at, closed_at)
             VALUES (:id, :device, :purpose, :operation, :requester, :subject, :recipient, :revision,
-                    CASE WHEN :acquire AND :purpose = 'DONATION' THEN statement_timestamp() END,
+                    CASE WHEN :acquire AND :purpose IN ('DONATION','RECYCLING') THEN statement_timestamp() END,
                     CASE WHEN :acquire THEN 'ACTIVE' ELSE 'CANCELLED' END, statement_timestamp(),
                     CASE WHEN :acquire THEN statement_timestamp() END,
                     CASE WHEN NOT :acquire THEN statement_timestamp() END)

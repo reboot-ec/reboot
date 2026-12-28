@@ -1,0 +1,30 @@
+services:
+  device-test-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DEVICE_TEST_DB_NAME:-device_test_db}
+      POSTGRES_USER: ${DEVICE_TEST_DB_ADMIN_USER:-device_test_admin}
+      POSTGRES_PASSWORD: ${DEVICE_TEST_DB_ADMIN_PASSWORD:?Set DEVICE_TEST_DB_ADMIN_PASSWORD for test database initialization}
+      DEVICE_TEST_DB_USER: ${DEVICE_TEST_DB_USER:-device_test_user}
+      DEVICE_TEST_DB_PASSWORD: ${DEVICE_TEST_DB_PASSWORD:?Set DEVICE_TEST_DB_PASSWORD for the test application role}
+    ports:
+      - "127.0.0.1:${DEVICE_TEST_DB_HOST_PORT:-15434}:5432"
+    volumes:
+      - device_test_data:/var/lib/postgresql/data
+      - ./device-db/init-test-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - device-test-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  device_test_data:
+
+networks:
+  device-test-network:
+    driver: bridge

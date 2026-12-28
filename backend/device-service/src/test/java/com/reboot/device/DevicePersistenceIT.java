@@ -95,7 +95,7 @@ class DevicePersistenceIT {
 
     @Test
     void postgresSchemaWasCreatedByFlywayUsingAnApplicationRole() {
-        assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("device_db");
+        assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("device_test_db");
         assertThat(jdbc.queryForObject("select rolname from pg_roles where rolname = current_user "
                 + "and not (rolsuper or rolcreatedb or rolcreaterole)", String.class))
                 .isEqualTo(requiredEnvironment("DEVICE_TEST_DB_USER"));

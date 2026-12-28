@@ -9,6 +9,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -46,7 +48,9 @@ public class SecurityConfig {
     SecurityFilterChain donationChain(HttpSecurity http, org.springframework.core.env.Environment env,
             org.springframework.beans.factory.ObjectProvider<org.springframework.boot.web.client.RestTemplateBuilder> builders,
             PublicationSecurityErrorHandler errors) throws Exception {
-        return http.securityMatcher("/api/v1/internal/publications/**")
+        return http.securityMatcher(new OrRequestMatcher(
+                        new AntPathRequestMatcher("/api/v1/internal/publications/*/donation-eligibility"),
+                        new AntPathRequestMatcher("/api/v1/internal/publications/*/donation-holds/**")))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new DonationFilter(env,
@@ -59,6 +63,26 @@ public class SecurityConfig {
                         .hasAuthority("SCOPE_publication:close:donation")
                         .requestMatchers("/api/v1/internal/publications/*/donation-holds/*")
                         .hasAuthority("SCOPE_publication:hold:donation")
+                        .anyRequest().denyAll()).build();
+    }
+
+    @Bean
+    @org.springframework.core.annotation.Order(2)
+    SecurityFilterChain recyclingChain(HttpSecurity http, org.springframework.core.env.Environment env,
+            org.springframework.beans.factory.ObjectProvider<org.springframework.boot.web.client.RestTemplateBuilder> builders,
+            PublicationSecurityErrorHandler errors) throws Exception {
+        return http.securityMatcher(new OrRequestMatcher(
+                        new AntPathRequestMatcher("/api/v1/internal/publications/*/recycling-eligibility"),
+                        new AntPathRequestMatcher("/api/v1/internal/publications/*/recycling-holds/**"),
+                        new AntPathRequestMatcher("/api/v1/internal/publications/devices/*/recycling-holds/*/closure")))
+                .csrf(csrf -> csrf.disable()).sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(new RecyclingFilter(env, builders.getIfAvailable(org.springframework.boot.web.client.RestTemplateBuilder::new), errors),
+                        org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class)
+                .authorizeHttpRequests(routes -> routes
+                        .requestMatchers("/api/v1/internal/publications/*/recycling-eligibility").hasAuthority("SCOPE_publication:eligibility:recycling")
+                        .requestMatchers("/api/v1/internal/publications/*/recycling-holds/*/closure").hasAuthority("SCOPE_publication:close:recycling")
+                        .requestMatchers("/api/v1/internal/publications/*/recycling-holds/*").hasAuthority("SCOPE_publication:hold:recycling")
+                        .requestMatchers("/api/v1/internal/publications/devices/*/recycling-holds/*/closure").hasAuthority("SCOPE_publication:close:recycling")
                         .anyRequest().denyAll()).build();
     }
 

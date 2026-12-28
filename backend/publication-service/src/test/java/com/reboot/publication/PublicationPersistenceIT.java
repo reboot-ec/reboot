@@ -170,11 +170,11 @@ class PublicationPersistenceIT {
     @Test
     void startsWithFlywaySchemaAndReportsDatabaseHealth() {
         assertThat(jdbcTemplate.queryForObject("select current_database()", String.class))
-                .isEqualTo("publication_db");
+                .isEqualTo("publication_test_db");
         assertThat(jdbcTemplate.queryForObject("select rolname from pg_roles where rolname = current_user "
                 + "and not (rolsuper or rolcreatedb or rolcreaterole)", String.class))
                 .isEqualTo(requiredEnvironment("PUBLICATION_TEST_DB_USER"));
-        assertThat(flyway.info().applied()).hasSize(4);
+        assertThat(flyway.info().applied()).hasSize(5);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT to_regclass('public.publication_media') IS NOT NULL", Boolean.class)).isTrue();
         assertThat(restTemplate.getForEntity("/actuator/health", String.class).getStatusCode())
