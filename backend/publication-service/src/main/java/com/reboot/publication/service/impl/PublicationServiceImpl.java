@@ -103,7 +103,7 @@ public class PublicationServiceImpl implements PublicationService {
     @Transactional(readOnly = true)
     public PublicationResponse get(UUID publicationId, UUID actorUserId) {
         Publication publication = find(publicationId);
-        if (publication.getHeldAttempt() != null) throw notFound();
+        if (publication.getHeldAttempt() != null || publications.recyclingHeld(publicationId)) throw notFound();
         if (publication.getStatus() != PublicationStatus.PUBLISHED) {
             authorize(publication, actorUserId, false);
         }
@@ -232,8 +232,10 @@ public class PublicationServiceImpl implements PublicationService {
         }
     }
 
-    private static void requireAvailable(Publication publication) {
-        if (publication.getHeldAttempt() != null) throw conflict("PUBLICATION_HELD", "Listing is held.");
+    private void requireAvailable(Publication publication) {
+        if (publication.getHeldAttempt() != null || publications.recyclingHeld(publication.getId())) {
+            throw conflict("PUBLICATION_HELD", "Listing is held.");
+        }
     }
 
     // A separate READ COMMITTED statement after the insert sees a concurrent closure

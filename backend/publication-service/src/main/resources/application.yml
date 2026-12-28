@@ -52,6 +52,14 @@ publication:
   jwt:
     secret: ${JWT_SECRET:}
 
+recycling:
+  enabled: ${RECYCLING_ENABLED:false}
+  issuer: ${RECYCLING_WORKLOAD_ISSUER:}
+  jwks-uri: ${RECYCLING_WORKLOAD_JWKS_URI:}
+  subject: ${RECYCLING_WORKLOAD_SUBJECT:}
+  client-id: ${RECYCLING_WORKLOAD_CLIENT_ID:}
+  audience: ${RECYCLING_WORKLOAD_AUDIENCE:}
+
 management:
   endpoints:
     web:
