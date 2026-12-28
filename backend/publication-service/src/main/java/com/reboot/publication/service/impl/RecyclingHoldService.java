@@ -71,11 +71,10 @@ public class RecyclingHoldService {
     public Proof apply(Binding b, Command command) {
         boolean read = command == Command.READ || command == Command.READ_CLOSURE;
         if (command == Command.ACQUIRE) {
-            UUID existingCoordination = jdbc.query("select coordination_id from recycling_holds where publication_id=? and operation_id=?",
-                    (rs, n) -> rs.getObject(1, UUID.class), b.publicationId(), b.operationId())
-                    .stream().findFirst().orElse(null);
-            if (existingCoordination != null && !existingCoordination.equals(b.coordinationId())) {
-                throw conflict("HOLD_MISMATCH");
+            Proof existing = findByOperation(b);
+            if (existing != null) {
+                if (!b.equals(existing.binding())) throw conflict("HOLD_MISMATCH");
+                return existing;
             }
         }
         Publication locked = null;
@@ -88,11 +87,10 @@ public class RecyclingHoldService {
                 throw conflict("VERSION_CONFLICT");
             }
             if (command == Command.ACQUIRE) {
-                UUID existingCoordination = jdbc.query("select coordination_id from recycling_holds where publication_id=? and operation_id=?",
-                        (rs, n) -> rs.getObject(1, UUID.class), b.publicationId(), b.operationId())
-                        .stream().findFirst().orElse(null);
-                if (existingCoordination != null && !existingCoordination.equals(b.coordinationId())) {
-                    throw conflict("HOLD_MISMATCH");
+                Proof existing = findByOperation(b);
+                if (existing != null) {
+                    if (!b.equals(existing.binding())) throw conflict("HOLD_MISMATCH");
+                    return existing;
                 }
             }
         }
@@ -140,6 +138,17 @@ public class RecyclingHoldService {
                         rs.getTimestamp("changed_at").toInstant()), expected.coordinationId())
                 .stream().findFirst().map(proof -> { if (!expected.equals(proof.binding())) throw conflict("HOLD_MISMATCH"); return proof; })
                 .orElseThrow(RecyclingHoldService::absent);
+    }
+
+    private Proof findByOperation(Binding expected) {
+        return jdbc.query("select * from recycling_holds where publication_id=? and operation_id=?",
+                (rs, n) -> new Proof(new Binding(rs.getObject("coordination_id", UUID.class),
+                        rs.getObject("publication_id", UUID.class), rs.getObject("device_id", UUID.class),
+                        rs.getObject("operation_id", UUID.class), rs.getObject("owner_user_id", UUID.class),
+                        rs.getLong("ownership_revision"), rs.getObject("reservation_id", UUID.class),
+                        rs.getLong("listing_version"), rs.getTimestamp("consent_at").toInstant()),
+                        rs.getString("state"), rs.getTimestamp("changed_at").toInstant()),
+                expected.publicationId(), expected.operationId()).stream().findFirst().orElse(null);
     }
 
     private static void requireEligible(Publication p) {
