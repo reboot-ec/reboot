@@ -34,6 +34,12 @@ public class DeviceReservation {
         }
     }
 
+    public void requireRecyclingConsent() {
+        if (!"RECYCLING".equals(purpose) || !"ACTIVE".equals(state) || consentAt == null) {
+            throw new DeviceBusinessException("CONSENT_REQUIRED", "Active recycling consent required.");
+        }
+    }
+
     public void complete(Instant committedAt) {
         requireConsent();
         state = "COMPLETED";
@@ -61,4 +67,16 @@ public class DeviceReservation {
             closedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         }
     }
+
+    public void cancelRecyclingConsent() {
+        if (!"RECYCLING".equals(purpose) || !"ACTIVE".equals(state)) {
+            throw new DeviceBusinessException("RESERVATION_CLOSED", "Reservation is closed.");
+        }
+        state = "CANCELLED";
+        consentAt = null;
+        closedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    public String getState() { return state; }
+    public Instant getConsentAt() { return consentAt; }
 }

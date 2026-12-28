@@ -47,6 +47,9 @@ public final class ReservationFilter extends OncePerRequestFilter {
     private final String audience;
     private final String donation;
     private final String publication;
+    private final String recycling;
+    private final String recyclingClient;
+    private final String recyclingAudience;
 
     ReservationFilter(Environment env, RestTemplateBuilder http, JwtDecoder users, boolean oidc,
                       DeviceAccessClient access, DeviceSecurityErrorHandler errors) {
@@ -60,7 +63,10 @@ public final class ReservationFilter extends OncePerRequestFilter {
         donation = env.getProperty("donation.enabled", Boolean.class, false)
                 ? env.getProperty("reservation.donation.subject", "") : "";
         publication = donation.isBlank() ? "" : env.getProperty("reservation.publication.subject", "");
+        recycling = env.getProperty("reservation.recycling.subject", "");
+        recyclingClient = env.getProperty("reservation.recycling.client-id", "");
         audience = env.getProperty("reservation.audience", "");
+        recyclingAudience = env.getProperty("reservation.recycling.audience", audience);
         String issuer = env.getProperty("reservation.issuer", "");
         String jwks = env.getProperty("reservation.jwks-uri", "");
         if (List.of(subject, client, audience, issuer, jwks).stream().anyMatch(String::isBlank)) {
@@ -103,6 +109,15 @@ public final class ReservationFilter extends OncePerRequestFilter {
         String scope = operation(request);
         String expectedSubject = subject;
         String expectedClient = client;
+        if (scope.equals("device:reserve:recycling") || scope.equals("device:eligibility:recycling")
+                || scope.equals("device:complete:recycling")) {
+            if (recycling.isBlank() || recyclingClient.isBlank() || !recycling.equals(jwt.getSubject())
+                    || !recyclingClient.equals(jwt.getClaims().get("azp"))
+                    || !jwt.getAudience().contains(recyclingAudience)
+                    || !(jwt.getClaims().get("scope") instanceof String scopes)
+                    || !Arrays.asList(scopes.split(" ")).contains(scope)) throw DeviceAccessClient.forbidden();
+            return new Workload(recycling, null, scope);
+        }
         if (!scope.equals("device:reserve:repair")) {
             if (donation.isBlank() || donation.equals(subject) || client.equals("reboot-donation-service")) {
                 throw DeviceAccessClient.forbidden();
@@ -139,7 +154,10 @@ public final class ReservationFilter extends OncePerRequestFilter {
     private String operation(HttpServletRequest request) {
         String path = request.getRequestURI();
         if (path.endsWith("/donation-eligibility")) return "device:eligibility:donation";
+        if (path.endsWith("/recycling-eligibility")) return "device:eligibility:recycling";
+        if (path.contains("/recycling-completions/")) return "device:complete:recycling";
         if (path.contains("/transfers/")) return "device:transfer:donation";
+        if ("RECYCLING".equals(request.getParameter("purpose"))) return "device:reserve:recycling";
         return "DONATION".equals(request.getParameter("purpose")) ? "device:reserve:donation" : "device:reserve:repair";
     }
 
