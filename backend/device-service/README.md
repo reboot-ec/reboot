@@ -109,9 +109,10 @@ El preflight se procesa sin token. Las rutas protegidas siguen exigiendo autenti
 Ejecuta Failsafe contra la base local de Device. Usa la contraseña de aplicación configurada en tu `.env`. Ajusta el puerto JDBC si cambiaste el puerto publicado.
 
 ```powershell
-docker compose @deviceCompose up -d --wait device-db
-$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
-$env:DEVICE_TEST_DB_USER = 'device_user'
+$deviceTestCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.device-test.yml')
+docker compose @deviceTestCompose up -d --wait device-test-db
+$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15434/device_test_db?sslmode=disable'
+$env:DEVICE_TEST_DB_USER = 'device_test_user'
 $deviceTestPassword = Read-Host 'Contraseña local de Device' -AsSecureString
 $env:DEVICE_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $deviceTestPassword).Password
 .\mvnw.cmd -B -ntp -pl backend/device-service -am clean verify
@@ -124,7 +125,7 @@ La prueba lee desde los offsets finales iniciales de todas las particiones. Ejec
 
 Si el wrapper de Windows no se inicia, usa el mismo comando con `mvn` de una instalación Maven 3.9.6 y `JAVA_HOME` apuntando a JDK 17.
 
-La URL de pruebas admite solo `127.0.0.1` o `localhost`, con puerto explícito y base `device_db`. Puedes añadir `sslmode`, `stringtype`, `allowEncodingChanges`, `ApplicationName`, `connectTimeout` o `socketTimeout`. La base del ejemplo local usa `sslmode=disable`. Las credenciales se proporcionan con las variables de pruebas.
+La URL de pruebas admite solo `127.0.0.1` o `localhost`, con puerto explícito y base `device_test_db`. Puedes añadir `sslmode`, `stringtype`, `allowEncodingChanges`, `ApplicationName`, `connectTimeout` o `socketTimeout`. La base del ejemplo usa `sslmode=disable`. Las credenciales se proporcionan con las variables de pruebas.
 
 La migración versionada crea `devices`, `device_history` y sus restricciones. Flyway aplica el esquema e Hibernate valida los mapeos. Las pruebas de integración comprueban estos pasos, el rol de aplicación, persistencia JPA, concurrencia optimista y salud. Las pruebas que guardan entidades revierten sus transacciones.
 
@@ -202,3 +203,23 @@ Las pruebas unitarias del servicio se ejecutan desde la raíz con:
 ```powershell
 .\mvnw.cmd -B -ntp -pl backend\device-service -am -DskipITs test
 ```
+
+## Base aislada para integración
+
+Las pruebas de integración usan `device_test_db` en `127.0.0.1:15434` y el
+volumen independiente `device_test_data`; no usan `device_data`.
+
+```powershell
+$deviceTestCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.device-test.yml')
+docker compose @deviceTestCompose up -d --wait device-test-db
+$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15434/device_test_db?sslmode=disable'
+$env:DEVICE_TEST_DB_USER = 'device_test_user'
+$deviceTestPassword = Read-Host 'Device test password' -AsSecureString
+$env:DEVICE_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $deviceTestPassword).Password
+.\mvnw.cmd -B -ntp -pl backend\device-service -am clean verify
+Remove-Item Env:DEVICE_TEST_DB_PASSWORD
+```
+
+Define `DEVICE_TEST_DB_PASSWORD`, `DEVICE_TEST_DB_ADMIN_USER` y
+`DEVICE_TEST_DB_ADMIN_PASSWORD` en `.env`. El script crea el rol de aplicación
+solo cuando `device_test_data` está vacío.
