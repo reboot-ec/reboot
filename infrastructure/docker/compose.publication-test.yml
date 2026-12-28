@@ -1,0 +1,30 @@
+services:
+  publication-test-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PUBLICATION_TEST_DB_NAME:-publication_test_db}
+      POSTGRES_USER: ${PUBLICATION_DB_ADMIN_USER:-pub_admin}
+      POSTGRES_PASSWORD: ${PUBLICATION_DB_ADMIN_PASSWORD:?Set PUBLICATION_DB_ADMIN_PASSWORD for test database initialization}
+      PUBLICATION_DB_USER: ${PUBLICATION_TEST_DB_USER:-publication_user}
+      PUBLICATION_DB_PASSWORD: ${PUBLICATION_TEST_DB_PASSWORD:?Set PUBLICATION_TEST_DB_PASSWORD for the test application role}
+    ports:
+      - "127.0.0.1:${PUBLICATION_TEST_DB_HOST_PORT:-15435}:5432"
+    volumes:
+      - publication_test_data:/var/lib/postgresql/data
+      - ./publication-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - publication-test-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  publication_test_data:
+
+networks:
+  publication-test-network:
+    driver: bridge
