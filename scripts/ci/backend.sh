@@ -47,8 +47,28 @@ for line in "${service_list[@]}"; do
       printf '::add-mask::%s\n' "$password" "$admin" "$jwt"
       export "${prefix}_DB_PASSWORD=$password" "${prefix}_DB_ADMIN_PASSWORD=$admin" JWT_SECRET="$jwt"
       export "${prefix}_DB_HOST_PORT=$POSTGRES_PORT" "${prefix}_DB_NAME=${SERVICE}_db" "${prefix}_DB_USER=${SERVICE}_user"
-      export "${prefix}_TEST_DB_USER=${SERVICE}_user" "${prefix}_TEST_DB_PASSWORD=$password"
-      export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$POSTGRES_PORT/${SERVICE}_db?sslmode=disable"
+      test_service="$SERVICE-db"
+      test_port="$POSTGRES_PORT"
+      test_db="${SERVICE}_db"
+      test_user="${SERVICE}_user"
+      test_password="$password"
+      if [[ "$SERVICE" == device || "$SERVICE" == publication ]]; then
+        test_service="$SERVICE-test-db"
+        test_port=$([[ "$SERVICE" == device ]] && echo 15434 || echo 15435)
+        test_db="${SERVICE}_test_db"
+        test_user="${SERVICE}_test_user"
+        test_password=$(openssl rand -hex 32)
+        printf '::add-mask::%s\n' "$test_password"
+        export "${prefix}_TEST_DB_NAME=$test_db" "${prefix}_TEST_DB_HOST_PORT=$test_port"
+        export "${prefix}_TEST_DB_USER=$test_user" "${prefix}_TEST_DB_PASSWORD=$test_password"
+        if [[ "$SERVICE" == device ]]; then
+          export DEVICE_TEST_DB_ADMIN_USER=device_test_admin DEVICE_TEST_DB_ADMIN_PASSWORD="$admin"
+          printf '::add-mask::%s\n' "$admin"
+        fi
+      else
+        export "${prefix}_TEST_DB_USER=$test_user" "${prefix}_TEST_DB_PASSWORD=$test_password"
+      fi
+      export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$test_port/$test_db?sslmode=disable"
       export REBOOT_RESOURCE_PREFIX="ci-$SERVICE-${CATEGORY,,}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
       compose=(docker compose -p "$REBOOT_RESOURCE_PREFIX"
         --env-file .env.example -f infrastructure/docker/compose.yml)
@@ -65,7 +85,11 @@ networks:
 EOF
         compose+=(-f "$override")
       else
-        compose+=(-f "infrastructure/docker/compose.$SERVICE.yml")
+        if [[ "$SERVICE" == device || "$SERVICE" == publication ]]; then
+          compose+=(-f "infrastructure/docker/compose.$SERVICE-test.yml")
+        else
+          compose+=(-f "infrastructure/docker/compose.$SERVICE.yml")
+        fi
       fi
 
       "${compose[@]}" config --quiet
@@ -79,7 +103,7 @@ EOF
         exit "$result"
       }
 
-      deps=("$SERVICE-db")
+      deps=("$test_service")
       if [[ "$KAFKA" == true ]]; then
         deps+=(kafka)
         export "${prefix}_TEST_KAFKA=127.0.0.1:9092"
@@ -89,13 +113,13 @@ EOF
       trap cleanup_docker EXIT
       "${compose[@]}" up -d --wait --wait-timeout 180 "${deps[@]}" < /dev/null
 
-      stage="PostgreSQL host readiness on 127.0.0.1:$POSTGRES_PORT"
-      echo "Checking $stage as ${SERVICE}_user"
+      stage="PostgreSQL host readiness on 127.0.0.1:$test_port"
+      echo "Checking $stage as $test_user"
       command -v psql >/dev/null
       deadline=$((SECONDS + 60))
-      until PGPASSWORD="$password" PGCONNECT_TIMEOUT=3 PGSSLMODE=disable \
-          timeout 5s psql -X -w -h 127.0.0.1 -p "$POSTGRES_PORT" -U "${SERVICE}_user" \
-          -d "${SERVICE}_db" -c 'SELECT 1' >/dev/null 2>&1; do
+      until PGPASSWORD="$test_password" PGCONNECT_TIMEOUT=3 PGSSLMODE=disable \
+          timeout 5s psql -X -w -h 127.0.0.1 -p "$test_port" -U "$test_user" \
+          -d "$test_db" -c 'SELECT 1' >/dev/null 2>&1; do
         if (( SECONDS >= deadline )); then
           echo "::error::$SERVICE failed $stage (application login/query timed out)."
           exit 1
