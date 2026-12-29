@@ -15,6 +15,8 @@ class RecyclingJourneyMixin:
             self.skipTest("Requires isolated Recycling stack")
         self.assertFalse(self.oidc or self.behind_alb)
         self.repair_actors()
+        _, center_auth = self.register_and_login("ORGANIZATIONAL")
+        self.provider = center_auth["accessToken"]
         center = self.request(self.organization_base_url, "POST", ORGS, 201, token=self.provider,
                               body={"name": "Recycling " + uuid4().hex,
                                     "organizationType": "RECYCLING_CENTER"})["data"]
