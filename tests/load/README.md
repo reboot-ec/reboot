@@ -113,6 +113,22 @@ Load and stress thresholds follow the approved Device targets; the local profile
 
 ## Run in GitHub Actions
 
+## Recycling Service local profiles
+
+`recycling-load.js` measures creation with `Idempotency-Key`, lookup by ID,
+and history retrieval against `http://127.0.0.1:8087`. Supply an isolated
+device and active recycling-center organization fixture:
+
+```powershell
+$env:RECYCLING_DEVICE_ID = 'device-id'
+$env:RECYCLING_PROVIDER_ORGANIZATION_ID = 'recycling-center-id'
+k6 run -e RECYCLING_LOAD_PROFILE=smoke tests/load/recycling-load.js
+```
+
+All profiles require `recycling_latency` p95 below 2,000 ms, an unexpected
+HTTP/error rate below 1%, and checks above 99%. A breached threshold returns a
+nonzero k6 exit code.
+
 Dispatch **CI** from the `qa` branch with `target_env=qa`, `deploy_to_aws=true`, `publish_qa_web=true`, and `run_qa_load_tests=true`. CI runs smoke, load and stress, reports the outcome of each profile and uploads available JSON summaries to `k6-qa-summary`. Performance is advisory for promotion. The functional QA checks must pass before the workflow records the image manifest for production. To measure an already deployed build without redeploying it, use the local commands above.
 
 | Variable | Behavior |

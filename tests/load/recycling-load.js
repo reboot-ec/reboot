@@ -1,0 +1,67 @@
+import http from 'k6/http';
+import crypto from 'k6/crypto';
+import { check } from 'k6';
+import { Rate, Trend } from 'k6/metrics';
+
+const identity = 'http://127.0.0.1:8081/api/v1/identity';
+const recycling = 'http://127.0.0.1:8087/api/v1/recycling';
+const profile = __ENV.RECYCLING_LOAD_PROFILE || 'smoke';
+const phases = { smoke: [[5, 30]], baseline: [[10, 60]], load: [[20, 120]],
+  stress: [[20, 60], [40, 60], [60, 60]], spike: [[5, 30], [60, 30], [5, 30]] };
+if (!phases[profile]) throw new Error('Unknown Recycling profile');
+const latency = new Trend('recycling_latency', true);
+const errors = new Rate('recycling_unexpected');
+const scenarios = {};
+let elapsed = 0;
+for (const [vus, duration] of phases[profile]) {
+  scenarios['phase_' + elapsed] = { executor: 'constant-vus', vus, startTime: elapsed + 's',
+    duration: duration + 's', gracefulStop: '8s' };
+  elapsed += duration;
+}
+
+export const options = {
+  scenarios, maxRedirects: 0, setupTimeout: '5m',
+  systemTags: ['name', 'status', 'method', 'scenario', 'expected_response'],
+  thresholds: { recycling_latency: ['p(95)<2000'], recycling_unexpected: ['rate<0.01'],
+    checks: ['rate>0.99'] },
+};
+
+function uuid() {
+  const bytes = new Uint8Array(crypto.randomBytes(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return [h.slice(0,8), h.slice(8,12), h.slice(12,16), h.slice(16,20), h.slice(20)].join('-');
+}
+function params(token, name, create = false) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (create) headers['Idempotency-Key'] = uuid();
+  return { headers, tags: { name }, timeout: '6s' };
+}
+function request(method, url, token, name, body, status, create = false) {
+  const response = http.request(method, url, body && JSON.stringify(body), params(token, name, create));
+  let data; try { data = response.json('data'); } catch (_) { data = null; }
+  const ok = check(data, { [name]: row => response.status === status && !!row });
+  latency.add(response.timings.duration, { action: name }); errors.add(!ok, { action: name });
+  return ok ? data : null;
+}
+function login() {
+  const username = __ENV.RECYCLING_LOAD_USERNAME;
+  const password = __ENV.RECYCLING_LOAD_PASSWORD;
+  if (!username || !password) throw new Error('Set Recycling load account credentials');
+  return request('POST', identity + '/login', '', 'login',
+    { usernameOrEmail: username, password }, 200).accessToken;
+}
+export function setup() {
+  const token = login();
+  const deviceId = __ENV.RECYCLING_DEVICE_ID;
+  const providerOrganizationId = __ENV.RECYCLING_PROVIDER_ORGANIZATION_ID;
+  if (!deviceId || !providerOrganizationId) throw new Error('Set Recycling fixture IDs');
+  const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
+    notes: 'Load fixture' }, 201, true);
+  return { token, id: row.id };
+}
+export default function ({ token, id }) {
+  request('GET', recycling + '/' + id, token, 'detail', null, 200);
+  request('GET', recycling + '/' + id + '/history', token, 'history', null, 200);
+}

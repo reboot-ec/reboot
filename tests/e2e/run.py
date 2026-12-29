@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from publication_journey import PUBLICATION, PUBLICATIONS, PublicationJourneyMixin
 from repair_journey import RepairJourneyMixin
 from donation_journey import DonationJourneyMixin
+from recycling_journey import RecyclingJourneyMixin
 
 IDENTITY = os.getenv("IDENTITY_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 ORGANIZATION = os.getenv("ORGANIZATION_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
@@ -34,7 +35,7 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(NoRedirect())
 
 
-class RebootE2E(DonationJourneyMixin, RepairJourneyMixin, PublicationJourneyMixin, unittest.TestCase):
+class RebootE2E(RecyclingJourneyMixin, DonationJourneyMixin, RepairJourneyMixin, PublicationJourneyMixin, unittest.TestCase):
     behind_alb = False
     oidc = False
     require_oidc_auth = False
