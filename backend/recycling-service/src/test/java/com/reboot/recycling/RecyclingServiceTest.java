@@ -104,6 +104,80 @@ class RecyclingServiceTest {
     }
 
     @Test
+    void retryingTheSameCreateKeyDoesNotCallDeviceTwice() {
+        UUID key = UUID.randomUUID();
+        RecyclingService.CreateRequest input = new RecyclingService.CreateRequest(deviceId, providerId, "Same request");
+        when(store.create(any(), any(), any())).thenAnswer(call -> {
+            RecyclingRequest created = call.getArgument(0);
+            requests.put(created.id(), created);
+            return created;
+        });
+        service.submit(owner, key, input);
+
+        service.submit(owner, key, input);
+
+        verify(device, times(1)).registerConsent(any(), eq(owner));
+    }
+
+    @Test
+    void rejectsMissingBlankAndOversizedNotesAsBadRequest() {
+        assertEquals(400, assertThrows(RecyclingService.Failure.class,
+                () -> service.submit(owner, UUID.randomUUID(),
+                        new RecyclingService.CreateRequest(deviceId, providerId, null))).status());
+        assertEquals(400, assertThrows(RecyclingService.Failure.class,
+                () -> service.submit(owner, UUID.randomUUID(),
+                        new RecyclingService.CreateRequest(deviceId, providerId, "  \t "))).status());
+        assertEquals(400, assertThrows(RecyclingService.Failure.class,
+                () -> service.submit(owner, UUID.randomUUID(),
+                        new RecyclingService.CreateRequest(deviceId, providerId, "x".repeat(1001)))).status());
+        verifyNoInteractions(device);
+    }
+
+    @Test
+    void duplicateActiveDeviceRequestIsRejectedBeforeExternalCalls() {
+        when(store.activeRequest(deviceId)).thenReturn(true);
+
+        RecyclingService.Failure failure = assertThrows(RecyclingService.Failure.class,
+                () -> service.submit(owner, UUID.randomUUID(),
+                        new RecyclingService.CreateRequest(deviceId, providerId, "Second request")));
+
+        assertEquals(409, failure.status());
+        verify(device, never()).eligibility(any(), any());
+    }
+
+    @Test
+    void deviceDependencyFailureLeavesCreationPendingForRecovery() {
+        doThrow(new RecyclingService.Failure(RecyclingService.Error.DEPENDENCY_UNAVAILABLE))
+                .when(device).registerConsent(any(), eq(owner));
+        when(store.activeRequest(deviceId)).thenReturn(false);
+        when(store.operation(deviceId)).thenReturn(Optional.empty());
+
+        RecyclingService.Created created = service.submit(owner, UUID.randomUUID(),
+                new RecyclingService.CreateRequest(deviceId, providerId, "Retry consent"));
+
+        assertEquals("CONSENT", created.pendingAction());
+        assertEquals(RecyclingStatus.REQUESTED, created.request().status());
+        verify(store, never()).create(any(), any(), any());
+    }
+
+    @Test
+    void publicationDependencyFailureLeavesAcceptancePending() {
+        RecyclingRequest requested = request(RecyclingStatus.REQUESTED, 1);
+        when(store.find(id)).thenReturn(Optional.of(requested));
+        when(device.active(requested)).thenReturn(true);
+        doThrow(new RecyclingService.Failure(RecyclingService.Error.DEPENDENCY_UNAVAILABLE))
+                .when(publication).hold(requested);
+
+        RecyclingService.Command command = new RecyclingService.Command(UUID.randomUUID(), writer, id,
+                RecyclingService.Action.ACCEPT, 1);
+        RecyclingRequest result = service.execute(command);
+
+        assertEquals(RecyclingStatus.REQUESTED, result.status());
+        assertEquals("accept", service.pendingAction(command));
+        verify(store, never()).transition(any(), anyLong(), any(), any(), any());
+    }
+
+    @Test
     void acceptanceRequiresConfirmedDeviceReservationAndPublicationHold() {
         RecyclingRequest requested = request(RecyclingStatus.REQUESTED, 1);
         RecyclingRequest accepted = request(RecyclingStatus.ACCEPTED, 2);

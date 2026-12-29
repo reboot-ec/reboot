@@ -23,4 +23,22 @@ class RecyclingLifecycleTest {
         assertThat(RecyclingLifecycle.canTransition(RecyclingStatus.PROCESSING, RecyclingStatus.CANCELLED)).isFalse();
         assertThat(RecyclingLifecycle.canTransition(RecyclingStatus.COMPLETED, RecyclingStatus.CANCELLED)).isFalse();
     }
+
+    @Test
+    void rejectsEveryTransitionOutsideThePublishedLifecycle() {
+        for (RecyclingStatus current : RecyclingStatus.values()) {
+            for (RecyclingStatus target : RecyclingStatus.values()) {
+                boolean valid = (current == RecyclingStatus.REQUESTED
+                        && java.util.Set.of(RecyclingStatus.ACCEPTED, RecyclingStatus.REJECTED,
+                        RecyclingStatus.CANCELLED).contains(target))
+                        || (current == RecyclingStatus.ACCEPTED
+                        && java.util.Set.of(RecyclingStatus.RECEIVED, RecyclingStatus.CANCELLED).contains(target))
+                        || (current == RecyclingStatus.RECEIVED && target == RecyclingStatus.PROCESSING)
+                        || (current == RecyclingStatus.PROCESSING && target == RecyclingStatus.COMPLETED);
+
+                assertThat(RecyclingLifecycle.canTransition(current, target))
+                        .as("%s -> %s", current, target).isEqualTo(valid);
+            }
+        }
+    }
 }

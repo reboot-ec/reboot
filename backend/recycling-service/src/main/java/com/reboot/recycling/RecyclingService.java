@@ -97,6 +97,7 @@ class RecyclingService {
             if (existing.status() == RecyclingCommand.Status.PENDING) return resumeCreation(actor, key, normalized, existing);
             throw fail(Error.OPERATION_PENDING);
         }
+        if (store.activeRequest(normalized.deviceId())) throw fail(Error.OPERATION_PENDING);
         if (!directory.activeRecyclingCenter(normalized.providerOrganizationId())) throw fail(Error.INELIGIBLE);
         DeviceClient.Eligibility eligibility = device.eligibility(normalized.deviceId(), actor.userId());
         if (eligibility == null || eligibility.ownerOrganizationId() != null

@@ -10,6 +10,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -110,13 +111,33 @@ class RecyclingPersistenceIT {
         }
     }
 
+    @Test
+    void statusChangedEventContainsTheVersionedPublicContract() {
+        String payload = event(UUID.randomUUID(), UUID.randomUUID(), 2,
+                RecyclingStatus.REQUESTED, RecyclingStatus.ACCEPTED, OffsetDateTime.now(ZoneOffset.UTC)).payload();
+
+        assertTrue(payload.contains("\"eventId\""));
+        assertTrue(payload.contains("\"eventType\":\"recycling.status-changed.v1\""));
+        assertTrue(payload.contains("\"occurredAt\""));
+        assertTrue(payload.contains("\"recyclingId\""));
+        assertTrue(payload.contains("\"deviceId\""));
+        assertTrue(payload.contains("\"ownerId\""));
+        assertTrue(payload.contains("\"providerOrganizationId\""));
+        assertTrue(payload.contains("\"previousStatus\":\"REQUESTED\""));
+        assertTrue(payload.contains("\"currentStatus\":\"ACCEPTED\""));
+        assertTrue(payload.contains("\"version\":2"));
+    }
+
     private OutboxEvent event(UUID recyclingId, UUID deviceId, long version, RecyclingStatus from,
                               RecyclingStatus to, OffsetDateTime occurredAt) {
         UUID eventId = UUID.randomUUID();
+        String ownerId = UUID.randomUUID().toString();
+        String providerOrganizationId = UUID.randomUUID().toString();
         String payload = """
-                {"eventId":"%s","eventType":"%s","occurredAt":"%s","data":{"recyclingId":"%s","deviceId":"%s","version":%d,"fromStatus":%s,"toStatus":"%s"}}
+                {"eventId":"%s","eventType":"%s","occurredAt":"%s","data":{"recyclingId":"%s","deviceId":"%s","ownerId":"%s","providerOrganizationId":"%s","version":%d,"previousStatus":%s,"currentStatus":"%s"}}
                 """.formatted(eventId, RecyclingStore.TOPIC, occurredAt.toInstant(), recyclingId,
-                        deviceId, version, from == null ? "null" : "\"" + from.name() + "\"", to.name());
+                        deviceId, ownerId, providerOrganizationId, version,
+                        from == null ? "null" : "\"" + from.name() + "\"", to.name());
         return new OutboxEvent(eventId, recyclingId, version, RecyclingStore.TOPIC, payload,
                 occurredAt, null, 0, null, null);
     }
