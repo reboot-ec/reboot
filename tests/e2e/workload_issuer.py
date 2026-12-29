@@ -51,16 +51,15 @@ def refresh_recycling_tokens():
     directory = Path(os.environ.get("RECYCLING_TOKEN_DIRECTORY",
                                   str(Path(os.environ["RUNNER_TEMP"]) / "recycling-tokens")))
     directory.mkdir(mode=0o700, exist_ok=True)
-    operations = (("device", ("eligibility", "consent", "reserve", "complete")),
-                  ("publication", ("eligibility", "coord", "close")))
+    operations = (("device", ("eligibility", "reserve", "complete")),
+                  ("publication", ("eligibility", "hold", "close")))
     while True:
         for provider, provider_operations in operations:
             for operation in provider_operations:
                 now = int(time.time())
-                scope = {"consent": "reserve"}.get(operation, operation)
                 token = sign(dict(iss="https://127.0.0.1:9443", sub="reboot-recycling-service",
                                   azp="reboot-recycling-service", aud=["reboot-" + provider],
-                                  scope=f"{provider}:{scope}:recycling", iat=now, exp=now+180))
+                                  scope=f"{provider}:{operation}:recycling", iat=now, exp=now+180))
                 temp = directory / "next.tmp"
                 temp.write_text(token, encoding="ascii")
                 temp.replace(directory / f"{provider}-{operation}.jwt")

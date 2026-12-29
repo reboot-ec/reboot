@@ -33,19 +33,19 @@ class PublicationClient {
     }
 
     void hold(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "PUT", holdPath(request), binding(request), false);
+        JsonNode data = api.call("publication", "hold", "PUT", holdPath(request), binding(request), false);
         verify(data, request, "HELD");
     }
 
     boolean held(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "GET", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "GET", holdPath(request) + "?" + query(request), null, false);
         if (data == null) return false;
         verify(data, request, "HELD");
         return true;
     }
 
     void release(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "DELETE", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "DELETE", holdPath(request) + "?" + query(request), null, false);
         if (data != null) {
             verifyBinding(data, request);
             if (!"RELEASED".equals(RecyclingHttp.text(data, "state"))
@@ -56,7 +56,7 @@ class PublicationClient {
     }
 
     boolean released(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "GET", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "GET", holdPath(request) + "?" + query(request), null, false);
         if (data == null) return false;
         verifyBinding(data, request);
         String state = RecyclingHttp.text(data, "state");

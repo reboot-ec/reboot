@@ -45,7 +45,7 @@ class DeviceClient {
         if (!request.ownerId().equals(owner.userId()) || owner.organizationId() != null) {
             throw new RecyclingService.Failure(RecyclingService.Error.FORBIDDEN);
         }
-        JsonNode data = api.call("device", "consent", "PUT", request.deviceId() + "/recycling-reservations/"
+        JsonNode data = api.call("device", "reserve", "PUT", request.deviceId() + "/recycling-reservations/"
                 + request.reservationId() + "?operationId=" + request.id() + "&ownerUserId=" + request.ownerId()
                 + "&ownershipRevision=" + request.ownershipRevision() + "&purpose=RECYCLING", binding(request), true);
         verifyBinding(data, request);
