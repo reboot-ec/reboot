@@ -6,7 +6,7 @@ services:
     volumes:
       - ../../e2e-jars/recycling.jar:/app/app.jar:ro
       - ${RECYCLING_TOKEN_DIRECTORY:-/tmp}:/app/recycling-tokens:ro
-      - ${RUNNER_TEMP:-/tmp}/trust.jks:/app/trust.jks:ro
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/trust.jks:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
     extra_hosts:
       - "issuer.test:${BRIDGE_IP:-127.0.0.1}"

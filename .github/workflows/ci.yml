@@ -195,7 +195,7 @@ jobs:
           echo "::add-mask::$publication_admin_password"
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
-          touch "$RUNNER_TEMP/trust.jks"
+          touch "$RUNNER_TEMP/recycling-trust.jks"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
           echo "E2E_DONATION=false" >> "$GITHUB_ENV"
           {
@@ -270,6 +270,7 @@ jobs:
             -addext 'subjectAltName=DNS:issuer.test,IP:127.0.0.1' -keyout tls.pem -out issuer.crt
           keytool -importcert -noprompt -file issuer.crt -keystore trust.jks -storetype JKS -storepass:env REPAIR_CURSOR_SECRET
           chmod 644 trust.jks
+          cp trust.jks recycling-trust.jks
           nohup python "$issuer" >issuer.log 2>&1 &
           echo "$!" > issuer-service.pid
           curl --cacert issuer.crt --retry 10 --retry-connrefused --retry-delay 1 -fsS https://127.0.0.1:9443/jwks >/dev/null
@@ -357,8 +358,8 @@ jobs:
           export RECYCLING_ALLOW_LOCAL_DOCKER_HTTP=true
           export KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092
           export RECYCLING_PRIVATE_ENABLED=true
-          export RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443
-          export RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks
+          export RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443
+          export RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks
           export RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
           export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
           nohup java -jar e2e-jars/recycling.jar \
