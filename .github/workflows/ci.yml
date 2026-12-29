@@ -278,7 +278,7 @@ jobs:
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
         run: |
-          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db recycling-db recycling-service kafka
+          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db recycling-db kafka
           docker compose run --rm --no-deps kafka-topics
           if [[ "${E2E_REPAIR:-}" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 repair-db
@@ -322,6 +322,20 @@ jobs:
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
+      - name: Start Recycling Service on the runner
+        if: matrix.suite == 'backend' || matrix.flow == 'recycling'
+        run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5438/recycling_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=recycling_user SPRING_DATASOURCE_PASSWORD="$RECYCLING_DB_PASSWORD"
+          export RECYCLING_IDENTITY_BASE_URL=http://127.0.0.1:8081
+          export RECYCLING_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
+          export RECYCLING_DEVICE_BASE_URL=http://127.0.0.1:8083
+          export RECYCLING_PUBLICATION_BASE_URL=http://127.0.0.1:8084
+          export RECYCLING_ALLOW_LOCAL_DOCKER_HTTP=true
+          export KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092
+          nohup java -jar e2e-jars/recycling.jar \
+            > "$RUNNER_TEMP/recycling-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/recycling-service.pid"
       - name: Start Repair Service on the runner
         if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
         shell: bash
