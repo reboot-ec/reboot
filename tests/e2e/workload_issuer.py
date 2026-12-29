@@ -48,7 +48,8 @@ def refresh_donation_tokens():
 
 def refresh_recycling_tokens():
     from pathlib import Path
-    directory = Path(os.environ["RUNNER_TEMP"]) / "recycling-tokens"
+    directory = Path(os.environ.get("RECYCLING_TOKEN_DIRECTORY",
+                                  str(Path(os.environ["RUNNER_TEMP"]) / "recycling-tokens")))
     directory.mkdir(mode=0o700, exist_ok=True)
     operations = (("device", ("eligibility", "consent", "reserve", "complete")),
                   ("publication", ("eligibility", "coord", "close")))

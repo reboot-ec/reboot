@@ -195,6 +195,7 @@ jobs:
           echo "::add-mask::$publication_admin_password"
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
+          touch "$RUNNER_TEMP/trust.jks"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
           echo "E2E_DONATION=false" >> "$GITHUB_ENV"
           {
@@ -249,6 +250,8 @@ jobs:
           fi
           if [[ "$E2E_RECYCLING" == true ]]; then
             mkdir -p "$RUNNER_TEMP/recycling-tokens"
+            export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
+            echo "RECYCLING_TOKEN_DIRECTORY=$RECYCLING_TOKEN_DIRECTORY" >> "$GITHUB_ENV"
             echo "RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443" >> "$GITHUB_ENV"
             echo "RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks" >> "$GITHUB_ENV"
             echo "RECYCLING_TOKEN_DIRECTORY=$RUNNER_TEMP/recycling-tokens" >> "$GITHUB_ENV"

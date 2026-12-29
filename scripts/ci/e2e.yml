@@ -6,16 +6,20 @@ services:
     volumes:
       - ../../e2e-jars/recycling.jar:/app/app.jar:ro
       - ${RECYCLING_TOKEN_DIRECTORY:-/tmp}:/app/recycling-tokens:ro
+      - ${RUNNER_TEMP:-/tmp}/trust.jks:/app/trust.jks:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
     environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/trust.jks -Djavax.net.ssl.trustStoreType=JKS
       RECYCLING_IDENTITY_BASE_URL: http://identity-service:8081
       RECYCLING_ORGANIZATION_BASE_URL: http://organization-service:8082
       RECYCLING_DEVICE_BASE_URL: http://device-service:8083
       RECYCLING_PUBLICATION_BASE_URL: http://publication-service:8084
       RECYCLING_ALLOW_LOCAL_DOCKER_HTTP: "true"
       RECYCLING_PRIVATE_ENABLED: ${E2E_RECYCLING:-false}
-      RECYCLING_WORKLOAD_ISSUER: https://${BRIDGE_IP:-172.17.0.1}:9443
-      RECYCLING_WORKLOAD_JWKS_URI: https://${BRIDGE_IP:-172.17.0.1}:9443/jwks
+      RECYCLING_WORKLOAD_ISSUER: https://issuer.test:9443
+      RECYCLING_WORKLOAD_JWKS_URI: https://issuer.test:9443/jwks
       RECYCLING_WORKLOAD_SUBJECT: reboot-recycling-service
       RECYCLING_TOKEN_DIRECTORY: /app/recycling-tokens
   identity-service:
