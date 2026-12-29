@@ -1,0 +1,73 @@
+services:
+  recycling-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RECYCLING_DB_NAME:-recycling_db}
+      POSTGRES_PASSWORD: ${RECYCLING_DB_ADMIN_PASSWORD:?Set RECYCLING_DB_ADMIN_PASSWORD for local initialization}
+      RECYCLING_DB_USER: ${RECYCLING_DB_USER:-recycling_user}
+      RECYCLING_DB_PASSWORD: ${RECYCLING_DB_PASSWORD:?Set RECYCLING_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${RECYCLING_DB_HOST_PORT:-5438}:5432"
+    volumes:
+      - recycling_data:/var/lib/postgresql/data
+      - ./recycling-db/init-application-role.sql:/docker-entrypoint-initdb.d/10-application-role.sql:ro
+    networks:
+      - recycling-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$RECYCLING_DB_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  recycling-service:
+    build:
+      context: ../..
+      dockerfile: backend/recycling-service/Dockerfile
+    environment:
+      SERVER_PORT: 8087
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-}
+      RECYCLING_ALLOW_LOCAL_DOCKER_HTTP: "true"
+      RECYCLING_IDENTITY_BASE_URL: ${RECYCLING_IDENTITY_BASE_URL:-http://identity-service:8081}
+      RECYCLING_ORGANIZATION_BASE_URL: ${RECYCLING_ORGANIZATION_BASE_URL:-http://organization-service:8082}
+      RECYCLING_DEVICE_BASE_URL: ${RECYCLING_DEVICE_BASE_URL:-http://device-service:8083}
+      RECYCLING_PUBLICATION_BASE_URL: ${RECYCLING_PUBLICATION_BASE_URL:-http://publication-service:8084}
+      RECYCLING_PRIVATE_ENABLED: ${RECYCLING_PRIVATE_ENABLED:-false}
+      RECYCLING_OUTBOX_ENABLED: ${RECYCLING_OUTBOX_ENABLED:-false}
+      RECYCLING_RECOVERY_ENABLED: ${RECYCLING_RECOVERY_ENABLED:-false}
+      RECYCLING_WORKLOAD_ISSUER: ${RECYCLING_WORKLOAD_ISSUER:-}
+      RECYCLING_WORKLOAD_JWKS_URI: ${RECYCLING_WORKLOAD_JWKS_URI:-}
+      RECYCLING_WORKLOAD_SUBJECT: ${RECYCLING_WORKLOAD_SUBJECT:-reboot-recycling-service}
+      RECYCLING_TOKEN_DIRECTORY: ${RECYCLING_TOKEN_DIRECTORY:-}
+      RECYCLING_OIDC_ENABLED: ${RECYCLING_OIDC_ENABLED:-false}
+      RECYCLING_OIDC_ISSUER: ${RECYCLING_OIDC_ISSUER:-}
+      RECYCLING_OIDC_AUDIENCE: ${RECYCLING_OIDC_AUDIENCE:-}
+      RECYCLING_OIDC_PUBLIC_KEY: ${RECYCLING_OIDC_PUBLIC_KEY:-}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://recycling-db:5432/${RECYCLING_DB_NAME:-recycling_db}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${RECYCLING_DB_USER:-recycling_user}
+      SPRING_DATASOURCE_PASSWORD: ${RECYCLING_DB_PASSWORD:?Set RECYCLING_DB_PASSWORD for the local application role}
+    ports:
+      - "127.0.0.1:${RECYCLING_HOST_PORT:-8087}:8087"
+    networks:
+      - recycling-network
+      - kafka-host
+      - services-network
+    depends_on:
+      recycling-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8087/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  recycling_data:
+
+networks:
+  recycling-network:
+    driver: bridge

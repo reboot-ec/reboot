@@ -101,6 +101,21 @@ service_overrides = {
     priority          = 70
     health_check_path = "/actuator/health"
   }
+  recycling = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "recycling-service"
+    port              = 8087
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 2
+    image_tag         = "prod"
+    path_prefix       = "/api/v1/recycling"
+    priority          = 80
+    health_check_path = "/actuator/health"
+  }
 }
 
 additional_database_configs = {
@@ -123,6 +138,11 @@ additional_database_configs = {
     database_name        = "donation_db"
     master_username      = "donation_admin"
     application_username = "donation_user"
+  }
+  recycling = {
+    database_name        = "recycling_db"
+    master_username      = "recycling_admin"
+    application_username = "recycling_user"
   }
 }
 
