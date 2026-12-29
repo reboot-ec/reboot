@@ -248,6 +248,7 @@ jobs:
             done
           fi
           if [[ "$E2E_RECYCLING" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/recycling-tokens"
             echo "RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443" >> "$GITHUB_ENV"
             echo "RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks" >> "$GITHUB_ENV"
             echo "RECYCLING_TOKEN_DIRECTORY=$RUNNER_TEMP/recycling-tokens" >> "$GITHUB_ENV"

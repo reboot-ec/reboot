@@ -5,7 +5,7 @@ services:
     image: eclipse-temurin:17-jre-alpine
     volumes:
       - ../../e2e-jars/recycling.jar:/app/app.jar:ro
-      - ${RECYCLING_TOKEN_DIRECTORY}:/app/recycling-tokens:ro
+      - ${RECYCLING_TOKEN_DIRECTORY:-/tmp}:/app/recycling-tokens:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
     environment:
       RECYCLING_IDENTITY_BASE_URL: http://identity-service:8081
@@ -13,9 +13,9 @@ services:
       RECYCLING_DEVICE_BASE_URL: http://device-service:8083
       RECYCLING_PUBLICATION_BASE_URL: http://publication-service:8084
       RECYCLING_ALLOW_LOCAL_DOCKER_HTTP: "true"
-      RECYCLING_PRIVATE_ENABLED: "true"
-      RECYCLING_WORKLOAD_ISSUER: https://127.0.0.1:9443
-      RECYCLING_WORKLOAD_JWKS_URI: https://127.0.0.1:9443/jwks
+      RECYCLING_PRIVATE_ENABLED: ${E2E_RECYCLING:-false}
+      RECYCLING_WORKLOAD_ISSUER: https://${BRIDGE_IP:-172.17.0.1}:9443
+      RECYCLING_WORKLOAD_JWKS_URI: https://${BRIDGE_IP:-172.17.0.1}:9443/jwks
       RECYCLING_WORKLOAD_SUBJECT: reboot-recycling-service
       RECYCLING_TOKEN_DIRECTORY: /app/recycling-tokens
   identity-service:
