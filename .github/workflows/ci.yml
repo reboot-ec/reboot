@@ -272,8 +272,8 @@ jobs:
           cat >> "$GITHUB_ENV" <<EOF
           BRIDGE_IP=$BRIDGE_IP
           COMPOSE_FILE=$COMPOSE_FILE:infrastructure/docker/compose.repair.yml:tests/e2e/repair.yml$donation_overlay
-          E2E_REPAIR=${{ matrix.flow == 'repair' }}
-          E2E_INVITATION_WORKLOAD=${{ matrix.flow == 'repair' }}
+          E2E_REPAIR=${{ matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation' }}
+          E2E_INVITATION_WORKLOAD=true
           RESERVATION_ISSUER=https://127.0.0.1:9443
           RESERVATION_JWKS_URI=https://127.0.0.1:9443/jwks
           RESERVATION_TOKEN_URL=https://127.0.0.1:9443/token
