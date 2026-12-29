@@ -64,19 +64,19 @@ export function setup() {
   const organization = request('POST', organizations, providerToken, 'organization', {
     name: 'Recycling Load Center ' + uuid(), organizationType: 'RECYCLING_CENTER' }, 201);
   const device = request('POST', devices, token, 'device', {
-    deviceType: 'Load Laptop', condition: 'WORKING', serialNumber: uuid() }, 201);
+    deviceType: 'Laptop', condition: 'WORKING', serialNumber: 'private-' + uuid() }, 201);
   if (!organization) throw new Error('Recycling fixture organization creation failed; see response above');
   if (!device) throw new Error('Recycling fixture device creation failed; see response above');
   const deviceId = device.id;
   const providerOrganizationId = organization.id;
   const publication = request('POST', publications, token, 'publication', {
-    deviceId, publicationType: 'RECYCLING', title: 'Recycling Load', category: 'Computers',
+    deviceId, publicationType: 'RECYCLING', title: 'Recycle laptop', category: 'Computers',
     deviceCondition: 'WORKING' }, 201);
   if (!publication) throw new Error('Recycling fixture publication creation failed; see response above');
   request('POST', publications + '/' + publication.id + '/publish', token, 'publish', null, 200);
   const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
     publicationId: publication.id,
-    notes: 'Load fixture' }, 201, true);
+    notes: 'Recycle after inspection' }, 201, true);
   if (!row) throw new Error('Recycling request creation failed; see response above');
   return { token, id: row.id };
 }
