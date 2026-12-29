@@ -252,8 +252,9 @@ jobs:
             mkdir -p "$RUNNER_TEMP/recycling-tokens"
             export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
             echo "RECYCLING_TOKEN_DIRECTORY=$RECYCLING_TOKEN_DIRECTORY" >> "$GITHUB_ENV"
-            echo "RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443" >> "$GITHUB_ENV"
-            echo "RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks" >> "$GITHUB_ENV"
+            echo "RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443" >> "$GITHUB_ENV"
+            echo "RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks" >> "$GITHUB_ENV"
+            grep -q 'issuer.test' /etc/hosts || echo '127.0.0.1 issuer.test' | sudo tee -a /etc/hosts
             echo "RECYCLING_TOKEN_DIRECTORY=$RUNNER_TEMP/recycling-tokens" >> "$GITHUB_ENV"
           fi
           issuer="$PWD/tests/e2e/workload_issuer.py"
@@ -292,7 +293,7 @@ jobs:
         run: |
           docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db recycling-db kafka
           docker compose run --rm --no-deps kafka-topics
-          if [[ "${E2E_REPAIR:-}" == true ]]; then
+          if [[ "${E2E_REPAIR:-}" == true || "$E2E_RECYCLING" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 repair-db
             docker compose exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
               --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
@@ -306,7 +307,7 @@ jobs:
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
           export SPRING_DATASOURCE_USERNAME=device_user
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
-          if [[ "${E2E_REPAIR:-}" == true ]]; then
+          if [[ "${E2E_REPAIR:-}" == true || "$E2E_RECYCLING" == true ]]; then
             export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
           fi
           if [[ "$E2E_DONATION" == true ]]; then
@@ -315,8 +316,8 @@ jobs:
           if [[ "$E2E_RECYCLING" == true ]]; then
             export RECYCLING_ENABLED=true RECYCLING_SERVICE_SUBJECT=reboot-recycling-service
             export RECYCLING_SERVICE_CLIENT_ID=reboot-recycling-service RECYCLING_SERVICE_AUDIENCE=reboot-device
-            export RECYCLING_SERVICE_ISSUER=https://127.0.0.1:9443
-            export RECYCLING_SERVICE_JWKS_URI=https://127.0.0.1:9443/jwks
+            export RECYCLING_SERVICE_ISSUER=https://issuer.test:9443
+            export RECYCLING_SERVICE_JWKS_URI=https://issuer.test:9443/jwks
           fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
@@ -338,10 +339,13 @@ jobs:
             test -s "$DONATION_DEVICE_TOKEN_FILE"
           fi
           if [[ "$E2E_RECYCLING" == true ]]; then
+            export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
+          fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
             export RECYCLING_ENABLED=true RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
             export RECYCLING_WORKLOAD_CLIENT_ID=reboot-recycling-service RECYCLING_WORKLOAD_AUDIENCE=reboot-publication
-            export RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443
-            export RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks
+            export RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443
+            export RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks
           fi
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &

@@ -57,7 +57,7 @@ def refresh_recycling_tokens():
         for provider, provider_operations in operations:
             for operation in provider_operations:
                 now = int(time.time())
-                token = sign(dict(iss="https://127.0.0.1:9443", sub="reboot-recycling-service",
+                token = sign(dict(iss="https://issuer.test:9443", sub="reboot-recycling-service",
                                   azp="reboot-recycling-service", aud=["reboot-" + provider],
                                   scope=f"{provider}:{operation}:recycling", iat=now, exp=now+180))
                 temp = directory / "next.tmp"
