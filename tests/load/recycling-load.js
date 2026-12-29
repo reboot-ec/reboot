@@ -45,6 +45,7 @@ function request(method, url, token, name, body, status, create = false) {
   let data; try { data = response.json('data'); } catch (_) { data = null; }
   const ok = check(data, { [name]: row => response.status === status && !!row });
   latency.add(response.timings.duration, { action: name }); errors.add(!ok, { action: name });
+  if (!ok) console.error(`${name} failed: status=${response.status} body=${response.body}`);
   return ok ? data : null;
 }
 function register(category, prefix) {
@@ -63,10 +64,13 @@ export function setup() {
     name: 'Recycling Load Center ' + uuid(), organizationType: 'RECYCLING_CENTER' }, 201);
   const device = request('POST', devices, token, 'device', {
     deviceType: 'Load Laptop', condition: 'WORKING', serialNumber: uuid() }, 201);
+  if (!organization) throw new Error('Recycling fixture organization creation failed; see response above');
+  if (!device) throw new Error('Recycling fixture device creation failed; see response above');
   const deviceId = device.id;
   const providerOrganizationId = organization.id;
   const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
     notes: 'Load fixture' }, 201, true);
+  if (!row) throw new Error('Recycling request creation failed; see response above');
   return { token, id: row.id };
 }
 export default function ({ token, id }) {
