@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -42,7 +43,11 @@ class RecyclingService {
     record Actor(UUID userId, UUID organizationId) {}
     record Profile(String status, String classificationStatus, String accountCategory) {}
     record Membership(String organizationType, String organizationStatus, String membershipStatus, String role) {}
-    record CreateRequest(UUID deviceId, UUID providerOrganizationId, String notes) {}
+    record CreateRequest(UUID deviceId, UUID providerOrganizationId, String notes, UUID publicationId) {
+        CreateRequest(UUID deviceId, UUID providerOrganizationId, String notes) {
+            this(deviceId, providerOrganizationId, notes, null);
+        }
+    }
     record Command(UUID key, Actor actor, UUID recyclingId, Action action, long expectedVersion) {}
     record Created(RecyclingRequest request, boolean fresh, String pendingAction) {
         Created(RecyclingRequest request, boolean fresh) { this(request, fresh, null); }
@@ -80,10 +85,11 @@ class RecyclingService {
         if (notes.isEmpty() || notes.indexOf(0) >= 0 || notes.codePointCount(0, notes.length()) > 1000) {
             throw fail(Error.BAD_REQUEST);
         }
-        CreateRequest normalized = new CreateRequest(request.deviceId(), request.providerOrganizationId(), notes);
+        CreateRequest normalized = new CreateRequest(request.deviceId(), request.providerOrganizationId(), notes,
+                request.publicationId());
         String scope = scope(actor);
         String fingerprint = fingerprint("POST:/api/v1/recycling|" + scope + "|" + normalized.deviceId() + "|"
-                + normalized.providerOrganizationId() + "|" + notes);
+                + normalized.providerOrganizationId() + "|" + normalized.publicationId() + "|" + notes);
         Optional<RecyclingCommand> prior = store.command(actor.userId(), scope, key);
         if (prior.isPresent()) {
             RecyclingCommand existing = prior.get();
@@ -104,7 +110,8 @@ class RecyclingService {
                 || !"ACTIVE".equals(eligibility.status()) || eligibility.reserved()) throw fail(Error.INELIGIBLE);
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         RecyclingRequest requestRecord = new RecyclingRequest(UUID.randomUUID(), normalized.deviceId(), actor.userId(),
-                normalized.providerOrganizationId(), eligibility.ownershipRevision(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                normalized.providerOrganizationId(), normalized.publicationId(), null, null,
+                eligibility.ownershipRevision(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), RecyclingStatus.REQUESTED, 1, notes, now, now);
         RecyclingCommand command = new RecyclingCommand(UUID.randomUUID(), actor.userId(), scope, key,
                 "CREATE", fingerprint, null, RecyclingCommand.Status.PENDING, null, null);
@@ -123,24 +130,30 @@ class RecyclingService {
             if (!store.recordCommand(command) || !store.beginOperation(operation)) throw fail(Error.OPERATION_PENDING);
             return null;
         });
+        RecyclingRequest consentedRequest;
         try {
-            device.registerConsent(requestRecord, actor);
+            Instant consentAt = device.registerConsent(requestRecord, actor);
+            consentedRequest = new RecyclingRequest(requestRecord.id(), requestRecord.deviceId(), requestRecord.ownerId(),
+                    requestRecord.providerOrganizationId(), requestRecord.publicationId(), requestRecord.listingVersion(),
+                    consentAt, requestRecord.ownershipRevision(), requestRecord.consentId(), requestRecord.reservationId(),
+                    requestRecord.coordinationId(), requestRecord.completionId(), requestRecord.status(), requestRecord.version(),
+                    requestRecord.notes(), requestRecord.createdAt(), requestRecord.updatedAt());
         } catch (RecyclingService.Failure dependency) {
             if (dependency.code == Error.DEPENDENCY_UNAVAILABLE) return new Created(requestRecord, true, "CONSENT");
             throw dependency;
         }
         local.run(() -> {
             store.lock(normalized.deviceId());
-            store.create(requestRecord, new RecyclingHistory(UUID.randomUUID(), requestRecord.id(), 1, null,
+            store.create(consentedRequest, new RecyclingHistory(UUID.randomUUID(), consentedRequest.id(), 1, null,
                     RecyclingStatus.REQUESTED, RecyclingHistory.ActorSide.REQUESTER, now),
-                    event(requestRecord, null, RecyclingStatus.REQUESTED, now));
-            store.attachRequest(command.id(), requestRecord.id());
+                    event(consentedRequest, null, RecyclingStatus.REQUESTED, now));
+            store.attachRequest(command.id(), consentedRequest.id());
             store.operationPhase(operation.id(), "DONE", "{\"consent\":\"GRANTED\"}");
             store.finishCommand(actor.userId(), scope, key, RecyclingCommand.Status.SUCCEEDED, 201,
                     "{\"id\":\"" + requestRecord.id() + "\"}");
             return null;
         });
-        return new Created(requestRecord, true);
+        return new Created(consentedRequest, true);
     }
 
     RecyclingRequest execute(Command command) {
