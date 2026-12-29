@@ -158,7 +158,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:scripts/ci/e2e.yml
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:infrastructure/docker/compose.recycling.yml:scripts/ci/e2e.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,6 +184,8 @@ jobs:
           device_admin_password=$(openssl rand -hex 32)
           publication_password=$(openssl rand -hex 32)
           publication_admin_password=$(openssl rand -hex 32)
+          recycling_password=$(openssl rand -hex 32)
+          recycling_admin_password=$(openssl rand -hex 32)
           jwt_secret=$(openssl rand -hex 32)
           echo "::add-mask::$identity_password"
           echo "::add-mask::$organization_password"
@@ -194,9 +196,12 @@ jobs:
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
+          echo "E2E_DONATION=false" >> "$GITHUB_ENV"
           {
             echo "DEVICE_DB_PASSWORD=$device_password"
             echo "PUBLICATION_DB_PASSWORD=$publication_password"
+            echo "RECYCLING_DB_PASSWORD=$recycling_password"
+            echo "RECYCLING_DB_ADMIN_PASSWORD=$recycling_admin_password"
             echo "JWT_SECRET=$jwt_secret"
             echo 'DEVICE_IDENTITY_BASE_URL=http://127.0.0.1:8081'
             echo 'DEVICE_ORGANIZATION_BASE_URL=http://127.0.0.1:8082'
@@ -217,6 +222,10 @@ jobs:
           PUBLICATION_DB_USER=publication_user
           PUBLICATION_DB_PASSWORD=$publication_password
           PUBLICATION_DB_ADMIN_PASSWORD=$publication_admin_password
+          RECYCLING_DB_NAME=recycling_db
+          RECYCLING_DB_USER=recycling_user
+          RECYCLING_DB_PASSWORD=$recycling_password
+          RECYCLING_DB_ADMIN_PASSWORD=$recycling_admin_password
           JWT_SECRET=$jwt_secret
           EOF
       - name: Prepare isolated Repair and Donation credentials and HTTPS issuer
@@ -278,6 +287,9 @@ jobs:
           fi
           if [[ "$E2E_DONATION" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 donation-db
+          fi
+          if [[ "${{ matrix.flow }}" == recycling || "${{ matrix.suite }}" == backend ]]; then
+            docker compose up -d --no-build --wait --wait-timeout 120 recycling-db recycling-service
           fi
       - name: Start Device Service on the runner
         shell: bash
@@ -344,6 +356,7 @@ jobs:
           ports=(8081 8082 8083 8084)
           if [[ "${E2E_REPAIR:-}" == true ]]; then ports+=(8085); fi
           if [[ "$E2E_DONATION" == true ]]; then ports+=(8086); fi
+          if [[ "${{ matrix.flow }}" == recycling || "${{ matrix.suite }}" == backend ]]; then ports+=(8087); fi
           for port in "${ports[@]}"; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \

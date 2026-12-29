@@ -4,6 +4,8 @@ import { check } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
 const identity = 'http://127.0.0.1:8081/api/v1/identity';
+const organizations = 'http://127.0.0.1:8082/api/v1/organizations';
+const devices = 'http://127.0.0.1:8083/api/v1/devices';
 const recycling = 'http://127.0.0.1:8087/api/v1/recycling';
 const profile = __ENV.RECYCLING_LOAD_PROFILE || 'smoke';
 const phases = { smoke: [[5, 30]], baseline: [[10, 60]], load: [[20, 120]],
@@ -45,18 +47,24 @@ function request(method, url, token, name, body, status, create = false) {
   latency.add(response.timings.duration, { action: name }); errors.add(!ok, { action: name });
   return ok ? data : null;
 }
-function login() {
-  const username = __ENV.RECYCLING_LOAD_USERNAME;
-  const password = __ENV.RECYCLING_LOAD_PASSWORD;
-  if (!username || !password) throw new Error('Set Recycling load account credentials');
+function register(category, prefix) {
+  const username = prefix + '-' + uuid().replace(/-/g, '').slice(0, 20);
+  const password = uuid() + 'Aa7';
+  request('POST', identity + '/register', '', 'register', { username, password,
+    email: username + '@example.test', fullName: 'Recycling Load Fixture',
+    accountCategory: category }, 201);
   return request('POST', identity + '/login', '', 'login',
     { usernameOrEmail: username, password }, 200).accessToken;
 }
 export function setup() {
-  const token = login();
-  const deviceId = __ENV.RECYCLING_DEVICE_ID;
-  const providerOrganizationId = __ENV.RECYCLING_PROVIDER_ORGANIZATION_ID;
-  if (!deviceId || !providerOrganizationId) throw new Error('Set Recycling fixture IDs');
+  const token = register('INDIVIDUAL', 'recycling-owner');
+  const providerToken = register('ORGANIZATIONAL', 'recycling-center');
+  const organization = request('POST', organizations, providerToken, 'organization', {
+    name: 'Recycling Load Center ' + uuid(), organizationType: 'RECYCLING_CENTER' }, 201);
+  const device = request('POST', devices, token, 'device', {
+    deviceType: 'Load Laptop', condition: 'WORKING', serialNumber: uuid() }, 201);
+  const deviceId = device.id;
+  const providerOrganizationId = organization.id;
   const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
     notes: 'Load fixture' }, 201, true);
   return { token, id: row.id };

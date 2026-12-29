@@ -115,13 +115,12 @@ Load and stress thresholds follow the approved Device targets; the local profile
 
 ## Recycling Service local profiles
 
-`recycling-load.js` measures creation with `Idempotency-Key`, lookup by ID,
-and history retrieval against `http://127.0.0.1:8087`. Supply an isolated
-device and active recycling-center organization fixture:
+`recycling-load.js` creates an isolated owner, recycling-center organization,
+and device through Identity, Organization, and Device. It then measures
+creation with `Idempotency-Key`, lookup by ID, and history retrieval against
+`http://127.0.0.1:8087`:
 
 ```powershell
-$env:RECYCLING_DEVICE_ID = 'device-id'
-$env:RECYCLING_PROVIDER_ORGANIZATION_ID = 'recycling-center-id'
 k6 run -e RECYCLING_LOAD_PROFILE=smoke tests/load/recycling-load.js
 ```
 
