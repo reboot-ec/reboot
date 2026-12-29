@@ -28,6 +28,15 @@ class RecyclingSecurityTest {
     }
 
     @Test
+    void providerOwnerAndAdminCanWrite() {
+        var profile = new RecyclingService.Profile("ACTIVE", "VERIFIED", "ORGANIZATIONAL");
+        for (String role : java.util.List.of("OWNER", "ADMIN")) {
+            var membership = new RecyclingService.Membership("RECYCLING_CENTER", "ACTIVE", "ACTIVE", role);
+            assertDoesNotThrow(() -> security.authorize(provider, profile, membership, true));
+        }
+    }
+
+    @Test
     void keepsPersonalAndRecyclingCenterScopesSeparate() {
         assertDenied(new RecyclingService.Actor(userId, organizationId),
                 new RecyclingService.Profile("ACTIVE", "VERIFIED", "INDIVIDUAL"),

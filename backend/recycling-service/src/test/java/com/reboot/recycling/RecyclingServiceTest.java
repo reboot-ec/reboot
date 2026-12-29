@@ -7,12 +7,16 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RecyclingServiceTest {
+    private final Map<String, RecyclingCommand> commands = new HashMap<>();
+    private final Map<UUID, RecyclingRequest> requests = new HashMap<>();
     private RecyclingStore store;
     private RecyclingSecurity security;
     private Directory directory;
@@ -34,6 +38,30 @@ class RecyclingServiceTest {
         device = mock(DeviceClient.class);
         publication = mock(PublicationClient.class);
         service = new RecyclingService(store, security, directory, device, publication);
+        commands.clear();
+        requests.clear();
+        when(store.command(any(), any(), any())).thenAnswer(call -> Optional.ofNullable(commands.get(
+                call.getArgument(0) + ":" + call.getArgument(1) + ":" + call.getArgument(2))));
+        when(store.recordCommand(any())).thenAnswer(call -> {
+            RecyclingCommand command = call.getArgument(0);
+            return commands.putIfAbsent(command.actorId() + ":" + command.actorScope() + ":" + command.idempotencyKey(),
+                    command) == null;
+        });
+        doAnswer(call -> {
+            UUID actorId = call.getArgument(0);
+            String actorScope = call.getArgument(1);
+            UUID key = call.getArgument(2);
+            RecyclingCommand old = commands.get(actorId + ":" + actorScope + ":" + key);
+            commands.put(actorId + ":" + actorScope + ":" + key, new RecyclingCommand(old.id(), old.actorId(),
+                    old.actorScope(), old.idempotencyKey(), old.commandType(), old.requestFingerprint(),
+                    old.recyclingId(), call.getArgument(3), call.getArgument(4), call.getArgument(5)));
+            return null;
+        }).when(store).finishCommand(any(), any(), any(), any(), any(), any());
+        when(store.beginOperation(any())).thenReturn(true);
+        when(store.find(any())).thenAnswer(call -> Optional.ofNullable(requests.get(call.getArgument(0))));
+        when(directory.activeRecyclingCenter(any())).thenReturn(true);
+        when(device.eligibility(any(), any())).thenAnswer(call -> new DeviceClient.Eligibility(
+                call.getArgument(0), call.getArgument(1), null, 2, "ACTIVE", false));
         id = UUID.randomUUID();
         deviceId = UUID.randomUUID();
         ownerId = UUID.randomUUID();
@@ -46,9 +74,14 @@ class RecyclingServiceTest {
     void createsARequestedRequest() {
         UUID key = UUID.randomUUID();
         RecyclingService.CreateRequest input = new RecyclingService.CreateRequest(deviceId, providerId, "Recycle device");
-        when(device.eligible(deviceId, ownerId)).thenReturn(true);
+        when(device.eligibility(deviceId, ownerId)).thenReturn(new DeviceClient.Eligibility(
+                deviceId, ownerId, null, 2, "ACTIVE", false));
         when(directory.activeRecyclingCenter(providerId)).thenReturn(true);
-        when(store.create(any(), any(), any())).thenAnswer(call -> call.getArgument(0));
+        when(store.create(any(), any(), any())).thenAnswer(call -> {
+            RecyclingRequest created = call.getArgument(0);
+            requests.put(created.id(), created);
+            return created;
+        });
 
         RecyclingService.Created created = service.submit(owner, key, input);
 
@@ -78,7 +111,8 @@ class RecyclingServiceTest {
         when(directory.activeRecyclingCenter(providerId)).thenReturn(true);
         when(device.active(requested)).thenReturn(true);
         when(publication.held(requested)).thenReturn(true);
-        when(store.transition(id, 1, RecyclingStatus.ACCEPTED, RecyclingHistory.ActorSide.PROVIDER, any()))
+        when(store.transition(eq(id), eq(1L), eq(RecyclingStatus.ACCEPTED),
+                eq(RecyclingHistory.ActorSide.PROVIDER), any()))
                 .thenReturn(accepted);
 
         RecyclingRequest result = service.execute(new RecyclingService.Command(UUID.randomUUID(), writer, id,
@@ -112,7 +146,8 @@ class RecyclingServiceTest {
         when(publication.close(processing)).thenReturn(Optional.of(
                 new PublicationClient.Closure(closureId, java.time.Instant.now(java.time.Clock.systemUTC()))));
         when(device.complete(processing, closureId, writer)).thenReturn(true);
-        when(store.transition(id, 4, RecyclingStatus.COMPLETED, RecyclingHistory.ActorSide.PROVIDER, any()))
+        when(store.transition(eq(id), eq(4L), eq(RecyclingStatus.COMPLETED),
+                eq(RecyclingHistory.ActorSide.PROVIDER), any()))
                 .thenReturn(completed);
 
         RecyclingRequest result = service.execute(new RecyclingService.Command(UUID.randomUUID(), writer, id,

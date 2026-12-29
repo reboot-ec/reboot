@@ -41,6 +41,29 @@ class RecyclingStore {
                 .stream().findFirst();
     }
 
+    @Transactional(readOnly = true)
+    boolean activeRequest(UUID deviceId) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from recycling_requests where device_id=?
+                    and status in ('REQUESTED','ACCEPTED','RECEIVED','PROCESSING'))
+                """, Boolean.class, deviceId));
+    }
+
+    @Transactional(readOnly = true)
+    Optional<RecyclingOperation> operation(UUID deviceId) {
+        return db.query("""
+                select * from recycling_operations where device_id=? and phase not in ('DONE','ABORTED')
+                order by created_at desc,id desc limit 1
+                """, (row, index) -> new RecyclingOperation(id(row, "id"), id(row, "command_id"),
+                id(row, "recycling_id"), id(row, "device_id"), id(row, "owner_id"),
+                id(row, "provider_organization_id"), row.getLong("ownership_revision"), id(row, "consent_id"),
+                id(row, "reservation_id"), id(row, "publication_coordination_id"), id(row, "completion_id"),
+                RecyclingOperation.Type.valueOf(row.getString("operation_type")), row.getString("phase"),
+                row.getString("confirmed_evidence"), row.getInt("attempts"),
+                row.getObject("next_attempt_at", OffsetDateTime.class),
+                row.getObject("exhausted_at", OffsetDateTime.class)), deviceId).stream().findFirst();
+    }
+
     @Transactional
     void lock(UUID deviceId) {
         lockWithinTransaction(deviceId);
@@ -144,6 +167,26 @@ class RecyclingStore {
                 operation.consentId(), operation.reservationId(), operation.publicationCoordinationId(),
                 operation.completionId(), operation.operationType().name(), operation.phase(),
                 operation.confirmedEvidence(), operation.attempts(), operation.nextAttemptAt(), operation.exhaustedAt()) == 1;
+    }
+
+    @Transactional
+    void operationPhase(UUID operationId, String phase, String evidence) {
+        int updated = db.update("""
+                update recycling_operations set phase=?,confirmed_evidence=cast(? as jsonb),
+                    updated_at=clock_timestamp(),attempts=0,next_attempt_at=clock_timestamp()
+                where id=? and phase not in ('DONE','ABORTED')
+                """, phase, evidence, operationId);
+        if (updated != 1) {
+            throw new OptimisticLockingFailure("Recycling operation phase changed");
+        }
+    }
+
+    @Transactional
+    void attachRequest(UUID commandId, UUID recyclingId) {
+        db.update("update recycling_operations set recycling_id=?,updated_at=clock_timestamp() where command_id=?",
+                recyclingId, commandId);
+        db.update("update recycling_commands set recycling_id=?,updated_at=clock_timestamp() where id=?",
+                recyclingId, commandId);
     }
 
     @Transactional(readOnly = true)
