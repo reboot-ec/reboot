@@ -278,7 +278,7 @@ jobs:
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
         run: |
-          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
+          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db recycling-db recycling-service kafka
           docker compose run --rm --no-deps kafka-topics
           if [[ "${E2E_REPAIR:-}" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 repair-db
@@ -287,9 +287,6 @@ jobs:
           fi
           if [[ "$E2E_DONATION" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 donation-db
-          fi
-          if [[ "${{ matrix.flow }}" == recycling || "${{ matrix.suite }}" == backend ]]; then
-            docker compose up -d --no-build --wait --wait-timeout 120 recycling-db recycling-service
           fi
       - name: Start Device Service on the runner
         shell: bash
@@ -436,7 +433,7 @@ jobs:
           k6 run --summary-export "k6-$FLOW-$PROFILE.json" "tests/load/$script"
           test -s "k6-$FLOW-$PROFILE.json"
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.suite == 'k6'
+        if: always() && matrix.suite == 'k6' && steps.k6.outcome == 'success'
         with:
           name: k6-local-${{ matrix.flow }}-${{ matrix.profile }}
           path: k6-*.json
