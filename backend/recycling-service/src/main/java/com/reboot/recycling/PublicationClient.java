@@ -11,11 +11,25 @@ import java.util.UUID;
 @Component
 class PublicationClient {
     record Closure(UUID publicationClosureId, Instant closedAt) {}
+    record Eligibility(UUID publicationId, long listingVersion) {}
 
     private final RecyclingPrivateApi api;
 
     PublicationClient(RecyclingPrivateApi api) {
         this.api = api;
+    }
+
+    Eligibility eligibility(UUID publicationId) {
+        JsonNode data = api.call("publication", "eligibility", "GET",
+                publicationId + "/recycling-eligibility", null, false);
+        if (data == null || !publicationId.equals(RecyclingHttp.uuid(data, "publicationId"))) {
+            throw new RecyclingService.Failure(RecyclingService.Error.INELIGIBLE);
+        }
+        long version = data.path("version").asLong(-1);
+        if (version < 1 || !data.path("available").asBoolean(false)) {
+            throw new RecyclingService.Failure(RecyclingService.Error.INELIGIBLE);
+        }
+        return new Eligibility(publicationId, version);
     }
 
     void hold(RecyclingRequest request) {
@@ -70,7 +84,7 @@ class PublicationClient {
     }
 
     private String holdPath(RecyclingRequest request) {
-        return "devices/" + request.deviceId() + "/recycling-holds/" + request.coordinationId();
+        return request.publicationId() + "/recycling-holds/" + request.coordinationId();
     }
 
     private JsonNode binding(RecyclingRequest request) {
@@ -84,9 +98,9 @@ class PublicationClient {
     }
 
     private String query(RecyclingRequest request) {
-        return "deviceId=" + request.deviceId() + "&operationId=" + request.id() + "&requesterId=" + request.ownerId()
-                + "&providerOrganizationId=" + request.providerOrganizationId() + "&ownershipRevision="
-                + request.ownershipRevision() + "&consentId=" + request.consentId() + "&reservationId=" + request.reservationId();
+        return "deviceId=" + request.deviceId() + "&operationId=" + request.id() + "&ownerUserId=" + request.ownerId()
+                + "&ownershipRevision=" + request.ownershipRevision() + "&reservationId=" + request.reservationId()
+                + "&listingVersion=" + request.listingVersion() + "&consentAt=" + request.consentAt();
     }
 
     private void verify(JsonNode data, RecyclingRequest request, String expectedState) {

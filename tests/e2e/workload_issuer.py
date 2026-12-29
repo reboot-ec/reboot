@@ -46,6 +46,26 @@ def refresh_donation_tokens():
         time.sleep(60)
 
 
+def refresh_recycling_tokens():
+    from pathlib import Path
+    directory = Path(os.environ["RUNNER_TEMP"]) / "recycling-tokens"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    operations = (("device", ("eligibility", "consent", "reserve", "complete")),
+                  ("publication", ("eligibility", "coord", "close")))
+    while True:
+        for provider, provider_operations in operations:
+            for operation in provider_operations:
+                now = int(time.time())
+                scope = {"consent": "reserve"}.get(operation, operation)
+                token = sign(dict(iss="https://127.0.0.1:9443", sub="reboot-recycling-service",
+                                  azp="reboot-recycling-service", aud=["reboot-" + provider],
+                                  scope=f"{provider}:{scope}:recycling", iat=now, exp=now+180))
+                temp = directory / "next.tmp"
+                temp.write_text(token, encoding="ascii")
+                temp.replace(directory / f"{provider}-{operation}.jwt")
+        time.sleep(60)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -137,6 +157,8 @@ if __name__ == "__main__":
     tls.load_cert_chain("issuer.crt", "tls.pem")
     if os.getenv("E2E_DONATION") == "true":
         threading.Thread(target=refresh_donation_tokens, daemon=True).start()
+    if os.getenv("E2E_RECYCLING") == "true":
+        threading.Thread(target=refresh_recycling_tokens, daemon=True).start()
     for host in (os.environ["BRIDGE_IP"], "127.0.0.1"):
         server = ThreadingHTTPServer((host, 9443), Handler)
         server.socket = tls.wrap_socket(server.socket, server_side=True)

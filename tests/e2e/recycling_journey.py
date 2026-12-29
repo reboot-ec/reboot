@@ -29,6 +29,7 @@ class RecyclingJourneyMixin:
         return self.request(BASE, "POST", ROOT, 201, token=self.owner,
                             extra_headers={"Idempotency-Key": str(uuid4())},
                             body={"deviceId": self.asset, "providerOrganizationId": self.center,
+                                  "publicationId": listing,
                                   "notes": "Recycle after inspection"})["data"]["id"]
 
     def recycling_change(self, case, action, version, token=None, organization=None, expected=200):

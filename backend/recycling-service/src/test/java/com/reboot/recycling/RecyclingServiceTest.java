@@ -162,7 +162,7 @@ class RecyclingServiceTest {
 
     @Test
     void publicationDependencyFailureLeavesAcceptancePending() {
-        RecyclingRequest requested = request(RecyclingStatus.REQUESTED, 1);
+        RecyclingRequest requested = requestWithPublication(RecyclingStatus.REQUESTED, 1);
         when(store.find(id)).thenReturn(Optional.of(requested));
         when(device.active(requested)).thenReturn(true);
         doThrow(new RecyclingService.Failure(RecyclingService.Error.DEPENDENCY_UNAVAILABLE))
@@ -179,8 +179,8 @@ class RecyclingServiceTest {
 
     @Test
     void acceptanceRequiresConfirmedDeviceReservationAndPublicationHold() {
-        RecyclingRequest requested = request(RecyclingStatus.REQUESTED, 1);
-        RecyclingRequest accepted = request(RecyclingStatus.ACCEPTED, 2);
+        RecyclingRequest requested = requestWithPublication(RecyclingStatus.REQUESTED, 1);
+        RecyclingRequest accepted = requestWithPublication(RecyclingStatus.ACCEPTED, 2);
         when(store.find(id)).thenReturn(Optional.of(requested));
         when(directory.activeRecyclingCenter(providerId)).thenReturn(true);
         when(device.active(requested)).thenReturn(true);
@@ -212,8 +212,8 @@ class RecyclingServiceTest {
 
     @Test
     void completionRequiresPublicationClosureProofBeforeDeviceCompletion() {
-        RecyclingRequest processing = request(RecyclingStatus.PROCESSING, 4);
-        RecyclingRequest completed = request(RecyclingStatus.COMPLETED, 5);
+        RecyclingRequest processing = requestWithPublication(RecyclingStatus.PROCESSING, 4);
+        RecyclingRequest completed = requestWithPublication(RecyclingStatus.COMPLETED, 5);
         UUID closureId = UUID.randomUUID();
         when(store.find(id)).thenReturn(Optional.of(processing));
         when(directory.activeRecyclingCenter(providerId)).thenReturn(true);
@@ -236,5 +236,12 @@ class RecyclingServiceTest {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         return new RecyclingRequest(id, deviceId, ownerId, providerId, 0, UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID(), status, version, "Test request", now, now);
+    }
+
+    private RecyclingRequest requestWithPublication(RecyclingStatus status, long version) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        return new RecyclingRequest(id, deviceId, ownerId, providerId, UUID.randomUUID(), 1L,
+                java.time.Instant.now(), 0, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), status, version, "Test request", now, now);
     }
 }

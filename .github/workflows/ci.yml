@@ -229,13 +229,15 @@ jobs:
           JWT_SECRET=$jwt_secret
           EOF
       - name: Prepare isolated Repair and Donation credentials and HTTPS issuer
-        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
+        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation' || matrix.flow == 'recycling'
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           export E2E_DONATION=${{ matrix.suite == 'backend' || matrix.flow == 'donation' }}
+          export E2E_RECYCLING=${{ matrix.suite == 'backend' || matrix.flow == 'recycling' }}
           echo "E2E_DONATION=$E2E_DONATION" >> "$GITHUB_ENV"
+          echo "E2E_RECYCLING=$E2E_RECYCLING" >> "$GITHUB_ENV"
           donation_overlay=""
           if [[ "$E2E_DONATION" == true ]]; then
             donation_overlay=:infrastructure/docker/compose.donation.yml
@@ -244,6 +246,11 @@ jobs:
               echo "::add-mask::$value"
               echo "$key=$value" >> "$GITHUB_ENV"
             done
+          fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            echo "RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443" >> "$GITHUB_ENV"
+            echo "RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks" >> "$GITHUB_ENV"
+            echo "RECYCLING_TOKEN_DIRECTORY=$RUNNER_TEMP/recycling-tokens" >> "$GITHUB_ENV"
           fi
           issuer="$PWD/tests/e2e/workload_issuer.py"
           cd "$RUNNER_TEMP"
@@ -300,6 +307,12 @@ jobs:
           if [[ "$E2E_DONATION" == true ]]; then
             export DONATION_ENABLED=true RESERVATION_DONATION_SUBJECT=donation RESERVATION_PUBLICATION_SUBJECT=publication
           fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            export RECYCLING_ENABLED=true RECYCLING_SERVICE_SUBJECT=reboot-recycling-service
+            export RECYCLING_SERVICE_CLIENT_ID=reboot-recycling-service RECYCLING_SERVICE_AUDIENCE=reboot-device
+            export RECYCLING_SERVICE_ISSUER=https://127.0.0.1:9443
+            export RECYCLING_SERVICE_JWKS_URI=https://127.0.0.1:9443/jwks
+          fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/device-service.pid"
@@ -319,6 +332,12 @@ jobs:
             export DONATION_DEVICE_TOKEN_FILE="$RUNNER_TEMP/donation-tokens/device-reader.jwt"
             test -s "$DONATION_DEVICE_TOKEN_FILE"
           fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            export RECYCLING_ENABLED=true RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
+            export RECYCLING_WORKLOAD_CLIENT_ID=reboot-recycling-service RECYCLING_WORKLOAD_AUDIENCE=reboot-publication
+            export RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443
+            export RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks
+          fi
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
@@ -333,6 +352,11 @@ jobs:
           export RECYCLING_PUBLICATION_BASE_URL=http://127.0.0.1:8084
           export RECYCLING_ALLOW_LOCAL_DOCKER_HTTP=true
           export KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092
+          export RECYCLING_PRIVATE_ENABLED=true
+          export RECYCLING_WORKLOAD_ISSUER=https://127.0.0.1:9443
+          export RECYCLING_WORKLOAD_JWKS_URI=https://127.0.0.1:9443/jwks
+          export RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
+          export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
           nohup java -jar e2e-jars/recycling.jar \
             > "$RUNNER_TEMP/recycling-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/recycling-service.pid"

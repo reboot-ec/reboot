@@ -6,6 +6,7 @@ import { Rate, Trend } from 'k6/metrics';
 const identity = 'http://127.0.0.1:8081/api/v1/identity';
 const organizations = 'http://127.0.0.1:8082/api/v1/organizations';
 const devices = 'http://127.0.0.1:8083/api/v1/devices';
+const publications = 'http://127.0.0.1:8084/api/v1/publications';
 const recycling = 'http://127.0.0.1:8087/api/v1/recycling';
 const profile = __ENV.RECYCLING_LOAD_PROFILE || 'smoke';
 const phases = { smoke: [[5, 30]], baseline: [[10, 60]], load: [[20, 120]],
@@ -68,7 +69,13 @@ export function setup() {
   if (!device) throw new Error('Recycling fixture device creation failed; see response above');
   const deviceId = device.id;
   const providerOrganizationId = organization.id;
+  const publication = request('POST', publications, token, 'publication', {
+    deviceId, publicationType: 'RECYCLING', title: 'Recycling Load', category: 'Computers',
+    deviceCondition: 'WORKING' }, 201);
+  if (!publication) throw new Error('Recycling fixture publication creation failed; see response above');
+  request('POST', publications + '/' + publication.id + '/publish', token, 'publish', null, 200);
   const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
+    publicationId: publication.id,
     notes: 'Load fixture' }, 201, true);
   if (!row) throw new Error('Recycling request creation failed; see response above');
   return { token, id: row.id };

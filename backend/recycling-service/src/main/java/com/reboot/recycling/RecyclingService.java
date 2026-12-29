@@ -108,9 +108,11 @@ class RecyclingService {
         DeviceClient.Eligibility eligibility = device.eligibility(normalized.deviceId(), actor.userId());
         if (eligibility == null || eligibility.ownerOrganizationId() != null
                 || !"ACTIVE".equals(eligibility.status()) || eligibility.reserved()) throw fail(Error.INELIGIBLE);
+        Long listingVersion = normalized.publicationId() == null ? null
+                : publication.eligibility(normalized.publicationId()).listingVersion();
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         RecyclingRequest requestRecord = new RecyclingRequest(UUID.randomUUID(), normalized.deviceId(), actor.userId(),
-                normalized.providerOrganizationId(), normalized.publicationId(), null, null,
+                normalized.providerOrganizationId(), normalized.publicationId(), listingVersion, null,
                 eligibility.ownershipRevision(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), RecyclingStatus.REQUESTED, 1, notes, now, now);
         RecyclingCommand command = new RecyclingCommand(UUID.randomUUID(), actor.userId(), scope, key,
@@ -197,20 +199,26 @@ class RecyclingService {
                 Signals.reservation("requested");
                 if (!device.active(current)) return current;
                 operationPhase(current, "HOLDING", "{\"reservation\":\"ACTIVE\"}");
-                publication.hold(current);
-                if (!publication.held(current)) return current;
+                if (current.publicationId() != null) {
+                    publication.hold(current);
+                    if (!publication.held(current)) return current;
+                }
                 authorize(command.actor(), true);
                 if (!directory.activeRecyclingCenter(current.providerOrganizationId())) throw fail(Error.FORBIDDEN);
             } else if (command.action() == Action.RECEIVE || command.action() == Action.PROCESS) {
-                if (!device.active(current) || !publication.held(current)) throw fail(Error.INELIGIBLE);
+                if (!device.active(current) || (current.publicationId() != null && !publication.held(current))) {
+                    throw fail(Error.INELIGIBLE);
+                }
             } else if (command.action() == Action.REJECT) {
                 device.revokeConsent(current);
             } else if (command.action() == Action.CANCEL && current.status() == RecyclingStatus.ACCEPTED) {
                 device.release(current);
                 if (!device.released(current)) return current;
                 operationPhase(current, "RELEASING_PUBLICATION", "{\"device\":\"RELEASED\"}");
-                publication.release(current);
-                if (!publication.released(current)) return current;
+                if (current.publicationId() != null) {
+                    publication.release(current);
+                    if (!publication.released(current)) return current;
+                }
                 operationPhase(current, "REVOKING_CONSENT", "{\"publication\":\"RELEASED\"}");
                 device.revokeConsent(current);
             } else if (command.action() == Action.CANCEL) {
@@ -221,10 +229,14 @@ class RecyclingService {
                 if (device.completed(current)) {
                     closureId = current.coordinationId();
                 } else {
-                    Optional<PublicationClient.Closure> closure = publication.closure(current);
-                    if (closure.isEmpty()) closure = publication.close(current);
-                    if (closure.isEmpty()) return current;
-                    closureId = closure.get().publicationClosureId();
+                    if (current.publicationId() == null) {
+                        closureId = current.coordinationId();
+                    } else {
+                        Optional<PublicationClient.Closure> closure = publication.closure(current);
+                        if (closure.isEmpty()) closure = publication.close(current);
+                        if (closure.isEmpty()) return current;
+                        closureId = closure.get().publicationClosureId();
+                    }
                 }
                 operationPhase(current, "COMPLETING_DEVICE", "{\"publicationClosureId\":\""
                         + closureId + "\"}");
