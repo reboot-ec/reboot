@@ -38,5 +38,13 @@
     "module": "backend/donation-service", "port": 8086, "requires": ["identity", "organization", "device", "publication"],
     "postgresPort": 5437, "kafka": true,
     "integration": ["DonationPersistenceIT", "DonationRestartIT"]
+  },
+  "recycling": {
+    "coordinates": "com.reboot:recycling-service:1.0.0-SNAPSHOT",
+    "route": "/api/v1/recycling", "health": "/actuator/health", "priority": 80,
+    "module": "backend/recycling-service", "port": 8087,
+    "requires": ["identity", "organization", "device", "publication"],
+    "postgresPort": 5438, "kafka": true,
+    "integration": ["RecyclingPersistenceIT", "RecyclingRestartIT"]
   }
 }
