@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Configuration;
 class OpenApiConfig {
     @Bean
     OpenAPI recyclingOpenApi() {
-        throw new UnsupportedOperationException("RED: Recycling OpenAPI metadata is not implemented");
+        return new OpenAPI().info(new Info().title("REBOOT Recycling Service")
+                .version("v1").description("Electronic recycling coordination API"));
     }
 }

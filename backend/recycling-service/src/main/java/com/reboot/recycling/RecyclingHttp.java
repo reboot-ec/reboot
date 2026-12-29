@@ -72,9 +72,11 @@ class RecyclingHttp {
                 return new Reply(status, parsed);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+                Signals.dependencyError("http");
                 throw unavailable();
             } catch (IOException | java.util.concurrent.CompletionException failure) {
                 if (attempt < retries) continue;
+                Signals.dependencyError("http");
                 throw unavailable();
             }
         }

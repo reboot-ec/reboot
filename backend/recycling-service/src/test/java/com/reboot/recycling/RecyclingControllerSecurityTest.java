@@ -3,7 +3,8 @@ package com.reboot.recycling;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -17,13 +18,26 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(RecyclingController.class)
-@Import({RecyclingSecurity.class, RecyclingErrors.class, RequestIdFilter.class})
+@SpringBootTest(properties = {
+        "spring.flyway.enabled=false",
+        "recycling.outbox-enabled=false",
+        "recycling.recovery-enabled=false",
+        "recycling.private-enabled=false",
+        "management.endpoint.health.group.readiness.include=readinessState",
+        "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration"
+})
+@AutoConfigureMockMvc
+@Import({RecyclingSecurity.class, RecyclingErrors.class, RequestIdFilter.class, OpenApiConfig.class})
 class RecyclingControllerSecurityTest {
     @Autowired MockMvc mvc;
     @MockBean JwtDecoder decoder;
     @MockBean RecyclingService service;
     @MockBean Directory directory;
+    @MockBean RecyclingStore store;
+    @MockBean OutboxPublisher outboxPublisher;
+    @MockBean Recovery recovery;
+    @MockBean org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    @MockBean org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate;
 
     private final UUID id = UUID.randomUUID();
     private final UUID userId = UUID.randomUUID();

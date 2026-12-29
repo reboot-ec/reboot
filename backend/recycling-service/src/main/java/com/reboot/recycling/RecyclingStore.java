@@ -111,6 +111,7 @@ class RecyclingStore {
         append(new OutboxEvent(eventId, recyclingId, nextVersion, TOPIC,
                 payload(eventId, recyclingId, current.deviceId(), nextVersion, current.status(), target, occurredAt), occurredAt,
                 null, 0, null, null));
+        Signals.transition(current.status(), target);
         return new RecyclingRequest(current.id(), current.deviceId(), current.ownerId(), current.providerOrganizationId(),
                 current.ownershipRevision(), current.consentId(), current.reservationId(), current.coordinationId(),
                 current.completionId(), target, nextVersion, current.notes(), current.createdAt(), occurredAt);
@@ -179,6 +180,29 @@ class RecyclingStore {
         if (updated != 1) {
             throw new OptimisticLockingFailure("Recycling operation phase changed");
         }
+    }
+
+    @Transactional
+    int retryableOperations() {
+        return db.update("""
+                update recycling_operations set attempts=attempts+1,
+                  next_attempt_at=now()+make_interval(secs=>least(300,power(2,attempts))),
+                  exhausted_at=case when attempts>=9 then now() end,
+                  updated_at=clock_timestamp()
+                where phase not in ('DONE','ABORTED') and exhausted_at is null
+                  and (next_attempt_at is null or next_attempt_at<=now())
+                """);
+    }
+
+    @Transactional
+    int abortUnconfirmedOperations() {
+        return db.update("""
+                update recycling_operations o set phase='ABORTED',updated_at=clock_timestamp()
+                where o.phase in ('CONSENT_PENDING','RESERVING','HOLDING','RELEASING_DEVICE','RELEASING_PUBLICATION','REVOKING_CONSENT')
+                  and o.created_at<=now()-interval '5 minutes' and o.exhausted_at is null
+                  and not exists (select 1 from recycling_requests r
+                    where r.id=o.recycling_id and r.status in ('RECEIVED','PROCESSING','COMPLETED'))
+                """);
     }
 
     @Transactional

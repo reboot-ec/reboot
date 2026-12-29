@@ -20,6 +20,8 @@ class Recovery {
 
     @Scheduled(fixedDelayString = "${recycling.recovery-poll-ms:1000}")
     void poll() {
-        throw new UnsupportedOperationException("RED: recycling recovery is not implemented");
+        int aborted = store.abortUnconfirmedOperations();
+        int retried = store.retryableOperations();
+        if (aborted > 0 || retried > 0) Signals.recoveryAttempt(aborted + retried);
     }
 }

@@ -9,7 +9,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 @SpringBootTest(properties = {
         "recycling.outbox-enabled=true",
@@ -37,7 +37,7 @@ class RecyclingRestartIT {
     @Test
     void restartReconcilesOutboxHeadAndPendingOperations() {
         assertEquals(0, flyway.info().pending().length);
-        assertThrows(UnsupportedOperationException.class, () -> recovery.poll());
-        assertThrows(UnsupportedOperationException.class, () -> publisher.publish());
+        assertDoesNotThrow(() -> recovery.poll());
+        assertDoesNotThrow(() -> publisher.publish());
     }
 }

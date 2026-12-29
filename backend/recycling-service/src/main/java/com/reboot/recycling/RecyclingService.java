@@ -180,6 +180,7 @@ class RecyclingService {
         try {
             if (command.action() == Action.ACCEPT) {
                 device.reserve(current);
+                Signals.reservation("requested");
                 if (!device.active(current)) return current;
                 operationPhase(current, "HOLDING", "{\"reservation\":\"ACTIVE\"}");
                 publication.hold(current);
