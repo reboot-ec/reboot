@@ -39,6 +39,7 @@
         <module>backend/publication-service</module>
         <module>backend/repair-service</module>
         <module>backend/donation-service</module>
+        <module>backend/recycling-service</module>
     </modules>
 
     <dependencyManagement>
