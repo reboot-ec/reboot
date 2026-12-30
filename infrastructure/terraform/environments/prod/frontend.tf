@@ -2,7 +2,7 @@ data "aws_caller_identity" "current" {}
 
 locals {
   web_bucket_name  = "${var.project_name}-${var.environment}-web-${data.aws_caller_identity.current.account_id}"
-  web_url          = module.web.url
+  web_url          = "${local.web_https_origin}/index.html"
   web_https_origin = "https://${local.web_bucket_name}.s3.${var.aws_region}.amazonaws.com"
   web_cors_origins = distinct(concat(var.cors_allowed_origins, [local.web_url, local.web_https_origin]))
 }
