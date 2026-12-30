@@ -56,6 +56,7 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html")
                         .permitAll()
+                        .requestMatchers("/actuator/prometheus").hasAuthority("SCOPE_organization:metrics")
                         .anyRequest().authenticated());
 
         OidcAuthentication oidc = oidcProvider.getIfAvailable();

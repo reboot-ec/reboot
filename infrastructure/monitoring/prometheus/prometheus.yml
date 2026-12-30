@@ -1,0 +1,60 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: identity-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [identity-service:8081]
+        labels:
+          application: identity-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: organization-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [organization-service:8082]
+        labels:
+          application: organization-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: device-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [device-service:8083]
+        labels:
+          application: device-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: publication-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [publication-service:8084]
+        labels:
+          application: publication-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: repair-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [repair-service:8085]
+        labels:
+          application: repair-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: donation-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [donation-service:8086]
+        labels:
+          application: donation-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token
+
+  - job_name: recycling-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [recycling-service:8087]
+        labels:
+          application: recycling-service
+    bearer_token_file: /etc/prometheus/secrets/metrics-token

@@ -102,6 +102,7 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers(PUBLIC_ENDPOINTS).permitAll();
+                    auth.requestMatchers("/actuator/prometheus").hasAuthority("SCOPE_identity:metrics");
                     if (oidc == null) {
                         auth.requestMatchers(LEGACY_PUBLIC_ENDPOINTS).permitAll();
                     } else {

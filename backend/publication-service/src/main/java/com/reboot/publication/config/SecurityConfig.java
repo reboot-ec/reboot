@@ -110,6 +110,7 @@ public class SecurityConfig {
                                 "/actuator/health/readiness", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html", "/api/v1/publications", "/api/v1/publications/{publicationId}")
                         .permitAll()
+                        .requestMatchers("/actuator/prometheus").hasAuthority("SCOPE_publication:metrics")
                         .requestMatchers("/api/v1/internal/**").denyAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resource -> resource
