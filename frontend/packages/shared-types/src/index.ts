@@ -1,4 +1,5 @@
 export type * from './publication';
+export type * from './repair';
 
 export type AuthProvider = 'LOCAL' | 'OIDC';
 

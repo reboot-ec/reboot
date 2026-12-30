@@ -14,6 +14,8 @@ import { RegisterPage } from './pages/RegisterPage';
 import { organizationRoutes } from './pages/OidcOrganizationArea';
 import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
 import { publicPublicationRoutes } from './pages/publications/Catalog';
+import { RepairsPage } from './pages/repairs/RepairsPage';
+import { RepairCreatePage } from './pages/repairs/RepairCreatePage';
 import './styles/global.css';
 
 const isWebClient = detectClientType() === 'WEB';
@@ -36,6 +38,8 @@ createRoot(document.getElementById('root')!).render(
             {publicPublicationRoutes}
             <Route element={<ProtectedRoute />}>
               <Route path="/dashboard" element={<CitizenDashboardPage />} />
+              <Route path="/repairs" element={<RepairsPage />} />
+              <Route path="/repairs/new" element={<RepairCreatePage />} />
               {organizationRoutes}
             </Route>
           </Route>

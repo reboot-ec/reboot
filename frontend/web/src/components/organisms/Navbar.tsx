@@ -35,6 +35,7 @@ export function Navbar() {
               : <NavLink to="/organizations/new">Register organization</NavLink>)}
           {representative && <NavLink to="/organizations/mine">My organizations</NavLink>}
           {profileType === 'CITIZEN' && <NavLink to="/devices">My devices</NavLink>}
+          {user && <NavLink to="/repairs">Repairs</NavLink>}
           <NavLink end to="/publications">Explore</NavLink>
           {profileType === 'CITIZEN' && <NavLink to="/publications/mine">My publications</NavLink>}
           <NavLink end to="/organizations">Directory</NavLink>
