@@ -43,9 +43,9 @@ resource "aws_security_group" "monitoring" {
   dynamic "egress" {
     for_each = var.service_security_group_ids
     content {
-      protocol                  = "tcp"
-      from_port                 = 8081
-      to_port                   = 8087
+      protocol        = "tcp"
+      from_port       = 8081
+      to_port         = 8087
       security_groups = [egress.value]
     }
   }
@@ -69,7 +69,7 @@ resource "aws_instance" "monitoring" {
   iam_instance_profile        = var.instance_profile_name
   vpc_security_group_ids      = [aws_security_group.monitoring.id]
   associate_public_ip_address = false
-  user_data = <<-USERDATA
+  user_data                   = <<-USERDATA
     #!/bin/bash
     set -euo pipefail
     dnf install -y docker
@@ -81,12 +81,12 @@ resource "aws_instance" "monitoring" {
     global:
       scrape_interval: 15s
     scrape_configs:
-%{ for name, target in var.scrape_targets ~}
+%{for name, target in var.scrape_targets~}
       - job_name: ${name}
         metrics_path: /actuator/prometheus
         static_configs:
           - targets: ["${target}"]
-%{ endfor ~}
+%{endfor~}
     CONFIG
     docker volume create prometheus-data || true
     docker volume create grafana-data || true
@@ -98,8 +98,8 @@ resource "aws_instance" "monitoring" {
 }
 
 resource "aws_volume_attachment" "data" {
-  device_name  = "/dev/xvdf"
-  volume_id    = aws_ebs_volume.data.id
-  instance_id  = aws_instance.monitoring.id
+  device_name = "/dev/xvdf"
+  volume_id   = aws_ebs_volume.data.id
+  instance_id = aws_instance.monitoring.id
 }
 

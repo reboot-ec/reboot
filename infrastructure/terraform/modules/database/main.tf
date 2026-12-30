@@ -30,7 +30,7 @@ resource "aws_security_group" "database" {
 }
 
 resource "aws_db_instance" "protected" {
-  count = var.allow_destroy ? 0 : 1
+  count      = var.allow_destroy ? 0 : 1
   identifier = var.identifier
 
   engine         = "postgres"
@@ -71,28 +71,28 @@ resource "aws_db_instance" "protected" {
 }
 
 resource "aws_db_instance" "disposable" {
-  count = var.allow_destroy ? 1 : 0
+  count      = var.allow_destroy ? 1 : 0
   identifier = var.identifier
 
-  engine         = "postgres"
-  instance_class = var.instance_class
-  allocated_storage     = var.allocated_storage
-  max_allocated_storage = var.max_allocated_storage
-  storage_type          = "gp3"
-  storage_encrypted     = true
-  db_name  = var.database_name
-  username = var.master_username
-  password = var.master_password
-  port     = 5432
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = [aws_security_group.database.id]
-  publicly_accessible = false
-  multi_az            = var.multi_az
-  backup_retention_period = var.backup_retention_period
+  engine                     = "postgres"
+  instance_class             = var.instance_class
+  allocated_storage          = var.allocated_storage
+  max_allocated_storage      = var.max_allocated_storage
+  storage_type               = "gp3"
+  storage_encrypted          = true
+  db_name                    = var.database_name
+  username                   = var.master_username
+  password                   = var.master_password
+  port                       = 5432
+  db_subnet_group_name       = aws_db_subnet_group.main.name
+  vpc_security_group_ids     = [aws_security_group.database.id]
+  publicly_accessible        = false
+  multi_az                   = var.multi_az
+  backup_retention_period    = var.backup_retention_period
   auto_minor_version_upgrade = true
   deletion_protection        = var.deletion_protection
-  skip_final_snapshot       = var.skip_final_snapshot
-  final_snapshot_identifier = var.skip_final_snapshot ? null : "${var.identifier}-final"
+  skip_final_snapshot        = var.skip_final_snapshot
+  final_snapshot_identifier  = var.skip_final_snapshot ? null : "${var.identifier}-final"
 
   lifecycle { prevent_destroy = false }
 
