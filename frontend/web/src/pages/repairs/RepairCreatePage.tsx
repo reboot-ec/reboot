@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
 import * as React from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { deviceService } from '@reboot/api-client';
