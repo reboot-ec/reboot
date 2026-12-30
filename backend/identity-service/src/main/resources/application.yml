@@ -68,12 +68,18 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,prometheus
   endpoint:
     health:
       show-details: never
       probes:
         enabled: true
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+    tags:
+      application: ${spring.application.name}
 
 n8n:
   login-webhook:

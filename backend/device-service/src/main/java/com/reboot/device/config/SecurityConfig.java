@@ -82,6 +82,7 @@ public class SecurityConfig {
                                 "SCOPE_device:complete:recycling")
                         .requestMatchers(HttpMethod.GET, "/actuator/health",
                                 "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
+                        .requestMatchers("/actuator/prometheus").hasAuthority("SCOPE_device:metrics")
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())
                 .build();
