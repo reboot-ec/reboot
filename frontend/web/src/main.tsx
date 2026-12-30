@@ -18,6 +18,8 @@ import { RepairsPage } from './pages/repairs/RepairsPage';
 import { RepairCreatePage } from './pages/repairs/RepairCreatePage';
 import { DonationsPage } from './pages/donations/DonationsPage';
 import { DonationCreatePage } from './pages/donations/DonationCreatePage';
+import { RecyclingPage } from './pages/recycling/RecyclingPage';
+import { RecyclingCreatePage } from './pages/recycling/RecyclingCreatePage';
 import './styles/global.css';
 
 const isWebClient = detectClientType() === 'WEB';
@@ -44,6 +46,8 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/repairs/new" element={<RepairCreatePage />} />
               <Route path="/donations" element={<DonationsPage />} />
               <Route path="/donations/new" element={<DonationCreatePage />} />
+              <Route path="/recycling" element={<RecyclingPage />} />
+              <Route path="/recycling/new" element={<RecyclingCreatePage />} />
               {organizationRoutes}
             </Route>
           </Route>
