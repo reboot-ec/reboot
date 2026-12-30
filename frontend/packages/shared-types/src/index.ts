@@ -84,3 +84,4 @@ export interface ApiErrorResponse {
 }
 
 export type * from './donation';
+export type * from './recycling';
