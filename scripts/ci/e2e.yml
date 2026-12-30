@@ -38,3 +38,17 @@ services:
     volumes:
       - ../../e2e-jars/organization.jar:/app/app.jar:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
+  device-service:
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
+    volumes:
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/recycling-trust.jks:ro
+    environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/recycling-trust.jks -Djavax.net.ssl.trustStoreType=JKS
+  publication-service:
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
+    volumes:
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/recycling-trust.jks:ro
+    environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/recycling-trust.jks -Djavax.net.ssl.trustStoreType=JKS
