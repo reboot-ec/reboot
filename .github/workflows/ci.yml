@@ -318,6 +318,8 @@ jobs:
             export RECYCLING_SERVICE_CLIENT_ID=reboot-recycling-service RECYCLING_SERVICE_AUDIENCE=reboot-device
             export RECYCLING_SERVICE_ISSUER=https://issuer.test:9443
             export RECYCLING_SERVICE_JWKS_URI=https://issuer.test:9443/jwks
+            export RESERVATION_ISSUER=https://issuer.test:9443
+            export RESERVATION_JWKS_URI=https://issuer.test:9443/jwks
           fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
