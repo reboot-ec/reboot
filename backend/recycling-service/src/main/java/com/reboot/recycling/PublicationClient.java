@@ -11,6 +11,7 @@ import java.util.UUID;
 @Component
 class PublicationClient {
     record Closure(UUID publicationClosureId, Instant closedAt) {}
+    record Eligibility(UUID publicationId, long listingVersion) {}
 
     private final RecyclingPrivateApi api;
 
@@ -18,20 +19,33 @@ class PublicationClient {
         this.api = api;
     }
 
+    Eligibility eligibility(UUID publicationId) {
+        JsonNode data = api.call("publication", "eligibility", "GET",
+                publicationId + "/recycling-eligibility", null, false);
+        if (data == null || !publicationId.equals(RecyclingHttp.uuid(data, "publicationId"))) {
+            throw new RecyclingService.Failure(RecyclingService.Error.INELIGIBLE);
+        }
+        long version = data.path("version").asLong(-1);
+        if (version < 1 || !data.path("available").asBoolean(false)) {
+            throw new RecyclingService.Failure(RecyclingService.Error.INELIGIBLE);
+        }
+        return new Eligibility(publicationId, version);
+    }
+
     void hold(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "PUT", holdPath(request), binding(request), false);
+        JsonNode data = api.call("publication", "hold", "PUT", holdPath(request), binding(request), false);
         verify(data, request, "HELD");
     }
 
     boolean held(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "GET", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "GET", holdPath(request) + "?" + query(request), null, false);
         if (data == null) return false;
         verify(data, request, "HELD");
         return true;
     }
 
     void release(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "DELETE", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "DELETE", holdPath(request) + "?" + query(request), null, false);
         if (data != null) {
             verifyBinding(data, request);
             if (!"RELEASED".equals(RecyclingHttp.text(data, "state"))
@@ -42,7 +56,7 @@ class PublicationClient {
     }
 
     boolean released(RecyclingRequest request) {
-        JsonNode data = api.call("publication", "coord", "GET", holdPath(request) + "?" + query(request), null, false);
+        JsonNode data = api.call("publication", "hold", "GET", holdPath(request) + "?" + query(request), null, false);
         if (data == null) return false;
         verifyBinding(data, request);
         String state = RecyclingHttp.text(data, "state");
@@ -70,7 +84,7 @@ class PublicationClient {
     }
 
     private String holdPath(RecyclingRequest request) {
-        return "devices/" + request.deviceId() + "/recycling-holds/" + request.coordinationId();
+        return request.publicationId() + "/recycling-holds/" + request.coordinationId();
     }
 
     private JsonNode binding(RecyclingRequest request) {
@@ -84,9 +98,9 @@ class PublicationClient {
     }
 
     private String query(RecyclingRequest request) {
-        return "deviceId=" + request.deviceId() + "&operationId=" + request.id() + "&requesterId=" + request.ownerId()
-                + "&providerOrganizationId=" + request.providerOrganizationId() + "&ownershipRevision="
-                + request.ownershipRevision() + "&consentId=" + request.consentId() + "&reservationId=" + request.reservationId();
+        return "deviceId=" + request.deviceId() + "&operationId=" + request.id() + "&ownerUserId=" + request.ownerId()
+                + "&ownershipRevision=" + request.ownershipRevision() + "&reservationId=" + request.reservationId()
+                + "&listingVersion=" + request.listingVersion() + "&consentAt=" + request.consentAt();
     }
 
     private void verify(JsonNode data, RecyclingRequest request, String expectedState) {

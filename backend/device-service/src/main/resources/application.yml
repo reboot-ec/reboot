@@ -58,6 +58,8 @@ device:
   publication-closure-token-file: ${DEVICE_PUBLICATION_CLOSURE_TOKEN_FILE:}
 
 reservation:
+  issuer: ${RECYCLING_WORKLOAD_ISSUER:${RECYCLING_SERVICE_ISSUER:}}
+  jwks-uri: ${RECYCLING_WORKLOAD_JWKS_URI:${RECYCLING_SERVICE_JWKS_URI:}}
   recycling:
     subject: ${RECYCLING_SERVICE_SUBJECT:recycling-service}
     client-id: ${RECYCLING_SERVICE_CLIENT_ID:reboot-recycling-service}

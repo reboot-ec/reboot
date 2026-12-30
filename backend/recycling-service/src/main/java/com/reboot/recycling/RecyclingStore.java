@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,10 +30,17 @@ class RecyclingStore {
 
     private static RecyclingRequest request(ResultSet row, int index) throws SQLException {
         return new RecyclingRequest(id(row, "id"), id(row, "device_id"), id(row, "owner_id"),
-                id(row, "provider_organization_id"), row.getLong("ownership_revision"), id(row, "consent_id"),
+                id(row, "provider_organization_id"), id(row, "publication_id"),
+                (Long) row.getObject("listing_version"), consentAt(row),
+                row.getLong("ownership_revision"), id(row, "consent_id"),
                 id(row, "reservation_id"), id(row, "coordination_id"), id(row, "completion_id"),
                 RecyclingStatus.valueOf(row.getString("status")), row.getLong("version"), row.getString("notes"),
                 row.getObject("created_at", OffsetDateTime.class), row.getObject("updated_at", OffsetDateTime.class));
+    }
+
+    private static Instant consentAt(ResultSet row) throws SQLException {
+        OffsetDateTime value = row.getObject("consent_at", OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
     }
 
     @Transactional(readOnly = true)
@@ -73,11 +81,13 @@ class RecyclingStore {
     RecyclingRequest create(RecyclingRequest request, RecyclingHistory history, OutboxEvent event) {
         lockWithinTransaction(request.deviceId());
         db.update("""
-                insert into recycling_requests(id,device_id,owner_id,provider_organization_id,ownership_revision,
-                    consent_id,reservation_id,coordination_id,completion_id,status,version,notes,created_at,updated_at)
-                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                insert into recycling_requests(id,device_id,owner_id,provider_organization_id,publication_id,
+                    listing_version,consent_at,ownership_revision,consent_id,reservation_id,coordination_id,
+                    completion_id,status,version,notes,created_at,updated_at)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, request.id(), request.deviceId(), request.ownerId(), request.providerOrganizationId(),
-                request.ownershipRevision(), request.consentId(), request.reservationId(), request.coordinationId(),
+                request.publicationId(), request.listingVersion(), request.consentAt(), request.ownershipRevision(),
+                request.consentId(), request.reservationId(), request.coordinationId(),
                 request.completionId(), request.status().name(), request.version(), request.notes(), request.createdAt(),
                 request.updatedAt());
         saveHistory(history);
@@ -113,7 +123,8 @@ class RecyclingStore {
                 null, 0, null, null));
         Signals.transition(current.status(), target);
         return new RecyclingRequest(current.id(), current.deviceId(), current.ownerId(), current.providerOrganizationId(),
-                current.ownershipRevision(), current.consentId(), current.reservationId(), current.coordinationId(),
+                current.publicationId(), current.listingVersion(), current.consentAt(), current.ownershipRevision(),
+                current.consentId(), current.reservationId(), current.coordinationId(),
                 current.completionId(), target, nextVersion, current.notes(), current.createdAt(), occurredAt);
     }
 

@@ -158,7 +158,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:scripts/ci/e2e.yml
+      COMPOSE_FILE: infrastructure/docker/compose.yml:tests/e2e/compose.yml:infrastructure/docker/compose.device.yml:infrastructure/docker/compose.publication.yml:infrastructure/docker/compose.recycling.yml:scripts/ci/e2e.yml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,6 +184,8 @@ jobs:
           device_admin_password=$(openssl rand -hex 32)
           publication_password=$(openssl rand -hex 32)
           publication_admin_password=$(openssl rand -hex 32)
+          recycling_password=$(openssl rand -hex 32)
+          recycling_admin_password=$(openssl rand -hex 32)
           jwt_secret=$(openssl rand -hex 32)
           echo "::add-mask::$identity_password"
           echo "::add-mask::$organization_password"
@@ -193,10 +195,14 @@ jobs:
           echo "::add-mask::$publication_admin_password"
           echo "::add-mask::$jwt_secret"
           compose_env="$RUNNER_TEMP/reboot-e2e.env"
+          touch "$RUNNER_TEMP/recycling-trust.jks"
           echo "COMPOSE_ENV_FILES=$compose_env" >> "$GITHUB_ENV"
+          echo "E2E_DONATION=false" >> "$GITHUB_ENV"
           {
             echo "DEVICE_DB_PASSWORD=$device_password"
             echo "PUBLICATION_DB_PASSWORD=$publication_password"
+            echo "RECYCLING_DB_PASSWORD=$recycling_password"
+            echo "RECYCLING_DB_ADMIN_PASSWORD=$recycling_admin_password"
             echo "JWT_SECRET=$jwt_secret"
             echo 'DEVICE_IDENTITY_BASE_URL=http://127.0.0.1:8081'
             echo 'DEVICE_ORGANIZATION_BASE_URL=http://127.0.0.1:8082'
@@ -217,16 +223,22 @@ jobs:
           PUBLICATION_DB_USER=publication_user
           PUBLICATION_DB_PASSWORD=$publication_password
           PUBLICATION_DB_ADMIN_PASSWORD=$publication_admin_password
+          RECYCLING_DB_NAME=recycling_db
+          RECYCLING_DB_USER=recycling_user
+          RECYCLING_DB_PASSWORD=$recycling_password
+          RECYCLING_DB_ADMIN_PASSWORD=$recycling_admin_password
           JWT_SECRET=$jwt_secret
           EOF
       - name: Prepare isolated Repair and Donation credentials and HTTPS issuer
-        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
+        if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation' || matrix.flow == 'recycling'
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           export E2E_DONATION=${{ matrix.suite == 'backend' || matrix.flow == 'donation' }}
+          export E2E_RECYCLING=${{ matrix.flow == 'recycling' }}
           echo "E2E_DONATION=$E2E_DONATION" >> "$GITHUB_ENV"
+          echo "E2E_RECYCLING=$E2E_RECYCLING" >> "$GITHUB_ENV"
           donation_overlay=""
           if [[ "$E2E_DONATION" == true ]]; then
             donation_overlay=:infrastructure/docker/compose.donation.yml
@@ -235,6 +247,15 @@ jobs:
               echo "::add-mask::$value"
               echo "$key=$value" >> "$GITHUB_ENV"
             done
+          fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/recycling-tokens"
+            export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
+            echo "RECYCLING_TOKEN_DIRECTORY=$RECYCLING_TOKEN_DIRECTORY" >> "$GITHUB_ENV"
+            echo "RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443" >> "$GITHUB_ENV"
+            echo "RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks" >> "$GITHUB_ENV"
+            grep -q 'issuer.test' /etc/hosts || echo '127.0.0.1 issuer.test' | sudo tee -a /etc/hosts
+            echo "RECYCLING_TOKEN_DIRECTORY=$RUNNER_TEMP/recycling-tokens" >> "$GITHUB_ENV"
           fi
           issuer="$PWD/tests/e2e/workload_issuer.py"
           cd "$RUNNER_TEMP"
@@ -250,13 +271,14 @@ jobs:
             -addext 'subjectAltName=DNS:issuer.test,IP:127.0.0.1' -keyout tls.pem -out issuer.crt
           keytool -importcert -noprompt -file issuer.crt -keystore trust.jks -storetype JKS -storepass:env REPAIR_CURSOR_SECRET
           chmod 644 trust.jks
+          cp trust.jks recycling-trust.jks
           nohup python "$issuer" >issuer.log 2>&1 &
           echo "$!" > issuer-service.pid
           curl --cacert issuer.crt --retry 10 --retry-connrefused --retry-delay 1 -fsS https://127.0.0.1:9443/jwks >/dev/null
           cat >> "$GITHUB_ENV" <<EOF
           BRIDGE_IP=$BRIDGE_IP
           COMPOSE_FILE=$COMPOSE_FILE:infrastructure/docker/compose.repair.yml:tests/e2e/repair.yml$donation_overlay
-          E2E_REPAIR=true
+          E2E_REPAIR=${{ matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation' }}
           E2E_INVITATION_WORKLOAD=true
           RESERVATION_ISSUER=https://127.0.0.1:9443
           RESERVATION_JWKS_URI=https://127.0.0.1:9443/jwks
@@ -269,9 +291,9 @@ jobs:
         run: docker compose config --quiet
       - name: Start PostgreSQL and Spring services
         run: |
-          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db kafka
+          docker compose up -d --no-build --wait --wait-timeout 120 identity-service organization-service device-db publication-db recycling-db kafka
           docker compose run --rm --no-deps kafka-topics
-          if [[ "${E2E_REPAIR:-}" == true ]]; then
+          if [[ "${E2E_REPAIR:-}" == true || "$E2E_RECYCLING" == true ]]; then
             docker compose up -d --no-build --wait --wait-timeout 120 repair-db
             docker compose exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
               --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
@@ -285,11 +307,19 @@ jobs:
           export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
           export SPRING_DATASOURCE_USERNAME=device_user
           export SPRING_DATASOURCE_PASSWORD="$DEVICE_DB_PASSWORD"
-          if [[ "${E2E_REPAIR:-}" == true ]]; then
+          if [[ "${E2E_REPAIR:-}" == true || "$E2E_RECYCLING" == true ]]; then
             export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
           fi
           if [[ "$E2E_DONATION" == true ]]; then
             export DONATION_ENABLED=true RESERVATION_DONATION_SUBJECT=donation RESERVATION_PUBLICATION_SUBJECT=publication
+          fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            export RECYCLING_ENABLED=true RECYCLING_SERVICE_SUBJECT=reboot-recycling-service
+            export RECYCLING_SERVICE_CLIENT_ID=reboot-recycling-service RECYCLING_SERVICE_AUDIENCE=reboot-device
+            export RECYCLING_SERVICE_ISSUER=https://issuer.test:9443
+            export RECYCLING_SERVICE_JWKS_URI=https://issuer.test:9443/jwks
+            export RESERVATION_ISSUER=https://issuer.test:9443
+            export RESERVATION_JWKS_URI=https://issuer.test:9443/jwks
           fi
           nohup java -jar e2e-jars/device.jar \
             > "$RUNNER_TEMP/device-service.log" 2>&1 &
@@ -310,9 +340,37 @@ jobs:
             export DONATION_DEVICE_TOKEN_FILE="$RUNNER_TEMP/donation-tokens/device-reader.jwt"
             test -s "$DONATION_DEVICE_TOKEN_FILE"
           fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=$RUNNER_TEMP/trust.jks -Djavax.net.ssl.trustStoreType=JKS"
+          fi
+          if [[ "$E2E_RECYCLING" == true ]]; then
+            export RECYCLING_ENABLED=true RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
+            export RECYCLING_WORKLOAD_CLIENT_ID=reboot-recycling-service RECYCLING_WORKLOAD_AUDIENCE=reboot-publication
+            export RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443
+            export RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks
+          fi
           nohup java -jar e2e-jars/publication.jar \
             > "$RUNNER_TEMP/publication-service.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/publication-service.pid"
+      - name: Start Recycling Service on the runner
+        if: matrix.suite == 'backend' || matrix.flow == 'recycling'
+        run: |
+          export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5438/recycling_db?sslmode=disable'
+          export SPRING_DATASOURCE_USERNAME=recycling_user SPRING_DATASOURCE_PASSWORD="$RECYCLING_DB_PASSWORD"
+          export RECYCLING_IDENTITY_BASE_URL=http://127.0.0.1:8081
+          export RECYCLING_ORGANIZATION_BASE_URL=http://127.0.0.1:8082
+          export RECYCLING_DEVICE_BASE_URL=http://127.0.0.1:8083
+          export RECYCLING_PUBLICATION_BASE_URL=http://127.0.0.1:8084
+          export RECYCLING_ALLOW_LOCAL_DOCKER_HTTP=true
+          export KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092
+          export RECYCLING_PRIVATE_ENABLED=true
+          export RECYCLING_WORKLOAD_ISSUER=https://issuer.test:9443
+          export RECYCLING_WORKLOAD_JWKS_URI=https://issuer.test:9443/jwks
+          export RECYCLING_WORKLOAD_SUBJECT=reboot-recycling-service
+          export RECYCLING_TOKEN_DIRECTORY="$RUNNER_TEMP/recycling-tokens"
+          nohup java -jar e2e-jars/recycling.jar \
+            > "$RUNNER_TEMP/recycling-service.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/recycling-service.pid"
       - name: Start Repair Service on the runner
         if: matrix.suite == 'backend' || matrix.flow == 'repair' || matrix.flow == 'donation'
         shell: bash
@@ -344,6 +402,7 @@ jobs:
           ports=(8081 8082 8083 8084)
           if [[ "${E2E_REPAIR:-}" == true ]]; then ports+=(8085); fi
           if [[ "$E2E_DONATION" == true ]]; then ports+=(8086); fi
+          if [[ "${{ matrix.flow }}" == recycling || "${{ matrix.suite }}" == backend ]]; then ports+=(8087); fi
           for port in "${ports[@]}"; do
             curl --fail --silent --show-error --max-time 5 \
               --retry 60 --retry-delay 2 --retry-max-time 120 --retry-all-errors \
@@ -423,7 +482,7 @@ jobs:
           k6 run --summary-export "k6-$FLOW-$PROFILE.json" "tests/load/$script"
           test -s "k6-$FLOW-$PROFILE.json"
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.suite == 'k6'
+        if: always() && matrix.suite == 'k6' && steps.k6.outcome == 'success'
         with:
           name: k6-local-${{ matrix.flow }}-${{ matrix.profile }}
           path: k6-*.json
@@ -452,6 +511,7 @@ jobs:
             if [[ -f "$log" ]]; then tail -n 200 "$log"; fi
           done
           if [[ -f "$COMPOSE_ENV_FILES" ]]; then
+            docker compose logs --no-color --tail 60 recycling-service device-service publication-service
             docker compose logs --no-color --tail 100
           fi
       - name: Tear down Compose stack

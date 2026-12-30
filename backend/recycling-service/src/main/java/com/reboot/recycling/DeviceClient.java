@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
+import java.time.Instant;
 
 @Component
 class DeviceClient {
@@ -24,7 +25,8 @@ class DeviceClient {
     }
 
     Eligibility eligibility(UUID deviceId, UUID ownerId) {
-        JsonNode data = api.call("device", "eligibility", "GET", deviceId + "/eligibility/recycling", null, false);
+        JsonNode data = api.call("device", "eligibility", "GET", deviceId + "/recycling-eligibility?ownerUserId="
+                + ownerId + "&ownershipRevision=0", null, false);
         if (data == null) return null;
         UUID actualDevice = RecyclingHttp.uuid(data, "deviceId");
         UUID actualOwner = RecyclingHttp.uuid(data, "ownerUserId");
@@ -39,21 +41,23 @@ class DeviceClient {
                 RecyclingHttp.text(data, "status"), data.path("reserved").booleanValue());
     }
 
-    void registerConsent(RecyclingRequest request, RecyclingService.Actor owner) {
+    Instant registerConsent(RecyclingRequest request, RecyclingService.Actor owner) {
         if (!request.ownerId().equals(owner.userId()) || owner.organizationId() != null) {
             throw new RecyclingService.Failure(RecyclingService.Error.FORBIDDEN);
         }
-        JsonNode data = api.call("device", "consent", "PUT", request.deviceId() + "/recycling-consents/"
-                + request.consentId(), binding(request), true);
+        JsonNode data = api.call("device", "reserve", "PUT", request.deviceId() + "/recycling-reservations/"
+                + request.reservationId() + "?operationId=" + request.id() + "&ownerUserId=" + request.ownerId()
+                + "&ownershipRevision=" + request.ownershipRevision() + "&purpose=RECYCLING", binding(request), true);
         verifyBinding(data, request);
         if (!"GRANTED".equals(RecyclingHttp.text(data, "state"))) {
             throw new RecyclingService.Failure(RecyclingService.Error.EVIDENCE_MISMATCH);
         }
+        return Instant.parse(RecyclingHttp.text(data, "consentAt"));
     }
 
     void revokeConsent(RecyclingRequest request) {
-        JsonNode data = api.call("device", "consent", "DELETE", request.deviceId() + "/recycling-consents/"
-                + request.consentId() + "?" + query(request), null, false);
+        JsonNode data = api.call("device", "consent", "DELETE", request.deviceId() + "/recycling-reservations/"
+                + request.reservationId() + "?" + query(request), null, false);
         if (data != null) {
             verifyBinding(data, request);
             if (!"REVOKED".equals(RecyclingHttp.text(data, "state"))) {
@@ -104,11 +108,10 @@ class DeviceClient {
     }
 
     boolean completed(RecyclingRequest request) {
-        String path = request.deviceId() + "/reservations/" + request.reservationId()
-                + "/recycling-completions/" + request.completionId() + "?purpose=RECYCLING&operationId="
-                + request.id() + "&requesterId=" + request.ownerId() + "&providerOrganizationId="
-                + request.providerOrganizationId() + "&ownershipRevision=" + request.ownershipRevision()
-                + "&consentId=" + request.consentId();
+        String path = request.deviceId() + "/recycling-completions/" + request.completionId()
+                + "?reservationId=" + request.reservationId() + "&operationId=" + request.id()
+                + "&ownerUserId=" + request.ownerId() + "&ownershipRevision=" + request.ownershipRevision()
+                + "&coordinationId=" + request.coordinationId();
         JsonNode data = api.call("device", "complete", "GET", path, null, false);
         if (data == null) return false;
         verifyCompletion(data, request, request.coordinationId());
@@ -119,11 +122,10 @@ class DeviceClient {
         if (!request.providerOrganizationId().equals(provider.organizationId())) {
             throw new RecyclingService.Failure(RecyclingService.Error.FORBIDDEN);
         }
-        String path = request.deviceId() + "/reservations/" + request.reservationId()
-                + "/recycling-completions/" + request.completionId() + "?purpose=RECYCLING&operationId="
-                + request.id() + "&requesterId=" + request.ownerId() + "&providerOrganizationId="
-                + request.providerOrganizationId() + "&ownershipRevision=" + request.ownershipRevision()
-                + "&consentId=" + request.consentId() + "&publicationClosureId=" + publicationClosureId;
+        String path = request.deviceId() + "/recycling-completions/" + request.completionId()
+                + "?reservationId=" + request.reservationId() + "&operationId=" + request.id()
+                + "&ownerUserId=" + request.ownerId() + "&ownershipRevision=" + request.ownershipRevision()
+                + "&coordinationId=" + request.coordinationId();
         JsonNode data = api.call("device", "complete", "PUT", path, null, true);
         verifyCompletion(data, request, publicationClosureId);
         return true;
@@ -140,10 +142,8 @@ class DeviceClient {
     }
 
     private JsonNode reservation(RecyclingRequest request, String method) {
-        String path = request.deviceId() + "/reservations/" + request.reservationId() + "?purpose=RECYCLING&operationId="
-                + request.id() + "&requesterId=" + request.ownerId() + "&providerOrganizationId="
-                + request.providerOrganizationId() + "&ownershipRevision=" + request.ownershipRevision()
-                + "&consentId=" + request.consentId();
+        String path = request.deviceId() + "/recycling-reservations/" + request.reservationId() + "?purpose=RECYCLING&operationId="
+                + request.id() + "&requesterId=" + request.ownerId();
         return api.call("device", "reserve", method, path, method.equals("PUT") ? binding(request) : null, false);
     }
 
@@ -158,10 +158,8 @@ class DeviceClient {
     }
 
     private String query(RecyclingRequest request) {
-        return "deviceId=" + request.deviceId() + "&operationId=" + request.id() + "&requesterId=" + request.ownerId()
-                + "&providerOrganizationId=" + request.providerOrganizationId() + "&ownershipRevision="
-                + request.ownershipRevision() + "&consentId=" + request.consentId()
-                + "&reservationId=" + request.reservationId();
+        return "operationId=" + request.id() + "&ownerUserId=" + request.ownerId()
+                + "&ownershipRevision=" + request.ownershipRevision() + "&purpose=RECYCLING";
     }
 
     private void verifyBinding(JsonNode data, RecyclingRequest request) {
