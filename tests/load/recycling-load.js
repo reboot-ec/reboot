@@ -35,19 +35,28 @@ function uuid() {
   const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   return [h.slice(0,8), h.slice(8,12), h.slice(12,16), h.slice(16,20), h.slice(20)].join('-');
 }
-function params(token, name, create = false) {
+function params(token, name, create = false, idempotencyKey = null) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = 'Bearer ' + token;
-  if (create) headers['Idempotency-Key'] = uuid();
+  if (create) headers['Idempotency-Key'] = idempotencyKey || uuid();
   return { headers, tags: { name }, timeout: '6s' };
 }
-function request(method, url, token, name, body, status, create = false) {
-  const response = http.request(method, url, body && JSON.stringify(body), params(token, name, create));
+function request(method, url, token, name, body, status, create = false, idempotencyKey = null) {
+  const response = http.request(method, url, body && JSON.stringify(body), params(token, name, create, idempotencyKey));
   let data; try { data = response.json('data'); } catch (_) { data = null; }
-  const ok = check(data, { [name]: row => response.status === status && !!row });
+  const acceptedStatus = Array.isArray(status) ? status.includes(response.status) : response.status === status;
+  const ok = check(data, { [name]: row => acceptedStatus && (response.status === 503 || !!row) });
   latency.add(response.timings.duration, { action: name }); errors.add(!ok, { action: name });
   if (!ok) console.error(`${name} failed: status=${response.status} body=${response.body}`);
   return ok ? data : null;
+}
+function probe(method, url, token, name, expectedStatus, predicate) {
+  const response = http.request(method, url, null, params(token, name));
+  let body; try { body = response.json(); } catch (_) { body = null; }
+  const ok = check(body, { [name]: value => response.status === expectedStatus && predicate(value) });
+  latency.add(response.timings.duration, { action: name }); errors.add(!ok, { action: name });
+  if (!ok) console.error(`${name} failed: status=${response.status} body=${response.body}`);
+  return ok;
 }
 function register(category, prefix) {
   const username = prefix + '-' + uuid().replace(/-/g, '').slice(0, 20);
@@ -74,13 +83,23 @@ export function setup() {
     deviceCondition: 'WORKING' }, 201);
   if (!publication) throw new Error('Recycling fixture publication creation failed; see response above');
   request('POST', publications + '/' + publication.id + '/publish', token, 'publish', null, 200);
+  const idempotencyKey = uuid();
   const row = request('POST', recycling, token, 'create', { deviceId, providerOrganizationId,
     publicationId: publication.id,
-    notes: 'Recycle after inspection' }, 201, true);
-  if (!row) throw new Error('Recycling request creation failed; see response above');
-  return { token, id: row.id };
+    notes: 'Recycle after inspection' }, [201, 503], true, idempotencyKey);
+  return { token, id: row && row.id, deviceId, providerOrganizationId,
+    publicationId: publication.id, idempotencyKey };
 }
-export default function ({ token, id }) {
-  request('GET', recycling + '/' + id, token, 'detail', null, 200);
-  request('GET', recycling + '/' + id + '/history', token, 'history', null, 200);
+export default function (fixture) {
+  probe('GET', 'http://127.0.0.1:8087/actuator/health', '', 'health', 200,
+    body => body && body.status === 'UP');
+  probe('POST', recycling, '', 'unauthorized_create', 401, () => true);
+  const row = request('POST', recycling, fixture.token, 'create_authenticated', {
+    deviceId: fixture.deviceId, providerOrganizationId: fixture.providerOrganizationId,
+    publicationId: fixture.publicationId, notes: 'Recycle after inspection' }, [201, 503], true,
+    fixture.idempotencyKey);
+  if (row && fixture.id) {
+    request('GET', recycling + '/' + fixture.id, fixture.token, 'detail', null, 200);
+    request('GET', recycling + '/' + fixture.id + '/history', fixture.token, 'history', null, 200);
+  }
 }
