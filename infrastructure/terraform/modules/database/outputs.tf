@@ -1,16 +1,16 @@
 output "endpoint" {
   description = "RDS endpoint."
-  value       = aws_db_instance.main.address
+  value       = local.db.address
 }
 
 output "port" {
   description = "Database connection port."
-  value       = aws_db_instance.main.port
+  value       = local.db.port
 }
 
 output "database_name" {
   description = "Database name."
-  value       = aws_db_instance.main.db_name
+  value       = local.db.db_name
 }
 
 output "security_group_id" {

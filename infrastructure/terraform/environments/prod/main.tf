@@ -115,6 +115,7 @@ module "databases" {
   multi_az                       = each.value.multi_az
   deletion_protection            = !var.disposable_environment
   skip_final_snapshot            = var.disposable_environment
+  allow_destroy                  = var.disposable_environment
   secret_recovery_window_in_days = local.secret_recovery_window_in_days
 
   environment = var.environment
@@ -261,4 +262,18 @@ module "n8n" {
   webhook_access = {
     security_group_id = module.ecs_services.service_security_group_ids["identity"]
   }
+}
+
+module "monitoring" {
+  count  = var.monitoring_enabled ? 1 : 0
+  source = "../../modules/monitoring"
+
+  name                       = "${var.project_name}-${var.environment}-monitoring"
+  vpc_id                     = module.networking.vpc_id
+  subnet_id                  = module.networking.private_subnet_ids[0]
+  instance_profile_name      = var.monitoring_instance_profile_name
+  bastion_security_group_id  = var.bastion_instance_profile_name == null ? null : module.bastion.security_group_id
+  service_security_group_ids = module.ecs_services.service_security_group_ids
+  scrape_targets             = local.monitoring_scrape_targets
+  grafana_admin_password     = var.monitoring_grafana_admin_password
 }

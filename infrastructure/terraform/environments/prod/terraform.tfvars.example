@@ -1,6 +1,7 @@
 project_name = "reboot"
 environment  = "prod"
 deploy_ecs   = true # Keep existing Identity and Organization services managed; new services remain image-gated.
+monitoring_enabled = false
 
 aws_region = "us-east-1"
 

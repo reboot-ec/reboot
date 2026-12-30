@@ -3,6 +3,11 @@ output "n8n_instance_id" {
   value       = aws_instance.n8n.id
 }
 
+output "data_volume_id" {
+  description = "Persistent n8n data volume ID."
+  value       = local.data_volume.id
+}
+
 output "n8n_public_ip" {
   description = "Public IPv4 address for n8n SSH administration."
   value       = var.allocate_elastic_ip ? aws_eip.n8n[0].public_ip : aws_instance.n8n.public_ip
