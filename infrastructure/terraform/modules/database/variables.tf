@@ -49,6 +49,12 @@ variable "deletion_protection" {
   type        = bool
 }
 
+variable "allow_destroy" {
+  description = "Explicitly allow database destruction without lifecycle protection."
+  type        = bool
+  default     = false
+}
+
 variable "skip_final_snapshot" {
   description = "Whether to skip the final snapshot when deleting."
   type        = bool

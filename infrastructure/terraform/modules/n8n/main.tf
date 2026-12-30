@@ -13,6 +13,10 @@ data "aws_ami" "al2023" {
   }
 }
 
+data "aws_subnet" "public" {
+  id = var.public_subnet_id
+}
+
 resource "aws_security_group" "n8n" {
   name_prefix = "n8n-"
   description = "n8n web UI, webhooks and SSH"
@@ -93,6 +97,42 @@ resource "aws_eip_association" "n8n" {
   instance_id   = aws_instance.n8n.id
 }
 
+resource "aws_ebs_volume" "protected" {
+  count             = var.allow_data_destroy ? 0 : 1
+  availability_zone = data.aws_subnet.public.availability_zone
+  type              = "gp3"
+  size              = var.data_volume_size
+  encrypted         = true
+
+  tags = {
+    Name = "n8n-data"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_ebs_volume" "disposable" {
+  count             = var.allow_data_destroy ? 1 : 0
+  availability_zone = data.aws_subnet.public.availability_zone
+  type              = "gp3"
+  size              = var.data_volume_size
+  encrypted         = true
+
+  tags = {
+    Name = "n8n-data"
+  }
+
+  lifecycle {
+    prevent_destroy = false
+  }
+}
+
+locals {
+  data_volume = one(concat(aws_ebs_volume.protected, aws_ebs_volume.disposable))
+}
+
 resource "aws_instance" "n8n" {
   ami                         = data.aws_ami.al2023.id
   instance_type               = var.instance_type
@@ -125,6 +165,10 @@ resource "aws_instance" "n8n" {
       -o /usr/local/lib/docker/cli-plugins/docker-compose
     chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
     systemctl enable --now docker
+
+    install -d -m 0755 /var/lib/n8n-data
+    mountpoint -q /var/lib/n8n-data || mount /dev/xvdf /var/lib/n8n-data
+    chmod 0777 /var/lib/n8n-data
 
     token=$(curl -fsS --retry 5 -X PUT \
       -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
@@ -192,20 +236,29 @@ resource "aws_instance" "n8n" {
           N8N_SECURE_COOKIE: "false"
           WEBHOOK_URL: "$${WEBHOOK_URL:?required}"
         volumes:
-          - n8n_data:/home/node/.n8n
+          - /var/lib/n8n-data:/home/node/.n8n
 
     volumes:
       n8n_postgres_data:
         name: n8n_postgres_data
-      n8n_data:
-        name: n8n_data
     N8N_COMPOSE
 
     docker compose up -d
   BOOTSTRAP
   )
 
+  lifecycle {
+    ignore_changes = [ami, user_data_base64]
+  }
+
   tags = {
     Name = "n8n"
   }
+}
+
+resource "aws_volume_attachment" "data" {
+  device_name                    = "/dev/xvdf"
+  volume_id                      = local.data_volume.id
+  instance_id                    = aws_instance.n8n.id
+  stop_instance_before_detaching = true
 }

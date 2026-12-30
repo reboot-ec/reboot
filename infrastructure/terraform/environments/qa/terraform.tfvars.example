@@ -7,6 +7,7 @@ aws_region = "us-east-1"
 
 enable_kafka    = true
 enable_keycloak = true
+monitoring_enabled = false
 # grafana_enabled = false
 oidc_audience   = "reboot-api"
 
