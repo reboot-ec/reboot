@@ -15,6 +15,9 @@ on:
       load:
         type: boolean
         default: false
+      confirm_load:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -319,7 +322,7 @@ jobs:
   load:
     name: QA Load Tests - AWS k6 (advisory)
     needs: [qa, apply]
-    if: "!cancelled() && inputs.load && needs.qa.result == 'success' && inputs.target == 'qa'"
+    if: "!cancelled() && inputs.load && inputs.confirm_load && github.event_name == 'workflow_dispatch' && needs.qa.result == 'success' && inputs.target == 'qa'"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

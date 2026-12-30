@@ -31,6 +31,10 @@ on:
         description: Run advisory k6 smoke, load, and stress after a full QA deployment
         type: boolean
         default: false
+      confirm_qa_load_tests:
+        description: Explicitly authorize k6 execution against the deployed QA environment
+        type: boolean
+        default: false
       target_env:
         description: AWS deployment environment
         type: choice
@@ -63,6 +67,7 @@ jobs:
       e2e: ${{ steps.detect.outputs.e2e }}
       services: ${{ steps.detect.outputs.services }}
       terraform_envs: ${{ steps.detect.outputs.terraform_envs }}
+      observability: ${{ steps.detect.outputs.observability }}
       local_jobs: ${{ steps.detect.outputs.local_jobs }}
       tests: ${{ steps.detect.outputs.tests }}
       playwright: ${{ steps.detect.outputs.playwright }}
@@ -585,9 +590,36 @@ jobs:
           done
           exit "$status"
 
+  observability:
+    name: Observability Configuration Validation
+    needs: changes
+    if: needs.changes.outputs.observability == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Prometheus and Grafana Compose configuration
+        env:
+          GRAFANA_ADMIN_PASSWORD: ci-observability-validation
+        run: |
+          set -euo pipefail
+          docker compose -f infrastructure/docker/compose.prometheus.yml config --quiet
+          docker compose -f infrastructure/docker/compose.grafana.yml config --quiet
+      - name: Validate Grafana dashboard JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=false
+          while IFS= read -r -d '' dashboard; do
+            found=true
+            jq empty "$dashboard"
+          done < <(find infrastructure/monitoring/grafana/dashboards -type f -name '*.json' -print0)
+          test "$found" = true
+
   validation:
     name: Required Validation
-    needs: [changes, backend, frontend, terraform, e2e-tests]
+    needs: [changes, backend, frontend, terraform, e2e-tests, observability]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -605,6 +637,7 @@ jobs:
               "frontend": bool(json.loads(scope["frontend_clients"])),
               "terraform": json.loads(scope["terraform"]),
               "e2e-tests": bool(json.loads(scope["local_jobs"])),
+              "observability": scope.get("observability") == "true",
           }
           suites = json.loads(scope["tests"])
           selected = [job["suite"] for job in json.loads(scope["local_jobs"]) if job["suite"] != "k6"]
@@ -666,12 +699,13 @@ jobs:
       infrastructure: ${{ inputs.infrastructure }}
       validated: ${{ needs.changes.outputs.services }}
       load: ${{ inputs.run_qa_load_tests }}
+      confirm_load: ${{ inputs.confirm_qa_load_tests }}
     secrets: inherit
 
   status:
     name: CI status
     if: always()
-    needs: [changes, backend, frontend, terraform, e2e-tests, validation, infrastructure, release]
+    needs: [changes, backend, frontend, terraform, e2e-tests, observability, validation, infrastructure, release]
     runs-on: ubuntu-latest
     steps:
       - name: Summarize validation
@@ -682,6 +716,7 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           TERRAFORM: ${{ needs.terraform.result }}
           E2E: ${{ needs.e2e-tests.result }}
+          OBSERVABILITY: ${{ needs.observability.result }}
           AWS_DEPLOY: ${{ needs.release.result }}
           INFRASTRUCTURE: ${{ needs.infrastructure.result }}
         shell: bash
@@ -693,11 +728,11 @@ jobs:
             echo '| --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
           if [[ "${{ inputs.deploy_to_aws }}" == true && "$AWS_DEPLOY" != success ]]; then status=1; fi
-          for job in CHANGES BACKEND VALIDATION FRONTEND TERRAFORM E2E INFRASTRUCTURE AWS_DEPLOY; do
+          for job in CHANGES BACKEND VALIDATION FRONTEND TERRAFORM E2E OBSERVABILITY INFRASTRUCTURE AWS_DEPLOY; do
             result="${!job}"
             echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
             case "$job:$result" in
-              *:success|BACKEND:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|INFRASTRUCTURE:skipped|AWS_DEPLOY:skipped)
+              *:success|BACKEND:skipped|FRONTEND:skipped|TERRAFORM:skipped|E2E:skipped|OBSERVABILITY:skipped|INFRASTRUCTURE:skipped|AWS_DEPLOY:skipped)
                 ;;
               *)
                 echo "::error::$job ended with status '${result:-missing}'."
