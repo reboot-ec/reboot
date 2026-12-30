@@ -102,6 +102,7 @@ def consumers(graph, library):
 
 def select(paths, *, ci=True):
     services, clients, environments, suites = set(), set(), set(), set()
+    observability = False
     full = paths is None
     graph = None
     for path in paths or ():
@@ -143,6 +144,10 @@ def select(paths, *, ci=True):
             else:
                 services.update(CATALOG)
                 clients.update(CLIENTS)
+        elif (path.startswith("infrastructure/monitoring/") or
+              path in ("infrastructure/docker/compose.prometheus.yml",
+                       "infrastructure/docker/compose.grafana.yml")):
+            observability = True
         elif path.startswith(("infrastructure/docker/", ".env.example")):
             if ci:
                 local = next((k for k in CATALOG if path.startswith((
@@ -181,6 +186,7 @@ def select(paths, *, ci=True):
     return dict(all=full, services=[s for s in CATALOG if s in services],
                 frontend_clients=[c for c in CLIENTS if c in clients],
                 terraform_envs=[e for e in ENVIRONMENTS if e in environments],
+                observability=observability,
                 tests=[t for t in SUITES if ci and t in suites])
 
 

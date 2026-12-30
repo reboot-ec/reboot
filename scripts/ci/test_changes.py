@@ -11,6 +11,8 @@ from changes import shared_dependencies, CATALOG, CLIENTS, ENVIRONMENTS, consume
 
 class Selection(unittest.TestCase):
     def test_catalog(self):
+        self.assertEqual(set(CATALOG), {"identity", "organization", "device", "publication",
+                                        "repair", "donation", "recycling"})
         for name, item in CATALOG.items():
             module = Path(__file__).resolve().parents[2] / item["module"]
             self.assertTrue((module / "pom.xml").is_file())
@@ -75,7 +77,29 @@ class Selection(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(select(["docs/diagram.svg", "backend/device-service/README.md"]),
-                         dict(all=False, services=[], frontend_clients=[], terraform_envs=[], tests=[]))
+                         dict(all=False, services=[], frontend_clients=[], terraform_envs=[],
+                              observability=False, tests=[]))
+
+    def test_single_service_is_selective(self):
+        result = select(["backend/device-service/src/main/java/Core.java"])
+        self.assertEqual(result["services"], ["device"])
+        self.assertEqual(result["frontend_clients"], [])
+
+    def test_shared_library_propagates_only_to_consumers(self):
+        result = select(["shared/reboot-common-events/src/main/java/Event.java"])
+        self.assertEqual(result["services"], ["device", "publication", "repair",
+                                               "donation", "recycling"])
+        self.assertNotIn("identity", result["services"])
+        self.assertNotIn("organization", result["services"])
+
+    def test_monitoring_changes_select_observability_only(self):
+        for path in ("infrastructure/monitoring/prometheus.yml",
+                     "infrastructure/docker/compose.prometheus.yml",
+                     "infrastructure/docker/compose.grafana.yml"):
+            result = select([path])
+            self.assertTrue(result["observability"])
+            self.assertEqual(result["services"], [])
+            self.assertEqual(result["frontend_clients"], [])
 
     def test_contract(self):
         for service in CATALOG:
