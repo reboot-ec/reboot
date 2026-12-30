@@ -82,3 +82,5 @@ export interface ApiErrorResponse {
     requestId: string;
   };
 }
+
+export type * from './donation';

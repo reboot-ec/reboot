@@ -7,6 +7,7 @@ export interface ApiEnvironment {
   VITE_DEVICE_API_URL?: string;
   VITE_PUBLICATION_API_URL?: string;
   VITE_REPAIR_API_URL?: string;
+  VITE_DONATION_API_URL?: string;
 }
 
 interface RequestOptions extends Omit<RequestInit, 'body' | 'redirect'> {
@@ -49,6 +50,7 @@ export function createApiClient(environment: ApiEnvironment = {}) {
       devices: environment.VITE_DEVICE_API_URL?.trim() || 'http://localhost:8083',
       publications: environment.VITE_PUBLICATION_API_URL?.trim() || 'http://localhost:8084',
       repairs: environment.VITE_REPAIR_API_URL?.trim() || 'http://localhost:8085',
+      donations: environment.VITE_DONATION_API_URL?.trim() || 'http://localhost:8086',
     };
     const base = sharedBaseUrl || localUrls[resource === 'me' ? 'identity' : resource];
     if (!base) {
@@ -148,4 +150,5 @@ export { organizationService } from './organizationService.ts';
 export * from './deviceService.ts';
 export * from './publicationService.ts';
 export * from './repairService.ts';
+export { donationService } from './donationService.ts';
 export type { OrganizationInput, OrganizationPatch, OrganizationQuery, MemberInput, MemberPatch } from './organizationService.ts';

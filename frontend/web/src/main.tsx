@@ -16,6 +16,8 @@ import { CitizenDashboardPage } from './pages/CitizenDashboardPage';
 import { publicPublicationRoutes } from './pages/publications/Catalog';
 import { RepairsPage } from './pages/repairs/RepairsPage';
 import { RepairCreatePage } from './pages/repairs/RepairCreatePage';
+import { DonationsPage } from './pages/donations/DonationsPage';
+import { DonationCreatePage } from './pages/donations/DonationCreatePage';
 import './styles/global.css';
 
 const isWebClient = detectClientType() === 'WEB';
@@ -40,6 +42,8 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/dashboard" element={<CitizenDashboardPage />} />
               <Route path="/repairs" element={<RepairsPage />} />
               <Route path="/repairs/new" element={<RepairCreatePage />} />
+              <Route path="/donations" element={<DonationsPage />} />
+              <Route path="/donations/new" element={<DonationCreatePage />} />
               {organizationRoutes}
             </Route>
           </Route>
