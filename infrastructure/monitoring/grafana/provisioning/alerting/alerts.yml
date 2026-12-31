@@ -1,0 +1,108 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: REBOOT essential alerts
+    folder: REBOOT
+    interval: 1m
+    rules:
+      - uid: reboot-service-unavailable
+        title: REBOOT service unavailable
+        condition: C
+        for: 1m
+        noDataState: NoData
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: A REBOOT service is unavailable
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              expr: up{application=~".+"} == 0
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              conditions:
+                - evaluator: {params: [0], type: gt}
+                  operator: {type: and}
+                  query: {params: [A]}
+                  reducer: {params: [], type: last}
+                  type: query
+              refId: C
+      - uid: reboot-http-5xx-rate
+        title: REBOOT HTTP 5xx rate elevated
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations: {summary: HTTP 5xx rate is above 5 percent}
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              expr: rate(http_server_requests_seconds_count{status=~"5.."}[5m]) / rate(http_server_requests_seconds_count[5m]) > 0.05
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: {type: classic_conditions, conditions: [{evaluator: {params: [0], type: gt}, operator: {type: and}, query: {params: [A]}, reducer: {params: [], type: last}, type: query}], refId: C}
+      - uid: reboot-latency-p95
+        title: REBOOT p95 latency elevated
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations: {summary: p95 request latency is above 2 seconds}
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              expr: histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket[5m])) by (le, application)) > 2
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: {type: classic_conditions, conditions: [{evaluator: {params: [0], type: gt}, operator: {type: and}, query: {params: [A]}, reducer: {params: [], type: last}, type: query}], refId: C}
+      - uid: reboot-outbox-or-event-failures
+        title: REBOOT event or Outbox failures
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations: {summary: Event processing or Outbox failures detected}
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              expr: sum(rate(outbox_events_failed_total[5m])) + sum(rate(event_processing_failures_total[5m])) > 0
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: {type: classic_conditions, conditions: [{evaluator: {params: [0], type: gt}, operator: {type: and}, query: {params: [A]}, reducer: {params: [], type: last}, type: query}], refId: C}
+      - uid: reboot-hikaricp-saturation
+        title: REBOOT HikariCP connections saturated
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations: {summary: HikariCP pending connections or pool usage is high}
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              expr: hikaricp_connections_pending > 0 or (hikaricp_connections_active / hikaricp_connections_max) > 0.9
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model: {type: classic_conditions, conditions: [{evaluator: {params: [0], type: gt}, operator: {type: and}, query: {params: [A]}, reducer: {params: [], type: last}, type: query}], refId: C}

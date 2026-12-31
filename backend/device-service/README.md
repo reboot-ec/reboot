@@ -1,5 +1,57 @@
 # Device Service
 
+## Donación · REBOOT-91
+
+Las rutas privadas `/api/v1/internal/devices/{id}/donation-eligibility` y `/api/v1/internal/devices/{id}/reservations/{reservationId}` con su subruta `/transfers/{transferId}` requieren JWT RS256 de workload. Mantener `donation.enabled=false` hasta verificar HTTPS privado, exclusión de API Gateway, credenciales y migraciones. No publicar estas rutas en Swagger público. Usar azp `reboot-donation-service`, sub de servicio propio, audiencia exacta, iat, exp y vigencia máxima de cinco minutos.
+
+Flyway V5 añade revisión de titularidad desde 1, consentimiento y evidencia de transferencia. Conservar `reservation.issuer`, `reservation.jwks-uri`, `reservation.audience` y las credenciales de Repair. Definir `reservation.donation.subject` y `reservation.publication.subject` distintos. Donation usa `device:eligibility:donation`, `device:reserve:donation` y `device:transfer:donation`. Publication solo puede leer elegibilidad con azp `reboot-publication-service`. Para adquirir y transferir por primera vez enviar `X-Requester-Authorization` con Bearer del donante o representante receptor respectivamente. Reintentar con los mismos identificadores tras consultar la prueba. No liberar COMPLETED.
+
+Consultar los parámetros, respuestas, métricas y recuperación en `reboot-documentation/microservices/device-service/donation-contracts.md`.
+
+## Reservas internas de equipos
+
+Flyway V4 conserva las identidades sin caducidad. El índice parcial permite una reserva activa por equipo.
+Reservar y archivar bloquean la misma fila de `devices`. El archivo responde 409 `DEVICE_RESERVED` si existe
+una reserva activa. Toda futura transferencia deberá aplicar ese mismo bloqueo y control antes de cambiar titular.
+Las reservas no generan historial ni Outbox del equipo.
+
+### Activación privada
+
+Mantén la ruta fuera de API Gateway. Antes de activar, verifica TLS de extremo a extremo, acceso privado
+restringido a Repair y salida HTTPS al emisor y JWKS. Los endpoints privados de AWS de REBOOT-89 no garantizan
+esa salida. El ALB HTTP compartido con VPC Link no aísla rutas. No reutilices la excepción HTTP de invitaciones.
+Excluye ambos encabezados Bearer y los parámetros de consulta de registros y trazas.
+
+Configura en Device `RESERVATION_ISSUER` y `RESERVATION_JWKS_URI` con URLs HTTPS de confianza,
+`RESERVATION_AUDIENCE=reboot-device`, `RESERVATION_SUBJECT` con el sub exacto de la cuenta de servicio
+y `RESERVATION_CLIENT_ID` con su azp. Sin configuración completa la verificación queda deshabilitada y deniega acceso.
+Asigna solo a ese cliente confidencial el scope `device:reserve:repair`. Repair custodia su secreto y obtiene
+tokens RS256 con iat y exp, de hasta 300 segundos. Mantén estable el sub para recuperar operaciones pendientes.
+
+### Contrato y recuperación
+
+Antes de enviar, persiste un UUID de reserva nuevo y su vínculo completo. Usa sin cuerpo
+`/api/v1/internal/devices/{deviceId}/reservations/{reservationId}?purpose=REPAIR&operationId={uuid}&requesterId={uuid}`.
+Incluye `Authorization: Bearer <workload>` y un `X-Request-Id` opaco. PUT requiere además
+`X-Requester-Authorization: Bearer <usuario>` del titular personal activo, verificado e INDIVIDUAL.
+Device valida el JWT en el modo configurado y consulta Identity. GET y DELETE solo requieren el servicio autorizado.
+
+| Método | Resultado |
+| --- | --- |
+| PUT | 201 ACTIVE o 200 al repetir. 409 DEVICE_ARCHIVED, DEVICE_RESERVED o RESERVATION_CLOSED. |
+| GET | 200 con estado confirmado o 404 si no existe. |
+| DELETE | 200 RELEASED, CANCELLED si llega antes de PUT, o el resultado terminal anterior. |
+
+`data` incluye reservationId, deviceId, purpose, operationId, requesterId, serviceSubject, state y tiempos UTC
+createdAt, acquiredAt y closedAt. Un vínculo distinto devuelve 409 RESERVATION_MISMATCH. Detén reintentos
+ante conflictos definitivos, 403 o 422. Renueva credenciales ante 401.
+
+Tras timeout, respuesta perdida o 503, consulta GET con el mismo vínculo. Continúa solo con ACTIVE confirmado.
+Ante 404 repite PUT si aún se requiere. Para abandonar, repite DELETE incluso tras 404 hasta confirmar estado
+terminal. Limita reintentos con espera progresiva y conserva casos inciertos para conciliación. Nunca cambies
+el UUID para resolver incertidumbre. Observa `reboot.device.reservations` por método, propósito y resultado HTTP,
+`reboot.device.reservation.latency` por plantilla y método, y correlaciona fallos mediante requestId.
+
 ## Contrato con Publication (REBOOT-55)
 
 `GET /api/v1/devices/{id}/publication-access` exige el bearer del actor y
@@ -57,9 +109,10 @@ El preflight se procesa sin token. Las rutas protegidas siguen exigiendo autenti
 Ejecuta Failsafe contra la base local de Device. Usa la contraseña de aplicación configurada en tu `.env`. Ajusta el puerto JDBC si cambiaste el puerto publicado.
 
 ```powershell
-docker compose @deviceCompose up -d --wait device-db
-$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:5434/device_db?sslmode=disable'
-$env:DEVICE_TEST_DB_USER = 'device_user'
+$deviceTestCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.device-test.yml')
+docker compose @deviceTestCompose up -d --wait device-test-db
+$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15434/device_test_db?sslmode=disable'
+$env:DEVICE_TEST_DB_USER = 'device_test_user'
 $deviceTestPassword = Read-Host 'Contraseña local de Device' -AsSecureString
 $env:DEVICE_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $deviceTestPassword).Password
 .\mvnw.cmd -B -ntp -pl backend/device-service -am clean verify
@@ -72,7 +125,7 @@ La prueba lee desde los offsets finales iniciales de todas las particiones. Ejec
 
 Si el wrapper de Windows no se inicia, usa el mismo comando con `mvn` de una instalación Maven 3.9.6 y `JAVA_HOME` apuntando a JDK 17.
 
-La URL de pruebas admite solo `127.0.0.1` o `localhost`, con puerto explícito y base `device_db`. Puedes añadir `sslmode`, `stringtype`, `allowEncodingChanges`, `ApplicationName`, `connectTimeout` o `socketTimeout`. La base del ejemplo local usa `sslmode=disable`. Las credenciales se proporcionan con las variables de pruebas.
+La URL de pruebas admite solo `127.0.0.1` o `localhost`, con puerto explícito y base `device_test_db`. Puedes añadir `sslmode`, `stringtype`, `allowEncodingChanges`, `ApplicationName`, `connectTimeout` o `socketTimeout`. La base del ejemplo usa `sslmode=disable`. Las credenciales se proporcionan con las variables de pruebas.
 
 La migración versionada crea `devices`, `device_history` y sus restricciones. Flyway aplica el esquema e Hibernate valida los mapeos. Las pruebas de integración comprueban estos pasos, el rol de aplicación, persistencia JPA, concurrencia optimista y salud. Las pruebas que guardan entidades revierten sus transacciones.
 
@@ -130,8 +183,43 @@ La migración Flyway V2 añade `device_outbox`. Un registro confirmado en Device
 
 Cada réplica toma una fila pendiente con `FOR UPDATE SKIP LOCKED` y conserva el bloqueo hasta confirmar el envío o programar el próximo intento. El productor usa `acks=all` e idempotencia. Los fallos se reintentan con espera exponencial de 1 a 300 segundos y los eventos pendientes sobreviven al reinicio. La entrega es al menos una vez. Si Kafka acepta el mensaje y se interrumpe el proceso antes de guardar `published_at`, se reenvía el mismo `eventId` y el consumidor debe usarlo para deduplicar.
 
+El registro se envía primero y los eventos posteriores siguen el orden de `data.deviceVersion`. Tras diez fallos, el publicador suspende el evento (`next_attempt_at = 'infinity'`). Solo quedan en espera los eventos posteriores del mismo dispositivo.
+
+### Recuperación del Outbox
+
+Solo un operador autorizado de DeviceDB debe reactivar un evento. Identifica el `eventId` en los logs, comprueba el dispositivo y los intentos en `device_outbox` y corrige la causa del fallo. En psql, asigna el UUID revisado a la variable `event_id` y ejecuta una sola vez:
+
+```sql
+UPDATE device_outbox
+SET attempts = 0, next_attempt_at = CURRENT_TIMESTAMP
+WHERE event_id = :'event_id' AND published_at IS NULL AND next_attempt_at = 'infinity'
+RETURNING event_id, device_id;
+```
+
+Comprueba que se actualizó una fila y que el publicador completa `published_at`. Si no se actualizó ninguna, revisa el estado antes de continuar. Conserva el identificador y el contenido originales para que el consumidor pueda deduplicar el reenvío.
+
 Las pruebas unitarias del servicio se ejecutan desde la raíz con:
 
 ```powershell
 .\mvnw.cmd -B -ntp -pl backend\device-service -am -DskipITs test
 ```
+
+## Base aislada para integración
+
+Las pruebas de integración usan `device_test_db` en `127.0.0.1:15434` y el
+volumen independiente `device_test_data`; no usan `device_data`.
+
+```powershell
+$deviceTestCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.device-test.yml')
+docker compose @deviceTestCompose up -d --wait device-test-db
+$env:DEVICE_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15434/device_test_db?sslmode=disable'
+$env:DEVICE_TEST_DB_USER = 'device_test_user'
+$deviceTestPassword = Read-Host 'Device test password' -AsSecureString
+$env:DEVICE_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $deviceTestPassword).Password
+.\mvnw.cmd -B -ntp -pl backend\device-service -am clean verify
+Remove-Item Env:DEVICE_TEST_DB_PASSWORD
+```
+
+Define `DEVICE_TEST_DB_PASSWORD`, `DEVICE_TEST_DB_ADMIN_USER` y
+`DEVICE_TEST_DB_ADMIN_PASSWORD` en `.env`. El script crea el rol de aplicación
+solo cuando `device_test_data` está vacío.

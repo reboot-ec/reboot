@@ -51,6 +51,22 @@ class JwtServiceImplTest {
     }
 
     @Test
+    void rejectsShortAndBlankSecrets() {
+        for (String secret : java.util.List.of("x".repeat(31), " ".repeat(32))) {
+            ReflectionTestUtils.setField(jwtService, "jwtSecret", secret);
+            assertThrows(IllegalArgumentException.class, jwtService::init);
+        }
+    }
+
+    @Test
+    void rejectsSignedTokenWithoutExpiration() {
+        var key = (javax.crypto.SecretKey) ReflectionTestUtils.getField(jwtService, "key");
+        String token = io.jsonwebtoken.Jwts.builder().subject(UUID.randomUUID().toString())
+                .signWith(key, io.jsonwebtoken.Jwts.SIG.HS256).compact();
+        assertFalse(jwtService.validateToken(token));
+    }
+
+    @Test
     void rejectsMalformedAccessToken() {
         assertFalse(jwtService.validateToken("not-a-jwt"));
     }

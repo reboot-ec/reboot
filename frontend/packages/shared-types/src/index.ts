@@ -1,8 +1,14 @@
 export type * from './publication';
+export type * from './repair';
 
 export type AuthProvider = 'LOCAL' | 'OIDC';
 
+export type AccountCategory = 'INDIVIDUAL' | 'ORGANIZATIONAL';
+
 export interface User {
+  accountCategory: AccountCategory | null;
+  classificationStatus: 'VERIFIED' | 'PENDING' | 'CONFLICT';
+  firstSelectionEligible: boolean;
   id: string;
   email: string;
   username: string;
@@ -30,6 +36,7 @@ export interface LoginCredentials {
 }
 
 export interface Registration {
+  accountCategory: AccountCategory;
   email: string;
   username: string;
   fullName: string;
@@ -75,3 +82,6 @@ export interface ApiErrorResponse {
     requestId: string;
   };
 }
+
+export type * from './donation';
+export type * from './recycling';

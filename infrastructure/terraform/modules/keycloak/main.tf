@@ -92,6 +92,7 @@ module "database" {
   multi_az                       = false
   deletion_protection            = !var.config.disposable
   skip_final_snapshot            = var.config.disposable
+  allow_destroy                  = var.config.disposable
   secret_recovery_window_in_days = var.config.disposable ? 0 : 7
   vpc_id                         = var.config.vpc_id
   subnet_ids                     = var.config.subnet_ids

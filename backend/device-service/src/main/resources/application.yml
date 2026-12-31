@@ -54,12 +54,22 @@ device:
     public-key: ${DEVICE_OIDC_PUBLIC_KEY:}
   outbox:
     enabled: ${DEVICE_OUTBOX_ENABLED:true}
+  publication-url: ${DEVICE_PUBLICATION_BASE_URL:}
+  publication-closure-token-file: ${DEVICE_PUBLICATION_CLOSURE_TOKEN_FILE:}
+
+reservation:
+  issuer: ${RECYCLING_WORKLOAD_ISSUER:${RECYCLING_SERVICE_ISSUER:}}
+  jwks-uri: ${RECYCLING_WORKLOAD_JWKS_URI:${RECYCLING_SERVICE_JWKS_URI:}}
+  recycling:
+    subject: ${RECYCLING_SERVICE_SUBJECT:recycling-service}
+    client-id: ${RECYCLING_SERVICE_CLIENT_ID:reboot-recycling-service}
+    audience: ${RECYCLING_SERVICE_AUDIENCE:reboot-device}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus
   endpoint:
     health:
       show-details: never
@@ -68,3 +78,9 @@ management:
       group:
         readiness:
           include: readinessState,db
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+    tags:
+      application: ${spring.application.name}

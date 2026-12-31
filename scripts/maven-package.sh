@@ -5,10 +5,12 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 # CI uses the reactor/wrapper arguments supplied by the caller. Compose uses
-# the Maven image and a single service POM (including its relative parent).
+# the Maven image with a reactor selector or a standalone service POM.
 if [ "$1" = --ci ]; then
   shift
   set -- bash ./mvnw -B -ntp -U "$@"
+elif [ "$1" = --reactor ]; then
+  set -- mvn -B -ntp -U -pl "$2" -am -DskipTests "${3:-package}"
 else
   set -- mvn -B -ntp -U -f "$1" -DskipTests "${2:-package}"
 fi

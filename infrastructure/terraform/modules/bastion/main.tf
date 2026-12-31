@@ -72,6 +72,10 @@ resource "aws_instance" "bastion" {
   }
 
   tags = { Name = var.name }
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }
 
 output "instance_id" {

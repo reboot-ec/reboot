@@ -3,35 +3,38 @@ package com.reboot.publication.service;
 import com.reboot.publication.config.PublicationPrincipal;
 import com.reboot.publication.exception.PublicationApiException;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import org.slf4j.MDC;
+import com.reboot.common.web.BearerClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
 @Component
 public class PublicationAccessClient {
 
-    private final RestClient identity;
-    private final RestClient device;
-    private final RestClient organization;
+    private final BearerClient identity;
+    private final BearerClient device;
+    private final BearerClient organization;
 
     public PublicationAccessClient(@Value("${publication.identity-url:}") String identityUrl,
                               @Value("${publication.organization-url:}") String organizationUrl,
                               @Value("${publication.device-url:}") String deviceUrl,
-                              @Value("${publication.allow-local-docker-http:false}") boolean allowLocalDockerHttp) {
-        identity = client(identityUrl, allowLocalDockerHttp, "http://identity-service:8081");
-        organization = client(organizationUrl, allowLocalDockerHttp, "http://organization-service:8082");
-        device = client(deviceUrl, allowLocalDockerHttp, "http://device-service:8083");
+                              @Value("${publication.allow-local-docker-http:false}") boolean allowLocalDockerHttp,
+                              @Value("${publication.identity-connect-timeout-ms:1000}") int identityConnectMillis,
+                              @Value("${publication.identity-read-timeout-ms:2000}") int identityReadMillis,
+                              @Value("${publication.organization-connect-timeout-ms:1000}") int organizationConnectMillis,
+                              @Value("${publication.organization-read-timeout-ms:2000}") int organizationReadMillis,
+                              @Value("${publication.device-connect-timeout-ms:1000}") int deviceConnectMillis,
+                              @Value("${publication.device-read-timeout-ms:2000}") int deviceReadMillis) {
+        identity = new BearerClient(identityUrl, allowLocalDockerHttp, "http://identity-service:8081",
+                identityConnectMillis, identityReadMillis);
+        organization = new BearerClient(organizationUrl, allowLocalDockerHttp, "http://organization-service:8082",
+                organizationConnectMillis, organizationReadMillis);
+        device = new BearerClient(deviceUrl, allowLocalDockerHttp, "http://device-service:8083",
+                deviceConnectMillis, deviceReadMillis);
     }
 
     public Profile profile(String token) {
@@ -42,8 +45,15 @@ public class PublicationAccessClient {
                 || profile.roles().stream().anyMatch(role -> role == null || role.isBlank())) {
             throw unavailable();
         }
-        if (!"ACTIVE".equals(profile.status())) {
-            throw new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
+        if (!"ACTIVE".equals(profile.status()) || "PENDING".equals(profile.classificationStatus())
+                || "CONFLICT".equals(profile.classificationStatus())) {
+            com.reboot.publication.CategorySignals.record("profile", "deny",
+                    "CONFLICT".equals(profile.classificationStatus()) ? "conflict" : "unclassified_or_inactive");
+            throw forbidden();
+        }
+        if (!"VERIFIED".equals(profile.classificationStatus())
+                || !("INDIVIDUAL".equals(profile.accountCategory()) || "ORGANIZATIONAL".equals(profile.accountCategory()))) {
+            throw unavailable();
         }
         return profile;
     }
@@ -73,8 +83,48 @@ public class PublicationAccessClient {
         return state;
     }
 
-    public record DeviceState(UUID id, String status, String condition, Long version) {}
+    @Value("${donation.device-token-file:}")
+    private String tokenFile;
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record Snapshot(UUID deviceId, UUID ownerUserId, UUID ownerOrganizationId,
+                            Long ownershipRevision, String status, Boolean reserved) {}
+    private record SnapshotResponse(Snapshot data) {}
+
+    public void verifyDonation(UUID deviceId, UUID donor, long revision, UUID reservation, UUID attempt) {
+        String path = "/api/v1/internal/devices/" + deviceId + "/donation-eligibility";
+        if (reservation != null) path += "?reservationId=" + reservation + "&operationId=" + attempt;
+        String workload;
+        try {
+            if (tokenFile == null || tokenFile.isBlank()) throw unavailable();
+            workload = java.nio.file.Files.readString(java.nio.file.Path.of(tokenFile)).strip();
+            if (workload.isBlank() || workload.contains("\n") || workload.contains("\r")) throw unavailable();
+        } catch (java.io.IOException failure) {
+            throw unavailable();
+        }
+        Snapshot snapshot = fetch(device, path, workload, SnapshotResponse.class).data();
+        if (snapshot == null || !deviceId.equals(snapshot.deviceId()) || snapshot.ownershipRevision() == null
+                || snapshot.reserved() == null || snapshot.status() == null) throw unavailable();
+        if (revision != snapshot.ownershipRevision() || !donor.equals(snapshot.ownerUserId())
+                || snapshot.ownerOrganizationId() != null) {
+            throw new PublicationApiException(HttpStatus.CONFLICT, "OWNERSHIP_REVISION_CONFLICT", "Ownership changed.");
+        }
+        if (!"ACTIVE".equals(snapshot.status()) || snapshot.reserved() != (reservation != null)) {
+            throw new PublicationApiException(HttpStatus.CONFLICT, "DEVICE_INELIGIBLE", "Unexpected device availability.");
+        }
+    }
+
+    public record DeviceState(UUID id, String status, String condition, Long version, Long ownershipRevision) {}
     private record DeviceEnvelope(DeviceState data) {}
+
+    public void requireScope(UUID actor, UUID organizationId) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        String expected = organizationId == null ? "INDIVIDUAL" : "ORGANIZATIONAL";
+        boolean allowed = auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof PublicationPrincipal principal
+                && principal.userId().equals(actor) && expected.equals(principal.accountCategory());
+        com.reboot.publication.CategorySignals.record("scope", allowed ? "allow" : "deny", expected);
+        if (!allowed) throw forbidden();
+    }
 
     public void requireMembership(UUID organizationId, UUID userId, boolean write) {
         String token = token(userId);
@@ -97,71 +147,45 @@ public class PublicationAccessClient {
         return new PublicationApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access is forbidden.");
     }
 
-    private <T> T fetch(RestClient client, String path, String token, Class<T> type) {
-        if (client == null) {
-            throw unavailable();
-        }
+    private <T> T fetch(BearerClient client, String path, String token, Class<T> type) {
+        String dependency = client == identity ? "identity" : client == organization ? "organization" : "device";
+        long start = System.nanoTime();
         try {
-            T body = client.get().uri(path).headers(headers -> {
-                headers.setBearerAuth(token);
-                String requestId = MDC.get("requestId");
-                if (requestId != null) {
-                    headers.set("X-Request-Id", requestId);
-                }
-            }).retrieve().onStatus(status -> !status.is2xxSuccessful(), (request, response) -> {
-                int status = response.getStatusCode().value();
-                if (status == 401 || (client == identity && (status == 403 || status == 404))) {
-                    throw new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
-                }
-                if (client == device && status == 404) {
-                    throw new PublicationApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "Device not found.");
-                }
-                if (status == 403 || (client == organization && status == 404)) {
-                    throw forbidden();
-                }
-                throw unavailable();
-            }).body(type);
-            if (body == null) {
-                throw unavailable();
-            }
-            return body;
-        } catch (RestClientException exception) {
-            throw unavailable();
+            return client.get(path, token, type, status -> rejection(client, status), PublicationAccessClient::unavailable);
+        } catch (PublicationApiException failure) {
+            if (failure.getStatus().value() == 503) com.reboot.publication.CategorySignals.record("dependency", "error", dependency);
+            throw failure;
+        } finally {
+            io.micrometer.core.instrument.Metrics.timer("reboot.verification.latency", "dependency", dependency)
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
     }
 
-    private static RestClient client(String value, boolean allowLocalDockerHttp, String dockerOrigin) {
-        if (value.isBlank()) {
-            return null;
+    private PublicationApiException rejection(BearerClient client, int status) {
+        if (status == 401) {
+            return new PublicationApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is invalid.");
         }
-        URI origin = URI.create(value);
-        boolean loopback = "localhost".equals(origin.getHost()) || "127.0.0.1".equals(origin.getHost());
-        boolean localDocker = allowLocalDockerHttp && dockerOrigin.equals(value);
-        if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
-                || origin.getFragment() != null || !(origin.getPath().isEmpty() || "/".equals(origin.getPath()))
-                || !("https".equals(origin.getScheme()) || ((loopback || localDocker) && "http".equals(origin.getScheme())))) {
-            throw new IllegalArgumentException("Service URL must use HTTPS or an authorized local HTTP origin.");
+        if (client == device && status == 409) {
+            return new PublicationApiException(HttpStatus.CONFLICT, "DEVICE_INELIGIBLE", "Reservation mismatch.");
         }
-
-        var requests = new SimpleClientHttpRequestFactory() {
-            @Override
-            protected void prepareConnection(HttpURLConnection connection, String method) throws IOException {
-                super.prepareConnection(connection, method);
-                connection.setInstanceFollowRedirects(false);
-            }
-        };
-        requests.setConnectTimeout(1000);
-        requests.setReadTimeout(2000);
-        return RestClient.builder().baseUrl(value).requestFactory(requests).build();
+        if (client == device && status == 404) {
+            return new PublicationApiException(HttpStatus.NOT_FOUND, "DEVICE_NOT_FOUND", "Device not found.");
+        }
+        if (status == 403 || (client == organization && status == 404)) {
+            return forbidden();
+        }
+        return unavailable();
     }
 
     private static PublicationApiException unavailable() {
+        com.reboot.publication.CategorySignals.record("verification", "error", "unavailable");
         return new PublicationApiException(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE",
                 "Access could not be verified.");
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Profile(UUID id, String email, String status, List<String> roles) {}
+    public record Profile(UUID id, String email, String status, List<String> roles,
+                          String classificationStatus, String accountCategory) {}
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ProfileEnvelope(Profile data) {}
     @JsonIgnoreProperties(ignoreUnknown = true)

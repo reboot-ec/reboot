@@ -4,14 +4,20 @@ FROM maven:3.9.6-eclipse-temurin-17-alpine AS build
 WORKDIR /workspace
 
 COPY pom.xml pom.xml
-COPY backend/device-service/pom.xml backend/device-service/pom.xml
+RUN --mount=type=bind,source=.,target=/reactor \
+    set -eu; for pom in /reactor/backend/*/pom.xml /reactor/shared/*/pom.xml; do \
+      dest=${pom#/reactor/}; mkdir -p "${dest%/*}"; cp "$pom" "$dest"; \
+    done
 COPY scripts/maven-package.sh scripts/maven-package.sh
 # Resolve the compile classpath before source changes invalidate packaging.
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
-    sh scripts/maven-package.sh backend/device-service/pom.xml compile
+    sh scripts/maven-package.sh --reactor backend/device-service compile
+COPY shared/reboot-common-security/src/main/ shared/reboot-common-security/src/main/
+COPY shared/reboot-common-web/src/main/ shared/reboot-common-web/src/main/
+COPY shared/reboot-common-events/src/main/ shared/reboot-common-events/src/main/
 COPY backend/device-service/src/main/ backend/device-service/src/main/
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
-    sh scripts/maven-package.sh backend/device-service/pom.xml
+    sh scripts/maven-package.sh --reactor backend/device-service
 
 FROM eclipse-temurin:17-jre-alpine
 

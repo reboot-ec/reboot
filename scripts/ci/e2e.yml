@@ -1,16 +1,54 @@
 # Run the two Compose applications from JARs without building extra images.
 services:
+  recycling-service:
+    build: !reset null
+    image: eclipse-temurin:17-jre-alpine
+    volumes:
+      - ../../e2e-jars/recycling.jar:/app/app.jar:ro
+      - ${RECYCLING_TOKEN_DIRECTORY:-/tmp}:/app/recycling-tokens:ro
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/trust.jks:ro
+    entrypoint: ["java", "-jar", "/app/app.jar"]
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
+    environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/trust.jks -Djavax.net.ssl.trustStoreType=JKS
+      RECYCLING_IDENTITY_BASE_URL: http://identity-service:8081
+      RECYCLING_ORGANIZATION_BASE_URL: http://organization-service:8082
+      RECYCLING_DEVICE_BASE_URL: http://device-service:8083
+      RECYCLING_PUBLICATION_BASE_URL: http://publication-service:8084
+      RECYCLING_ALLOW_LOCAL_DOCKER_HTTP: "true"
+      RECYCLING_PRIVATE_ENABLED: ${E2E_RECYCLING:-false}
+      RECYCLING_WORKLOAD_ISSUER: https://issuer.test:9443
+      RECYCLING_WORKLOAD_JWKS_URI: https://issuer.test:9443/jwks
+      RECYCLING_WORKLOAD_SUBJECT: reboot-recycling-service
+      RECYCLING_TOKEN_DIRECTORY: /app/recycling-tokens
   identity-service:
     user: "10001:10001"
     build: !reset null
     image: eclipse-temurin:17-jre-alpine
     volumes:
-      - ../../e2e-jars/identity-service-1.0.0-SNAPSHOT.jar:/app/app.jar:ro
+      - ../../e2e-jars/identity.jar:/app/app.jar:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
   organization-service:
     user: "10001:10001"
+    environment:
+      ORGANIZATION_IDENTITY_BASE_URL: http://identity-service:8081
     build: !reset null
     image: eclipse-temurin:17-jre-alpine
     volumes:
-      - ../../e2e-jars/organization-service-1.0.0-SNAPSHOT.jar:/app/app.jar:ro
+      - ../../e2e-jars/organization.jar:/app/app.jar:ro
     entrypoint: ["java", "-jar", "/app/app.jar"]
+  device-service:
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
+    volumes:
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/recycling-trust.jks:ro
+    environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/recycling-trust.jks -Djavax.net.ssl.trustStoreType=JKS
+  publication-service:
+    extra_hosts:
+      - "issuer.test:${BRIDGE_IP:-127.0.0.1}"
+    volumes:
+      - ${RUNNER_TEMP:-/tmp}/recycling-trust.jks:/app/recycling-trust.jks:ro
+    environment:
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/app/recycling-trust.jks -Djavax.net.ssl.trustStoreType=JKS

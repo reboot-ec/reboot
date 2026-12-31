@@ -14,6 +14,18 @@ variable "instance_type" {
   default     = "t3.micro"
 }
 
+variable "data_volume_size" {
+  description = "Size of the persistent EBS volume mounted at /home/node/.n8n."
+  type        = number
+  default     = 20
+}
+
+variable "allow_data_destroy" {
+  description = "Explicitly allow destruction of the n8n data volume."
+  type        = bool
+  default     = false
+}
+
 variable "allowed_ssh_cidr" {
   description = "IPv4 CIDR allowed to connect via SSH."
   type        = string

@@ -2,6 +2,7 @@ package com.reboot.device;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.reboot.device.config.DevicePrincipal;
 import com.reboot.device.model.Device;
 import com.reboot.device.model.DeviceChangeType;
 import com.reboot.device.model.DeviceCondition;
@@ -10,6 +11,7 @@ import com.reboot.device.model.DeviceStatus;
 import com.reboot.device.repository.DeviceHistoryRepository;
 import com.reboot.device.repository.DeviceRepository;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
@@ -22,6 +24,8 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
@@ -91,7 +95,7 @@ class DevicePersistenceIT {
 
     @Test
     void postgresSchemaWasCreatedByFlywayUsingAnApplicationRole() {
-        assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("device_db");
+        assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("device_test_db");
         assertThat(jdbc.queryForObject("select rolname from pg_roles where rolname = current_user "
                 + "and not (rolsuper or rolcreatedb or rolcreaterole)", String.class))
                 .isEqualTo(requiredEnvironment("DEVICE_TEST_DB_USER"));
@@ -255,7 +259,7 @@ class DevicePersistenceIT {
     @Test
     void rolledBackRegistrationIsInvisibleToThePublisherAndLeavesNoEvent() throws Exception {
         UUID deviceId = transactions.execute(status -> {
-            var device = service.createDevice(UUID.randomUUID(), null, registration());
+            var device = service.createDevice(authenticatedIndividual(), null, registration());
             assertThat(eventId(device.id())).isNotNull();
             assertThat(CompletableFuture.supplyAsync(() -> transactions.execute(
                     reader -> outbox.lockNextPending().isEmpty())).join()).isTrue();
@@ -271,9 +275,45 @@ class DevicePersistenceIT {
     }
 
     @Test
+    @Transactional
+    @SuppressWarnings("unchecked")
+    void exhaustedRegistrationBlocksOnlyItsDeviceUntilRecovery() {
+        UUID actor = authenticatedIndividual();
+        UUID device = service.createDevice(actor, null, registration()).id();
+        UUID first = eventId(device);
+        service.archiveDevice(device, actor);
+        jdbc.update("UPDATE device_outbox SET attempts=9, next_attempt_at='-infinity' WHERE event_id=?", first);
+
+        KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
+        when(kafka.send(org.mockito.ArgumentMatchers.eq("device.registered.v1"),
+                org.mockito.ArgumentMatchers.eq(device.toString()), org.mockito.ArgumentMatchers.anyString()))
+                .thenThrow(new IllegalStateException("Producer unavailable"));
+        new DeviceOutboxPublisher(outbox, kafka).publishNext();
+        assertThat(jdbc.queryForObject("""
+                SELECT attempts=10 AND next_attempt_at='infinity' AND published_at IS NULL
+                FROM device_outbox WHERE event_id=?
+                """, Boolean.class, first)).isTrue();
+
+        UUID other = service.createDevice(actor, null, registration()).id();
+        var unrelated = outbox.lockNextPending().orElseThrow();
+        assertThat(unrelated.deviceId()).isEqualTo(other);
+        outbox.markPublished(unrelated);
+        assertThat(outbox.lockNextPending()).isEmpty();
+
+        assertThat(jdbc.update("""
+                UPDATE device_outbox SET attempts=0, next_attempt_at=CURRENT_TIMESTAMP
+                WHERE event_id=? AND published_at IS NULL AND next_attempt_at='infinity'
+                """, first)).isOne();
+        var recovered = outbox.lockNextPending().orElseThrow();
+        assertThat(recovered.eventId()).isEqualTo(first);
+        outbox.markPublished(recovered);
+        assertThat(outbox.lockNextPending().orElseThrow().topic()).isEqualTo("device.archived.v1");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void failedSendRemainsPendingAndAcknowledgedRetryPublishesWithStableIdentity() throws Exception {
-        UUID deviceId = service.createDevice(UUID.randomUUID(), null, registration()).id();
+        UUID deviceId = service.createDevice(authenticatedIndividual(), null, registration()).id();
         UUID eventId = eventId(deviceId);
         try {
             String topic = "device.registered.v1";
@@ -331,12 +371,12 @@ class DevicePersistenceIT {
 
             var publisher = new DeviceOutboxPublisher(outbox, kafka);
             UUID rolledBack = transactions.execute(tx -> {
-                UUID id = service.createDevice(UUID.randomUUID(), null, registration()).id();
+                UUID id = service.createDevice(authenticatedIndividual(), null, registration()).id();
                 CompletableFuture.runAsync(() -> transactions.executeWithoutResult(t -> publisher.publishNext())).join();
                 tx.setRollbackOnly();
                 return id;
             });
-            UUID id = service.createDevice(UUID.randomUUID(), null, registration()).id();
+            UUID id = service.createDevice(authenticatedIndividual(), null, registration()).id();
             try {
                 UUID event = eventId(id);
                 var offline = new KafkaTemplate<>(kafka.getProducerFactory(), java.util.Map.of(
@@ -378,7 +418,7 @@ class DevicePersistenceIT {
 
     @Test
     void rejectedOutboxInsertRollsBackDeviceAndHistory() {
-        UUID owner = UUID.randomUUID();
+        UUID owner = authenticatedIndividual();
         // Shadow only this connection's outbox. PostgreSQL also rolls back the temporary DDL.
         var failure = catchThrowableOfType(() -> transactions.executeWithoutResult(tx -> {
             jdbc.execute("""
@@ -410,6 +450,20 @@ class DevicePersistenceIT {
     private boolean isPublished(UUID eventId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT published_at IS NOT NULL FROM device_outbox WHERE event_id = ?", Boolean.class, eventId));
+    }
+
+    private static UUID authenticatedIndividual() {
+        UUID actor = UUID.randomUUID();
+        var principal = new DevicePrincipal(actor, "owner@example.test", "INDIVIDUAL");
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null, java.util.List.of()));
+        SecurityContextHolder.setContext(context);
+        return actor;
+    }
+
+    @AfterEach
+    void clearAuthentication() {
+        SecurityContextHolder.clearContext();
     }
 
     private static DeviceCreateRequest registration() {

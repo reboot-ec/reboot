@@ -19,6 +19,16 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             """, nativeQuery = true)
     Optional<User> findByOidcIdentity(@Param("issuer") String issuer, @Param("subject") String subject);
 
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true)
+    @Query("""
+            update User u set u.accountCategory = :category, u.classificationStatus = 'VERIFIED',
+                u.firstSelectionEligible = false
+            where u.id = :id and u.firstSelectionEligible = true and u.classificationStatus = 'PENDING'
+                and u.accountCategory is null and u.authProvider = com.reboot.identity.model.AuthProvider.OIDC
+                and u.status = com.reboot.identity.model.UserStatus.ACTIVE
+            """)
+    int selectOnce(@Param("id") UUID id, @Param("category") String category);
+
     Optional<User> findByEmail(String email);
 
     Optional<User> findByUsername(String username);

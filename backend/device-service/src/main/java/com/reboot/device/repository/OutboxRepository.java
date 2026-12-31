@@ -29,8 +29,14 @@ public class OutboxRepository {
     public Optional<OutboxMessage> lockNextPending() {
         return jdbc.query("""
                 SELECT event_id, device_id, topic, payload, attempts
-                FROM device_outbox
+                FROM device_outbox pending
                 WHERE published_at IS NULL AND next_attempt_at <= CURRENT_TIMESTAMP
+                  AND NOT EXISTS (
+                      SELECT 1 FROM device_outbox prior
+                      WHERE prior.device_id = pending.device_id AND prior.published_at IS NULL
+                        -- Registration is the only event without a device version.
+                        AND COALESCE(prior.payload #> '{data,deviceVersion}', '-1'::jsonb)
+                          < COALESCE(pending.payload #> '{data,deviceVersion}', '-1'::jsonb))
                 ORDER BY next_attempt_at, occurred_at, event_id
                 LIMIT 1 FOR UPDATE SKIP LOCKED
                 """, (row, number) -> new OutboxMessage(
@@ -48,7 +54,8 @@ public class OutboxRepository {
         jdbc.update("""
                 UPDATE device_outbox
                 SET attempts = LEAST(attempts, 2147483646) + 1,
-                    next_attempt_at = clock_timestamp() + (? * INTERVAL '1 second')
+                    next_attempt_at = CASE WHEN attempts >= 9 THEN 'infinity'::timestamptz
+                        ELSE clock_timestamp() + (? * INTERVAL '1 second') END
                 WHERE event_id = ?
                 """, delaySeconds, message.eventId());
     }

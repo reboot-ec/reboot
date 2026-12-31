@@ -23,7 +23,7 @@ processed_count=0
 
 for line in "${service_list[@]}"; do
   [[ -n "$line" ]] || continue
-  IFS=$'\x1f' read -r SERVICE MODULE POSTGRES_PORT KAFKA <<< "$line"
+  IFS=$'\x1f' read -r SERVICE MODULE POSTGRES_PORT KAFKA HAS_LIBRARIES <<< "$line"
   [[ -n "$SERVICE" ]] || continue
   processed_count=$((processed_count + 1))
   echo "::group::Backend $CATEGORY - $SERVICE (Module: $MODULE)"
@@ -36,6 +36,9 @@ for line in "${service_list[@]}"; do
     trap 'echo "::error::$SERVICE ($CATEGORY) failed during $stage (line $LINENO)."' ERR
     export SERVICE MODULE POSTGRES_PORT KAFKA
 
+    if [[ "$CATEGORY" == Integration && "$SERVICE" == identity ]]; then
+      POSTGRES_PORT=5432
+    fi
     if [[ "$CATEGORY" == Integration && -n "$POSTGRES_PORT" ]]; then
       prefix=${SERVICE^^}
       password=$(openssl rand -hex 32)
@@ -44,12 +47,50 @@ for line in "${service_list[@]}"; do
       printf '::add-mask::%s\n' "$password" "$admin" "$jwt"
       export "${prefix}_DB_PASSWORD=$password" "${prefix}_DB_ADMIN_PASSWORD=$admin" JWT_SECRET="$jwt"
       export "${prefix}_DB_HOST_PORT=$POSTGRES_PORT" "${prefix}_DB_NAME=${SERVICE}_db" "${prefix}_DB_USER=${SERVICE}_user"
-      export "${prefix}_TEST_DB_USER=${SERVICE}_user" "${prefix}_TEST_DB_PASSWORD=$password"
-      export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$POSTGRES_PORT/${SERVICE}_db?sslmode=disable"
+      test_service="$SERVICE-db"
+      test_port="$POSTGRES_PORT"
+      test_db="${SERVICE}_db"
+      test_user="${SERVICE}_user"
+      test_password="$password"
+      if [[ "$SERVICE" == device || "$SERVICE" == publication ]]; then
+        test_service="$SERVICE-test-db"
+        test_port=$([[ "$SERVICE" == device ]] && echo 15434 || echo 15435)
+        test_db="${SERVICE}_test_db"
+        test_user="${SERVICE}_test_user"
+        test_password=$(openssl rand -hex 32)
+        printf '::add-mask::%s\n' "$test_password"
+        export "${prefix}_TEST_DB_NAME=$test_db" "${prefix}_TEST_DB_HOST_PORT=$test_port"
+        export "${prefix}_TEST_DB_USER=$test_user" "${prefix}_TEST_DB_PASSWORD=$test_password"
+        if [[ "$SERVICE" == device ]]; then
+          export DEVICE_TEST_DB_ADMIN_USER=device_test_admin DEVICE_TEST_DB_ADMIN_PASSWORD="$admin"
+          printf '::add-mask::%s\n' "$admin"
+        fi
+      else
+        export "${prefix}_TEST_DB_USER=$test_user" "${prefix}_TEST_DB_PASSWORD=$test_password"
+      fi
+      export "${prefix}_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:$test_port/$test_db?sslmode=disable"
       export REBOOT_RESOURCE_PREFIX="ci-$SERVICE-${CATEGORY,,}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
       compose=(docker compose -p "$REBOOT_RESOURCE_PREFIX"
-        --env-file .env.example -f infrastructure/docker/compose.yml
-        -f "infrastructure/docker/compose.$SERVICE.yml")
+        --env-file .env.example -f infrastructure/docker/compose.yml)
+      if [[ "$SERVICE" == identity ]]; then
+        # The internal-only bridge prevents host port forwarding. Override it only in CI.
+        override="$RUNNER_TEMP/$REBOOT_RESOURCE_PREFIX.yml"
+        cat > "$override" <<EOF
+services:
+  identity-db:
+    ports: ["127.0.0.1:$POSTGRES_PORT:5432"]
+networks:
+  identity-network:
+    internal: false
+EOF
+        compose+=(-f "$override")
+      else
+        if [[ "$SERVICE" == device || "$SERVICE" == publication ]]; then
+          compose+=(-f "infrastructure/docker/compose.$SERVICE-test.yml")
+        else
+          compose+=(-f "infrastructure/docker/compose.$SERVICE.yml")
+        fi
+      fi
 
       "${compose[@]}" config --quiet
       cleanup_docker() {
@@ -62,7 +103,7 @@ for line in "${service_list[@]}"; do
         exit "$result"
       }
 
-      deps=("$SERVICE-db")
+      deps=("$test_service")
       if [[ "$KAFKA" == true ]]; then
         deps+=(kafka)
         export "${prefix}_TEST_KAFKA=127.0.0.1:9092"
@@ -72,13 +113,13 @@ for line in "${service_list[@]}"; do
       trap cleanup_docker EXIT
       "${compose[@]}" up -d --wait --wait-timeout 180 "${deps[@]}" < /dev/null
 
-      stage="PostgreSQL host readiness on 127.0.0.1:$POSTGRES_PORT"
-      echo "Checking $stage as ${SERVICE}_user"
+      stage="PostgreSQL host readiness on 127.0.0.1:$test_port"
+      echo "Checking $stage as $test_user"
       command -v psql >/dev/null
       deadline=$((SECONDS + 60))
-      until PGPASSWORD="$password" PGCONNECT_TIMEOUT=3 PGSSLMODE=disable \
-          timeout 5s psql -X -w -h 127.0.0.1 -p "$POSTGRES_PORT" -U "${SERVICE}_user" \
-          -d "${SERVICE}_db" -c 'SELECT 1' >/dev/null 2>&1; do
+      until PGPASSWORD="$test_password" PGCONNECT_TIMEOUT=3 PGSSLMODE=disable \
+          timeout 5s psql -X -w -h 127.0.0.1 -p "$test_port" -U "$test_user" \
+          -d "$test_db" -c 'SELECT 1' >/dev/null 2>&1; do
         if (( SECONDS >= deadline )); then
           echo "::error::$SERVICE failed $stage (application login/query timed out)."
           exit 1
@@ -94,10 +135,14 @@ for line in "${service_list[@]}"; do
         timeout 30s bash -c 'until (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null; do sleep 1; done'
         topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
         required=(device.registered.v1)
-        if [[ "$SERVICE" == publication ]]; then
-          required=(device.archived.v1 device.condition-updated.v1 reboot.publication.events.v1
-            publication.published.v1 publication.closed.v1 publication.cancelled.v1 publication.device-events.dlt.v1)
+        if [[ "$SERVICE" == repair ]]; then
+          "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+            --topic repair.status-changed.v1 --partitions 1 --replication-factor 1
+          topics=$(timeout 30s "${compose[@]}" exec -T kafka kafka-topics --bootstrap-server kafka:29092 --list)
+          required+=(repair.status-changed.v1)
         fi
+        mapfile -t extra < infrastructure/terraform/modules/kafka/extra-topics.txt
+        required+=("${extra[@]}")
         for topic in "${required[@]}"; do
           if ! grep -Fxq "$topic" <<< "$topics"; then
             echo "::error::$SERVICE missing Kafka topic $topic."
@@ -116,7 +161,7 @@ for line in "${service_list[@]}"; do
           *) goals=(test '-Dtest=*ControllerSecurityTest') ;;
         esac ;;
       Integration)
-        if [[ -n "$POSTGRES_PORT" ]]; then
+        if [[ -n "$POSTGRES_PORT" && "$SERVICE" != identity ]]; then
           goals=(test-compile failsafe:integration-test failsafe:verify)
         else
           goals=(test '-Dtest=*IntegrationTest' -DexcludedGroups=functional)
@@ -126,8 +171,13 @@ for line in "${service_list[@]}"; do
 
     stage="Maven"
     mvn_result=0
-    if sh scripts/maven-package.sh --ci -f "$MODULE/pom.xml" clean "${goals[@]}" \
-      -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true < /dev/null; then
+    # Upstream libraries have unit tests only. Require service evidence in every category below.
+    strict=true
+    if [[ "$CATEGORY" != Unit && "$HAS_LIBRARIES" == true ]]; then
+      strict=false
+    fi
+    if sh scripts/maven-package.sh --ci -pl "$MODULE" -am clean "${goals[@]}" \
+      -DfailIfNoTests="$strict" -Dsurefire.failIfNoSpecifiedTests="$strict" < /dev/null; then
       :
     else
       mvn_result=$?
@@ -140,6 +190,9 @@ for line in "${service_list[@]}"; do
       report_result=$?
       echo "::error::JUnit/Failsafe $stage failed for $SERVICE ($CATEGORY)."
     }
+    if [[ "$CATEGORY" == Unit ]]; then
+      python3 -B scripts/ci/backend.py library-reports "$MODULE" || report_result=$?
+    fi
     if (( mvn_result != 0 )); then
       exit "$mvn_result"
     fi

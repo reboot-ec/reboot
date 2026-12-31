@@ -18,6 +18,10 @@ resource "aws_s3_bucket_website_configuration" "web" {
   index_document {
     suffix = "index.html"
   }
+
+  error_document {
+    key = "index.html"
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "web" {
@@ -60,6 +64,8 @@ variable "bucket_name" {
 }
 
 output "url" {
-  description = "Public HTTP URL of the S3 website."
-  value       = "http://${aws_s3_bucket_website_configuration.web.website_endpoint}"
+  description = "Canonical HTTPS URL of the frontend index.html object."
+  value       = "https://${var.bucket_name}.s3.${data.aws_region.current.name}.amazonaws.com/index.html"
 }
+
+data "aws_region" "current" {}

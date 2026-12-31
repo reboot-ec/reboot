@@ -78,7 +78,7 @@ function journey(nonce) {
   const registered = request({
     method: 'POST', url: `${identity}/register`, name: 'POST /api/v1/identity/register',
     operation: 'register', expected: 201,
-    body: { username, email, password, fullName: 'REBOOT Load Test' },
+    body: { username, email, password, accountCategory: 'ORGANIZATIONAL', fullName: 'REBOOT Load Test' },
     verify: (data) => data.id && data.email === email,
   });
   if (!registered) return false;

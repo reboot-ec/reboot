@@ -4,6 +4,37 @@ variable "project_name" {
   default     = "reboot"
 }
 
+variable "monitoring_enabled" {
+  type    = bool
+  default = false
+}
+
+variable "monitoring_instance_profile_name" {
+  type    = string
+  default = null
+}
+
+variable "monitoring_grafana_admin_password" {
+  type      = string
+  sensitive = true
+  default   = null
+}
+
+variable "monitoring_scrape_targets" {
+  type = map(string)
+  default = {
+    identity     = "identity.reboot.internal:8081"
+    organization = "organization.reboot.internal:8082"
+    device       = "device.reboot.internal:8083"
+    publication  = "publication.reboot.internal:8084"
+    repair       = "repair.reboot.internal:8085"
+    donation     = "donation.reboot.internal:8086"
+    recycling    = "recycling.reboot.internal:8087"
+  }
+}
+
+locals { monitoring_scrape_targets = var.monitoring_scrape_targets }
+
 variable "environment" {
   description = "Deployment environment."
   type        = string

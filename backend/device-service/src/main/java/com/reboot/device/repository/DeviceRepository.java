@@ -13,6 +13,13 @@ import java.util.UUID;
 
 public interface DeviceRepository extends JpaRepository<Device, UUID> {
 
+    @Query(value = "SELECT * FROM devices WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<Device> lockById(UUID id);
+
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM device_reservations WHERE device_id = :id AND state = 'ACTIVE')",
+            nativeQuery = true)
+    boolean reserved(UUID id);
+
     @Query("select d from Device d where d.id = :id and d.ownerUserId = :ownerUserId")
     Optional<Device> findByIdAndOwnerUserId(UUID id, UUID ownerUserId);
 

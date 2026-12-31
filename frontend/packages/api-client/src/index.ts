@@ -6,12 +6,16 @@ export interface ApiEnvironment {
   VITE_ORGANIZATION_API_URL?: string;
   VITE_DEVICE_API_URL?: string;
   VITE_PUBLICATION_API_URL?: string;
+  VITE_REPAIR_API_URL?: string;
+  VITE_DONATION_API_URL?: string;
+  VITE_RECYCLING_API_URL?: string;
 }
 
 interface RequestOptions extends Omit<RequestInit, 'body' | 'redirect'> {
   json?: unknown;
   authenticated?: boolean;
   retryUnauthorized?: boolean;
+  idempotencyKey?: string;
 }
 
 const refreshPath = '/api/v1/identity/refresh';
@@ -46,8 +50,11 @@ export function createApiClient(environment: ApiEnvironment = {}) {
       organizations: environment.VITE_ORGANIZATION_API_URL?.trim() || 'http://localhost:8082',
       devices: environment.VITE_DEVICE_API_URL?.trim() || 'http://localhost:8083',
       publications: environment.VITE_PUBLICATION_API_URL?.trim() || 'http://localhost:8084',
+      repairs: environment.VITE_REPAIR_API_URL?.trim() || 'http://localhost:8085',
+      donations: environment.VITE_DONATION_API_URL?.trim() || 'http://localhost:8086',
+      recycling: environment.VITE_RECYCLING_API_URL?.trim() || 'http://localhost:8087',
     };
-    const base = sharedBaseUrl || localUrls[resource];
+    const base = sharedBaseUrl || localUrls[resource === 'me' ? 'identity' : resource];
     if (!base) {
       throw new Error(`Configure VITE_API_BASE_URL for resource "${resource}"`);
     }
@@ -60,7 +67,7 @@ export function createApiClient(environment: ApiEnvironment = {}) {
   }
 
   async function send(path: string, options: Omit<RequestOptions, 'authenticated' | 'retryUnauthorized'>, accessToken?: string) {
-    const { json, ...init } = options;
+    const { json, idempotencyKey, ...init } = options;
     const headers = new Headers(init.headers);
     const requestId = crypto.randomUUID?.() ??
       Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -69,6 +76,7 @@ export function createApiClient(environment: ApiEnvironment = {}) {
     headers.delete('Authorization');
     if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
     if (json !== undefined) headers.set('Content-Type', 'application/json');
+    if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
 
     const response = await fetch(resolveUrl(path), {
       ...init,
@@ -143,4 +151,7 @@ export { authService, detectClientType } from './authService.ts';
 export { organizationService } from './organizationService.ts';
 export * from './deviceService.ts';
 export * from './publicationService.ts';
+export * from './repairService.ts';
+export { donationService } from './donationService.ts';
+export { recyclingService } from './recyclingService.ts';
 export type { OrganizationInput, OrganizationPatch, OrganizationQuery, MemberInput, MemberPatch } from './organizationService.ts';

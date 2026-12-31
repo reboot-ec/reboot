@@ -16,6 +16,10 @@ public record UserResponseDto(
         @Schema(example = "Reboot User") String fullName,
         AuthProvider authProvider,
         UserStatus status,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+        String accountCategory,
+        String classificationStatus,
+        boolean firstSelectionEligible,
         List<String> roles,
         OffsetDateTime createdAt) {
 }

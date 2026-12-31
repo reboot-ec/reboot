@@ -3,14 +3,14 @@ import type { ReactNode } from 'react';
 import type { AuthTokens, LoginCredentials, Organization, User } from '@reboot/shared-types';
 import { organizationService } from '@reboot/api-client';
 import { getProfileType } from './profileIntent';
-import type { ProfileIntent, ProfileType } from './profileIntent';
+import type { ProfileType } from './profileIntent';
 import { api, identity } from './api';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   sessionError: unknown;
-  login: (credentials: LoginCredentials, registration?: { userId: string; intent: ProfileIntent }) => Promise<void>;
+  login: (credentials: LoginCredentials) => Promise<void>;
   profileType: ProfileType | null;
   profilePath?: string;
   organizationId: string | null;
@@ -83,7 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile => {
         if (!controller.signal.aborted) {
           setUser(profile);
-          setProfileType(getProfileType(profile.id));
+          setProfileType(getProfileType(profile));
         }
       },
       error => {
@@ -106,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!session || !user || loading) return;
     let active = true;
+    let expectedTokens: AuthTokens | null = session.tokens;
     const timer = window.setTimeout(async () => {
       if (api.getTokens() !== session.tokens) {
         syncSession();
@@ -113,8 +114,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       try {
         await identity.refresh();
+        if (!active) return;
+        expectedTokens = api.getTokens();
+        const refreshed = await identity.me();
+        if (refreshed.id !== user.id) throw new Error('Could not verify your account.');
+        if (active && expectedTokens === api.getTokens()) {
+          setUser(refreshed);
+          setProfileType(getProfileType(refreshed));
+        }
       } catch (error) {
-        if (active && (!api.getTokens() || api.getTokens() === session.tokens)) {
+        if (active && (!api.getTokens() || api.getTokens() === expectedTokens)) {
           api.setTokens(null);
           setSessionError(error);
         }
@@ -128,13 +137,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [session, user, loading, syncSession]);
 
-  async function login(credentials: LoginCredentials, registration?: { userId: string; intent: ProfileIntent }) {
-    const { user: profile, ...tokens } = await identity.login(credentials);
+  async function login(credentials: LoginCredentials) {
+    const { user: authenticated, ...tokens } = await identity.login(credentials);
     api.setTokens(tokens);
-    setSessionError(null);
-    syncSession();
-    setUser(profile);
-    setProfileType(getProfileType(profile.id, registration));
+    try {
+      const profile = await identity.me();
+      if (profile.id !== authenticated.id) throw new Error('Could not verify your account.');
+      setSessionError(null);
+      setUser(profile);
+      setProfileType(getProfileType(profile));
+    } catch (failure) {
+      api.setTokens(null);
+      throw failure;
+    } finally {
+      syncSession();
+    }
   }
 
   const request = useCallback(async <T,>(...args: Parameters<typeof api.request>) => {
@@ -151,48 +168,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function logout() {
     try {
       await identity.logout();
-      api.setTokens(null);
       setSessionError(null);
     } finally {
+      api.setTokens(null);
       syncSession();
     }
   }
 
-  return <AccountProvider session={{ user, loading, sessionError, login, logout, request, profileType }}>
+  return <AccountProvider key={user?.id} session={{ user, loading, sessionError, login, logout, request, profileType }}>
     {children}
   </AccountProvider>;
 }
 
-export function AccountProvider({ session, children, discoverMembership = false }: {
+export function AccountProvider({ session, children }: {
   session: AccountSession;
   children: ReactNode;
-  discoverMembership?: boolean;
 }) {
   const { profileType, user, request } = session;
   const [organizationVersion, setOrganizationVersion] = useState(0);
-  const [organization, setOrganization] = useState<{ userId: string; version: number; data?: Organization; error?: unknown }>();
-  const membershipUserId = discoverMembership || profileType === 'ORG_REPRESENTATIVE' ? user?.id : undefined;
+  const [organization, setOrganization] = useState<{ account: User; version: number; data?: Organization; error?: unknown }>();
+  const membershipUserId = profileType === 'ORG_REPRESENTATIVE' ? user?.id : undefined;
   useEffect(() => {
-    if (!membershipUserId) return;
+    if (!membershipUserId || !user) return;
     const controller = new AbortController();
     const service = organizationService({ request });
     service.listMine(0, 1, controller.signal).then(
       result => {
-        if (!controller.signal.aborted) setOrganization({ userId: membershipUserId, version: organizationVersion, data: result.items[0] });
+        if (!controller.signal.aborted) setOrganization({ account: user, version: organizationVersion, data: result.items.find(item => item.status === 'ACTIVE') });
       },
       error => {
-        if (!controller.signal.aborted) setOrganization({ userId: membershipUserId, version: organizationVersion, error });
+        if (!controller.signal.aborted) setOrganization({ account: user, version: organizationVersion, error });
       },
     );
     return () => controller.abort();
-  }, [membershipUserId, organizationVersion, request]);
+  }, [membershipUserId, organizationVersion, request, user]);
 
-  const currentOrganization = membershipUserId && organization?.userId === membershipUserId &&
+  useEffect(() => {
+    if (!membershipUserId) return;
+    const refresh = () => setOrganizationVersion(version => version + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [membershipUserId]);
+
+  const currentOrganization = membershipUserId && organization && organization.account === user &&
     organization.version === organizationVersion ? organization : undefined;
 
   return <AuthContext.Provider value={{
     ...session,
-    profileType: discoverMembership && currentOrganization?.data ? 'ORG_REPRESENTATIVE' : profileType,
     organizationId: currentOrganization?.data?.id ?? null,
     organizationStatus: currentOrganization?.data?.status ?? null,
     organizationPending: Boolean(membershipUserId && !currentOrganization),

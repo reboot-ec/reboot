@@ -80,7 +80,7 @@ class IdentityServiceIntegrationTest {
     void registersLocalUserAndRejectsDuplicateNormalizedEmail() throws Exception {
         String registration = """
                 {"username":"%s","email":"%s",
-                 "fullName":"New User","password":"new-user-password"}
+                 "fullName":"New User","password":"new-user-password","accountCategory":"INDIVIDUAL"}
                 """;
         mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
                         .content(registration.formatted("new-user", "New-User@example.test")))
@@ -115,7 +115,7 @@ class IdentityServiceIntegrationTest {
         mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"username":"new-user","email":"invalid","fullName":"New User",
-                                 "password":"new-user-password"}
+                                 "password":"new-user-password","accountCategory":"INDIVIDUAL"}
                                 """))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
@@ -155,6 +155,48 @@ class IdentityServiceIntegrationTest {
         mvc.perform(get("/api/v1/identity/users/" + UUID.randomUUID())
                         .header("Authorization", "Bearer " + login()))
                 .andExpect(status().isForbidden());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"", ",\"accountCategory\":\"ADMIN\""})
+    @Tag("functional")
+    void rejectsMissingOrInvalidCategoryWithoutCreatingUser(String field) throws Exception {
+        long before = users.count();
+        mvc.perform(post("/api/v1/identity/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"new-user","email":"new@example.test",
+                                 "fullName":"New User","password":"new-user-password"%s}
+                                """.formatted(field)))
+                .andExpect(status().isBadRequest());
+        org.junit.jupiter.api.Assertions.assertEquals(before, users.count());
+    }
+
+    @Test
+    @Tag("functional")
+    void legacyAccountRequiresReviewedClassification() throws Exception {
+        String bearer = "Bearer " + login();
+        mvc.perform(post("/api/v1/me/account-category").header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"accountCategory":"ORGANIZATIONAL"}
+                                """))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/identity/me").header("Authorization", bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.classificationStatus").value("PENDING"))
+                .andExpect(jsonPath("$.data.accountCategory").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.firstSelectionEligible").value(false));
+    }
+
+    @Test
+    @Tag("functional")
+    void localUserCannotImpersonateInvitationVerifier() throws Exception {
+        mvc.perform(post("/api/v1/internal/invitation-eligibility")
+                        .header("Authorization", "Bearer " + login())
+                        .header("X-Service-Name", "organization-service")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(java.util.Map.of("targetUserId", profile.getId()))))
+                .andExpect(status().isUnauthorized());
     }
 
     private String login() throws Exception {

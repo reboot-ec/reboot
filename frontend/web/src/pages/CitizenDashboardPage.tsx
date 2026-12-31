@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 export function CitizenDashboardPage() {
   const { user, profileType } = useAuth();
   if (!user) return null;
+  if (!profileType) return <p role="alert">Your account requires review. Contact support to verify your account type.</p>;
   if (profileType === 'ORG_REPRESENTATIVE') return <Navigate replace to="/organizations/mine" />;
 
   return (

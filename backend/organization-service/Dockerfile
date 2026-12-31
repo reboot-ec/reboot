@@ -3,14 +3,19 @@ FROM maven:3.9.6-eclipse-temurin-17-alpine AS build
 
 WORKDIR /workspace
 
-COPY backend/organization-service/pom.xml backend/organization-service/pom.xml
+COPY pom.xml pom.xml
+RUN --mount=type=bind,source=.,target=/reactor \
+    set -eu; for pom in /reactor/backend/*/pom.xml /reactor/shared/*/pom.xml; do \
+      dest=${pom#/reactor/}; mkdir -p "${dest%/*}"; cp "$pom" "$dest"; \
+    done
 COPY scripts/maven-package.sh scripts/maven-package.sh
 # Resolve the compile classpath before source changes invalidate packaging.
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
-    sh scripts/maven-package.sh backend/organization-service/pom.xml compile
+    sh scripts/maven-package.sh --reactor backend/organization-service compile
+COPY shared/reboot-common-security/src/main/ shared/reboot-common-security/src/main/
 COPY backend/organization-service/src/main/ backend/organization-service/src/main/
 RUN --mount=type=cache,id=reboot-maven,target=/root/.m2/repository,sharing=locked \
-    sh scripts/maven-package.sh backend/organization-service/pom.xml
+    sh scripts/maven-package.sh --reactor backend/organization-service
 
 FROM eclipse-temurin:17-jre-alpine
 

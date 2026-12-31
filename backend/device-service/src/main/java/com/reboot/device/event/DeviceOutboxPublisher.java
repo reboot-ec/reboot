@@ -5,7 +5,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -44,8 +43,7 @@ public class DeviceOutboxPublisher {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Outbox publication interrupted.", exception);
-        } catch (KafkaException | org.apache.kafka.common.KafkaException
-                 | ExecutionException | TimeoutException exception) {
+        } catch (RuntimeException | ExecutionException | TimeoutException exception) {
             outbox.retryLater(message);
             log.warn("Device event publication failed, eventId={}, failure={}",
                     message.eventId(), exception.getClass().getSimpleName());

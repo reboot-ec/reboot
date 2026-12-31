@@ -40,7 +40,7 @@ public interface OrganizationRepository extends JpaRepository<Organization, UUID
 
     @Query("""
             select organization from Organization organization
-            where organization.createdByUserId = :userId or exists (
+            where organization.status = com.reboot.organization.model.OrganizationStatus.ACTIVE and exists (
                 select membership.id from OrganizationMembership membership
                 where membership.organization = organization
                   and membership.userId = :userId and membership.status = :status

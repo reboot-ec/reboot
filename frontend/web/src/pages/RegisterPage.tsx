@@ -6,7 +6,6 @@ import { AuthCard } from '../components/organisms/AuthCard';
 import { FormField } from '../components/molecules/FormField';
 import { fieldError } from '../components/molecules/ErrorBanner';
 import { ProfileIntentField } from '../components/molecules/ProfileIntentField';
-import { saveProfileIntent } from '../context/profileIntent';
 
 export function RegisterPage() {
   const navigate = useNavigate();
@@ -19,16 +18,17 @@ export function RegisterPage() {
     setPending(true);
     setError(null);
     try {
+      const intent = form.get('profileIntent');
+      if (intent !== 'citizen' && intent !== 'representative') throw new Error('Choose an account type.');
       const result = await identity.register({
+        accountCategory: intent === 'citizen' ? 'INDIVIDUAL' : 'ORGANIZATIONAL',
         email: String(form.get('email')).trim(),
         username: String(form.get('username')).trim(),
         fullName: String(form.get('fullName')).trim(),
         password: String(form.get('password')),
       });
       if (!result?.data.id) throw new Error('Missing registered user');
-      const intent = form.get('profileIntent') === 'representative' ? 'representative' : 'citizen';
-      saveProfileIntent(result.data.id, intent);
-      navigate('/login', { replace: true, state: { userId: result.data.id, intent } });
+      navigate('/login', { replace: true });
     } catch (failure) {
       setError(failure);
     } finally {

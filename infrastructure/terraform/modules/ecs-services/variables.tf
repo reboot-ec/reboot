@@ -167,6 +167,27 @@ variable "identity_oidc_public_key" {
   default     = null
 }
 
+variable "invitation_workload" {
+  description = "Optional Organization service account and internal Identity destination."
+  type = object({
+    issuer            = string
+    subject           = string
+    client_secret_arn = string
+    internal_origin   = string
+  })
+  default = null
+
+  validation {
+    condition = var.invitation_workload == null || try(
+      startswith(var.invitation_workload.issuer, "https://") &&
+      trimspace(var.invitation_workload.subject) != "" &&
+      can(regex("^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:[^:]+$", var.invitation_workload.client_secret_arn)) &&
+      startswith(var.invitation_workload.internal_origin, "http://internal-"), false
+    )
+    error_message = "Invitations require an HTTPS issuer, pinned subject, Secrets Manager ARN and internal ALB."
+  }
+}
+
 variable "organization_oidc" {
   description = "Keycloak settings and private Identity origin for Organization."
   type = object({

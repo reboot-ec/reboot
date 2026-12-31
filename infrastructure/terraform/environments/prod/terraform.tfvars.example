@@ -1,10 +1,15 @@
 project_name = "reboot"
 environment  = "prod"
 deploy_ecs   = true # Keep existing Identity and Organization services managed; new services remain image-gated.
+monitoring_enabled = false
 
 aws_region = "us-east-1"
 
 # Enable Kafka with a Linux x86_64 AMI containing Docker and confluentinc/cp-kafka:7.6.0.
+# New installations only. Before using with an existing broker, retain its bootstrap setting
+# and provision missing topics separately (scripts/ci/README.md). This does not enable Kafka.
+bootstrap_extra_topics = true
+# oidc_audience = "reboot-api"
 # kafka_ami_id            = "ami-..."
 # kafka_snapshot_role_arn = "arn:aws:iam::123456789012:role/ExistingDlmRole"
 
@@ -67,6 +72,51 @@ service_overrides = {
     priority          = 40
     health_check_path = "/actuator/health"
   }
+  repair = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "repair-service"
+    port              = 8085
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 2
+    image_tag         = "prod"
+    path_prefix       = "/api/v1/repairs"
+    priority          = 50
+    health_check_path = "/actuator/health"
+  }
+  donation = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "donation-service"
+    port              = 8086
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 2
+    image_tag         = "prod"
+    path_prefix       = "/api/v1/donations"
+    priority          = 70
+    health_check_path = "/actuator/health"
+  }
+  recycling = {
+    enabled           = false
+    image_ready       = false
+    start_stopped     = true
+    routes_enabled    = false
+    container_name    = "recycling-service"
+    port              = 8087
+    cpu               = 512
+    memory            = 1024
+    desired_count     = 2
+    image_tag         = "prod"
+    path_prefix       = "/api/v1/recycling"
+    priority          = 80
+    health_check_path = "/actuator/health"
+  }
 }
 
 additional_database_configs = {
@@ -79,6 +129,21 @@ additional_database_configs = {
     database_name        = "publication_db"
     master_username      = "pub_admin"
     application_username = "publication_user"
+  }
+  repair = {
+    database_name        = "repair_db"
+    master_username      = "repair_admin"
+    application_username = "repair_user"
+  }
+  donation = {
+    database_name        = "donation_db"
+    master_username      = "donation_admin"
+    application_username = "donation_user"
+  }
+  recycling = {
+    database_name        = "recycling_db"
+    master_username      = "recycling_admin"
+    application_username = "recycling_user"
   }
 }
 

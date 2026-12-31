@@ -28,7 +28,7 @@ final class PublicationTestJdbcUrl {
         String query = endpoint.getRawQuery();
         return ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
                 && endpoint.getPort() >= 1 && endpoint.getPort() <= 65535
-                && "/publication_db".equals(endpoint.getRawPath())
+                && "/publication_test_db".equals(endpoint.getRawPath())
                 && endpoint.getRawUserInfo() == null
                 && endpoint.getRawFragment() == null
                 && (query == null || LOCAL_OPTIONS.matcher(query).matches());

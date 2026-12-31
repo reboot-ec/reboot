@@ -9,17 +9,46 @@ async function register(page, representative = false) {
   const username = unique();
   const password = 'Aa1!' + randomUUID();
   await page.goto('/register');
-  if (representative) await page.getByRole('radio', { name: /Organization Representative/ }).check();
+  await page.getByRole('radio', { name: representative ? /Organization Representative/ : /Individual Citizen/ }).check();
   await page.getByLabel('Full name').fill('Test Citizen');
   await page.getByLabel('Email address').fill(username + '@example.com');
   await page.getByLabel('Username').fill(username);
   await page.getByLabel('Password').fill(password);
+  const registration = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/identity/register'));
   await button(page, 'Sign up').click();
+  const category = (await registration).postDataJSON().accountCategory;
   await expect(page).toHaveURL(/\/login$/);
   await page.getByLabel('Username or email address').fill(username);
   await page.getByLabel('Password').fill(password);
   await button(page, 'Sign in').click();
   await expect(button(page, 'Sign out')).toBeVisible();
+  return category;
+}
+
+test('REBOOT-89 exige una elección explícita', async ({ page }) => {
+  await page.goto('/register');
+  await expect(page.getByRole('radio', { name: /Individual Citizen/ })).not.toBeChecked();
+  await expect(page.getByRole('radio', { name: /Organization Representative/ })).not.toBeChecked();
+});
+
+for (const category of ['INDIVIDUAL', 'ORGANIZATIONAL']) {
+  test(`REBOOT-89 registro y navegación ${category}`, async ({ page }) => {
+    const organizational = category === 'ORGANIZATIONAL';
+    expect.soft(await register(page, organizational)).toBe(category);
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    if (organizational) {
+      await expect(link(nav, 'Register organization')).toBeVisible();
+      await expect.soft(link(nav, 'My devices')).toHaveCount(0);
+      await expect.soft(link(nav, 'My publications')).toHaveCount(0);
+      await page.goto('/devices');
+      await expect(link(nav, 'Register organization')).toBeVisible();
+      await expect(button(page, 'Register device')).toHaveCount(0);
+    } else {
+      await expect(link(nav, 'My devices')).toBeVisible();
+      await expect(link(nav, 'My publications')).toBeVisible();
+      await expect(link(nav, 'Register organization')).toHaveCount(0);
+    }
+  });
 }
 
 test('registro, sesión, cierre y rutas protegidas', async ({ page }) => {

@@ -1,5 +1,13 @@
 # Publication Service
 
+## Donación · REBOOT-91
+
+Las rutas privadas `/api/v1/internal/publications/{id}/donation-eligibility` y `/api/v1/internal/publications/{id}/donation-holds/{attemptId}` con su subruta `/closure` requieren JWT RS256 de workload. Mantener `donation.enabled=false` hasta verificar HTTPS privado, exclusión de API Gateway, credenciales y migraciones. No publicar estas rutas en Swagger público. Usar azp `reboot-donation-service`, sub de servicio propio, audiencia exacta, iat, exp y vigencia máxima de cinco minutos.
+
+Aplicar Device V5 antes de Publication V4. Revisar anuncios previos sin revisión acreditada. Definir `donation.issuer`, `donation.jwks-uri`, `donation.audience`, `donation.subject` y `donation.device-token-file`. El archivo montado debe contener un JWT rotado externamente de `reboot-publication-service` para `device:eligibility:donation`. Donation usa `publication:eligibility:donation`, `publication:hold:donation` y `publication:close:donation`. Liberar Device primero. Ante fallo de verificación conservar HELD y consultar GET. CLOSED es permanente.
+
+Consultar los parámetros, respuestas, métricas y recuperación en `reboot-documentation/microservices/publication-service/donation-contracts.md`.
+
 Servicio REST para borradores y publicaciones. Usa Java 17, Spring Boot 3.2.5,
 PostgreSQL 16, Flyway y Hibernate. Mantiene una base independiente
 (`publication_db`); los UUID de dispositivos y propietarios son referencias
@@ -41,6 +49,27 @@ docker compose @publicationCompose stop publication-service publication-db
 | `PUBLICATION_DB_HOST_PORT` | Puerto PostgreSQL publicado; predeterminado `5435`. |
 | `PUBLICATION_HOST_PORT` | Puerto HTTP publicado; predeterminado `8084`. |
 | `PUBLICATION_JWT_SECRET` | Secreto HS256 de al menos 32 bytes. Sin configurar, todas las rutas protegidas rechazan el token. |
+
+## Base aislada para pruebas de integración
+
+Las pruebas de integración de Publication usan una base separada de la base
+local de desarrollo. La base `publication_test_db` se expone solo en
+`127.0.0.1:15435` y conserva sus datos en el volumen independiente
+`publication_test_data`; no usa `publication_data`.
+
+Define `PUBLICATION_TEST_DB_USER` y `PUBLICATION_TEST_DB_PASSWORD` con
+credenciales locales de prueba. No reutilices credenciales de producción.
+Desde la raíz, inicia únicamente la base de pruebas:
+
+```powershell
+$publicationTestCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.publication-test.yml')
+docker compose @publicationTestCompose up -d --wait publication-test-db
+$env:PUBLICATION_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15435/publication_test_db?sslmode=disable'
+.\mvnw.cmd -B -ntp -pl backend\publication-service -am clean verify
+```
+
+The initialization role script runs only when `publication_test_data` is empty.
+Stopping or recreating the test service does not touch `publication_data`.
 
 Para configurar OIDC en vez de HS256, define `publication.jwt.oidc-enabled`,
 `publication.jwt.issuer`, `publication.jwt.audience` y
@@ -172,9 +201,9 @@ la DLT. Los datos se generan con UUID aleatorios; los IT limpian sus registros
 al finalizar. Primero inicia la base local:
 
 ```powershell
-$publicationCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.publication.yml')
-docker compose @publicationCompose up -d --wait publication-db
-$env:PUBLICATION_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:5435/publication_db?sslmode=disable'
+$publicationCompose = @('--env-file', '.env', '-f', 'infrastructure/docker/compose.yml', '-f', 'infrastructure/docker/compose.publication-test.yml')
+docker compose @publicationCompose up -d --wait publication-test-db
+$env:PUBLICATION_TEST_JDBC_URL = 'jdbc:postgresql://127.0.0.1:15435/publication_test_db?sslmode=disable'
 $env:PUBLICATION_TEST_DB_USER = 'publication_user'
 $publicationTestPassword = Read-Host 'Publication test database password' -AsSecureString
 $env:PUBLICATION_TEST_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $publicationTestPassword).Password

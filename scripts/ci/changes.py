@@ -4,8 +4,19 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
-CATALOG = json.loads(Path(__file__).with_name("services.json").read_text())
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate catalog key")
+    return result
+
+
+CATALOG = json.loads(Path(__file__).with_name("services.json").read_text(), object_pairs_hook=unique_keys)
 CLIENTS = ("web", "desktop", "android")
 ENVIRONMENTS = ("qa", "prod")
 SUITES = ("backend", "playwright")
@@ -31,15 +42,79 @@ def diff(base, head, *, pr=False, deployed=False):
         return None
 
 
+def coordinate(node, field):
+    value = node.findtext("{*}" + field, "").strip()
+    if not re.fullmatch(r"[\w.-]+", value):
+        raise ValueError(f"Unresolved Maven {field}")
+    return value
+
+
+def reactor(root=ROOT):
+    parent = ET.parse(root / "pom.xml")
+    if parent.find(".//{*}profiles") is not None or parent.find("./{*}dependencies") is not None:
+        raise ValueError("Inherited or conditional reactor dependencies require review")
+    modules = {}
+    coordinates = {}
+    for node in parent.findall("./{*}modules/{*}module"):
+        path = (node.text or "").strip()
+        if not re.fullmatch(r"(backend|shared)/[a-z0-9][a-z0-9-]*", path) or path in modules:
+            raise ValueError(f"Invalid reactor module: {path}")
+        pom = ET.parse(root / path / "pom.xml")
+        if pom.find("./{*}modules") is not None or pom.find("./{*}profiles") is not None:
+            raise ValueError("Nested or conditional modules require review")
+        inherited = pom.find("./{*}parent")
+        fields = ("groupId", "artifactId", "version")
+        if inherited is None or any(coordinate(inherited, f) != coordinate(parent, f) for f in fields):
+            raise ValueError(f"Unexpected parent in {path}")
+        gav = tuple(coordinate(parent if f != "artifactId" and pom.find("{*}" + f) is None
+                               else pom, f) for f in fields)
+        if gav[:2] in coordinates:
+            raise ValueError("Ambiguous reactor coordinates")
+        coordinates[gav[:2]] = path
+        modules[path] = (pom, ":".join(gav))
+    return modules, coordinates
+
+
+def shared_dependencies(root=ROOT):
+    modules, coordinates = reactor(root)
+    graph = {path: set() for path in modules}
+    for path, (pom, _) in modules.items():
+        for dep in pom.findall(".//{*}dependency"):
+            key = coordinate(dep, "groupId"), coordinate(dep, "artifactId")
+            target = coordinates.get(key)
+            if target:
+                if not target.startswith("shared/"):
+                    raise ValueError("Domain services cannot be reactor dependencies")
+                graph[path].add(target)
+            elif key[0] == "com.reboot":
+                raise ValueError("Unknown internal dependency")
+    return graph
+
+
+def consumers(graph, library):
+    affected = {library}
+    while True:
+        more = {module for module, deps in graph.items() if deps & affected} - affected
+        if not more:
+            return {name for name, item in CATALOG.items() if item["module"] in affected}
+        affected.update(more)
+
+
 def select(paths, *, ci=True):
     services, clients, environments, suites = set(), set(), set(), set()
+    observability = False
     full = paths is None
+    graph = None
     for path in paths or ():
         if path.lower().endswith((".md", ".rst")) or path.startswith("docs/"):
             continue
         owner = next((key for key, item in CATALOG.items()
                       if path.startswith(item["module"] + "/")), None)
-        if owner:
+        # A changed model may have removed an edge. Cover both graphs without
+        # relying on a historical checkout (also works for shallow clones).
+        if path.startswith(("backend/", "shared/")) and path.endswith("/pom.xml") and (ci or not owner):
+            services.update(CATALOG)
+        elif owner:
             if "/src/test/" in path and not ci:
                 continue
             services.add(owner)
@@ -52,15 +127,34 @@ def select(paths, *, ci=True):
             if ci:
                 services.update(CATALOG)
         elif path.startswith("shared/"):
-            services.update(CATALOG)
-            clients.update(CLIENTS)
+            library = "/".join(path.split("/")[:2])
+            if not path.startswith(library + "/src/"):
+                services.update(CATALOG)
+                clients.update(CLIENTS)
+                continue
+            try:
+                if graph is None:
+                    graph = shared_dependencies()
+                affected = consumers(graph, library)
+            except (OSError, ET.ParseError, ValueError, AttributeError):
+                affected = set()
+            if affected:
+                if ci or "/src/test/" not in path:
+                    services.update(affected)
+            else:
+                services.update(CATALOG)
+                clients.update(CLIENTS)
+        elif (path.startswith("infrastructure/monitoring/") or
+              path in ("infrastructure/docker/compose.prometheus.yml",
+                       "infrastructure/docker/compose.grafana.yml")):
+            observability = True
         elif path.startswith(("infrastructure/docker/", ".env.example")):
             if ci:
                 local = next((k for k in CATALOG if path.startswith((
                     f"infrastructure/docker/{k}-db/", f"infrastructure/docker/compose.{k}."))), None)
                 services.update([local] if local else CATALOG)
         elif path.startswith("infrastructure/terraform/"):
-            if ci and path == "infrastructure/terraform/modules/kafka/create-topics.sh":
+            if ci and path.startswith("infrastructure/terraform/modules/kafka/"):
                 services.update(k for k, v in CATALOG.items() if v.get("kafka"))
             target = next((e for e in ENVIRONMENTS if path.startswith(
                 f"infrastructure/terraform/environments/{e}/")), None)
@@ -92,6 +186,7 @@ def select(paths, *, ci=True):
     return dict(all=full, services=[s for s in CATALOG if s in services],
                 frontend_clients=[c for c in CLIENTS if c in clients],
                 terraform_envs=[e for e in ENVIRONMENTS if e in environments],
+                observability=observability,
                 tests=[t for t in SUITES if ci and t in suites])
 
 
@@ -101,11 +196,17 @@ def local_jobs(result, paths, profile):
     for path in paths or ():
         if path.startswith("tests/load/") and path.endswith(".js"):
             services.add("device" if path.startswith("tests/load/device-") else
+                         "donation" if path.startswith("tests/load/donation-") else
+                         "repair" if path.startswith("tests/load/repair-") else
+                         "recycling" if path.startswith("tests/load/recycling-") else
                          "publication" if path.startswith("tests/load/publication-") else "identity")
     for flow, owners, profiles in (
         ("identity-organization", {"identity", "organization"}, ("smoke", "load", "stress")),
         ("device", {"device"}, ("smoke", "baseline", "load", "stress", "spike")),
         ("publication", {"publication"}, ("smoke", "baseline", "load", "stress", "spike")),
+        ("repair", {"repair"}, ("smoke", "baseline", "load", "stress", "spike")),
+        ("donation", {"donation"}, ("smoke", "baseline", "load", "stress", "spike")),
+        ("recycling", {"recycling"}, ("smoke", "baseline", "load", "stress", "spike")),
     ):
         if owners & services:
             for name in profiles:

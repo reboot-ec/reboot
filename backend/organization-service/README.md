@@ -35,9 +35,9 @@ Para validar, entra desde el perfil a **My organizations**, registra una organiz
 Ejecuta estos comandos desde la raíz del repositorio:
 
 ```powershell
-.\mvnw.cmd -pl backend\organization-service clean test
-.\mvnw.cmd -pl backend\organization-service clean package
-.\mvnw.cmd -pl backend\organization-service spring-boot:run
+.\mvnw.cmd -pl backend\organization-service -am clean test
+.\mvnw.cmd -pl backend\organization-service -am clean package
+java -jar backend\organization-service\target\organization-service-1.0.0-SNAPSHOT.jar
 ```
 
 Configura las variables de entorno antes de iniciar la aplicación. Por ejemplo, en PowerShell:
@@ -45,15 +45,15 @@ Configura las variables de entorno antes de iniciar la aplicación. Por ejemplo,
 ```powershell
 $env:JWT_SECRET = "<secreto-de-al-menos-32-bytes>"
 $env:SPRING_DATASOURCE_URL = "jdbc:postgresql://localhost:5432/organization_db"
-.\mvnw.cmd -pl backend\organization-service spring-boot:run
+java -jar backend\organization-service\target\organization-service-1.0.0-SNAPSHOT.jar
 ```
 
 ## Docker
 
-Construye la imagen desde el directorio del servicio (este directorio es el contexto para aplicar su `.dockerignore`):
+Construye la imagen desde la raíz para incluir el reactor y la biblioteca de seguridad.
 
 ```powershell
-docker build -t reboot-organization-service:local .
+docker build -f backend/organization-service/Dockerfile -t reboot-organization-service:local .
 ```
 
 Iníciala configurando un JWT secret y la conexión a PostgreSQL:

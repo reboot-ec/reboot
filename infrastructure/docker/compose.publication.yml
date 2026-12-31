@@ -1,14 +1,4 @@
 services:
-  kafka-topics:
-    entrypoint:
-      - /bin/bash
-      - -ec
-      - |
-        bash /opt/reboot/create-topics.sh kafka:29092
-        for topic in device.archived.v1 device.condition-updated.v1 reboot.publication.events.v1 publication.published.v1 publication.closed.v1 publication.cancelled.v1 publication.device-events.dlt.v1; do
-          kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
-        done
-
   publication-db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -44,6 +34,12 @@ services:
       PUBLICATION_IDENTITY_BASE_URL: ${PUBLICATION_IDENTITY_BASE_URL:-http://identity-service:8081}
       PUBLICATION_ORGANIZATION_BASE_URL: ${PUBLICATION_ORGANIZATION_BASE_URL:-http://organization-service:8082}
       PUBLICATION_DEVICE_BASE_URL: ${PUBLICATION_DEVICE_BASE_URL:-http://device-service:8083}
+      PUBLICATION_IDENTITY_CONNECT_TIMEOUT_MS: ${PUBLICATION_IDENTITY_CONNECT_TIMEOUT_MS:-1000}
+      PUBLICATION_IDENTITY_READ_TIMEOUT_MS: ${PUBLICATION_IDENTITY_READ_TIMEOUT_MS:-2000}
+      PUBLICATION_ORGANIZATION_CONNECT_TIMEOUT_MS: ${PUBLICATION_ORGANIZATION_CONNECT_TIMEOUT_MS:-1000}
+      PUBLICATION_ORGANIZATION_READ_TIMEOUT_MS: ${PUBLICATION_ORGANIZATION_READ_TIMEOUT_MS:-2000}
+      PUBLICATION_DEVICE_CONNECT_TIMEOUT_MS: ${PUBLICATION_DEVICE_CONNECT_TIMEOUT_MS:-1000}
+      PUBLICATION_DEVICE_READ_TIMEOUT_MS: ${PUBLICATION_DEVICE_READ_TIMEOUT_MS:-2000}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_DATASOURCE_URL: jdbc:postgresql://publication-db:5432/${PUBLICATION_DB_NAME:-publication_db}?sslmode=disable
       SPRING_DATASOURCE_USERNAME: ${PUBLICATION_DB_USER:-publication_user}

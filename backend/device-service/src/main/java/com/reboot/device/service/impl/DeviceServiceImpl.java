@@ -1,5 +1,6 @@
 package com.reboot.device.service.impl;
 
+import com.reboot.common.events.EventMetadata;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -54,6 +55,7 @@ public class DeviceServiceImpl implements DeviceService {
     @Override
     @Transactional
     public DeviceResponse createDevice(UUID actorUserId, UUID organizationId, DeviceCreateRequest request) {
+        access.requireScope(actorUserId, organizationId);
         if (organizationId != null) {
             access.requireMembership(organizationId, actorUserId, true);
         }
@@ -96,6 +98,7 @@ public class DeviceServiceImpl implements DeviceService {
                                                     DeviceCondition condition, int page, int pageSize) {
         DeviceStatus selectedStatus = status == null ? DeviceStatus.ACTIVE : status;
         PageRequest pagination = PageRequest.of(page, pageSize);
+        access.requireScope(actorUserId, organizationId);
         if (organizationId == null) {
             return mapPage(devices.findPersonalDevices(actorUserId, selectedStatus, condition, pagination),
                     DeviceServiceImpl::toResponse);
@@ -155,8 +158,12 @@ public class DeviceServiceImpl implements DeviceService {
     @Override
     @Transactional
     public DeviceResponse archiveDevice(UUID deviceId, UUID actorUserId) {
-        Device device = findAuthorizedDevice(deviceId, actorUserId, true);
+        Device device = devices.lockById(deviceId).orElseThrow(DeviceNotFoundException::new);
+        authorize(device, actorUserId, true);
         requireActive(device);
+        if (devices.reserved(deviceId)) {
+            throw new DeviceBusinessException("DEVICE_RESERVED", "Device is reserved.");
+        }
         device.setStatus(DeviceStatus.ARCHIVED);
         Device saved = devices.saveAndFlush(device);
         ObjectNode changes = fields("status");
@@ -186,20 +193,23 @@ public class DeviceServiceImpl implements DeviceService {
 
     private Device findAuthorizedDevice(UUID deviceId, UUID actorUserId, boolean write) {
         Device device = devices.findById(deviceId).orElseThrow(DeviceNotFoundException::new);
+        authorize(device, actorUserId, write);
+        return device;
+    }
+
+    private void authorize(Device device, UUID actorUserId, boolean write) {
+        access.requireScope(actorUserId, device.getOwnerOrganizationId());
         if (device.getOwnerOrganizationId() != null) {
             access.requireMembership(device.getOwnerOrganizationId(), actorUserId, write);
         } else if (!actorUserId.equals(device.getOwnerUserId())) {
             throw DeviceAccessClient.forbidden();
         }
-        return device;
     }
 
     private void enqueue(Device device, String topic, OffsetDateTime occurredAt) {
         UUID eventId = UUID.randomUUID();
         ObjectNode event = objectMapper.createObjectNode();
-        event.put("eventId", eventId.toString());
-        event.put("eventType", topic);
-        event.put("occurredAt", occurredAt.toInstant().toString());
+        EventMetadata.write(event, eventId, topic, occurredAt);
         var data = event.putObject("data").put("deviceId", device.getId().toString());
         if (!OutboxMessage.DEVICE_REGISTERED.equals(topic)) {
             data.put("deviceVersion", device.getVersion());
@@ -251,7 +261,7 @@ public class DeviceServiceImpl implements DeviceService {
     private static DeviceResponse toResponse(Device device) {
         return new DeviceResponse(device.getId(), device.getDeviceType(), device.getBrand(), device.getModel(),
                 device.getDescription(), device.getCondition(), device.getStatus(), device.getVersion(),
-                device.getCreatedAt(), device.getUpdatedAt());
+                device.getOwnershipRevision(), device.getCreatedAt(), device.getUpdatedAt());
     }
 
     private <T, R> PageResponse<R> mapPage(Page<T> page, java.util.function.Function<T, R> mapper) {

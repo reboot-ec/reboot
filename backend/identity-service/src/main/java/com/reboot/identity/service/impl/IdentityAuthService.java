@@ -90,6 +90,7 @@ public class IdentityAuthService {
 
     @Transactional
     public UserResponseDto register(RegisterRequestDto request) {
+        com.reboot.identity.service.Classification.requireCategory(request.getAccountCategory());
         String email = request.getEmail().trim().toLowerCase();
         String username = request.getUsername().trim();
         if (userRepository.existsByEmail(email) || userRepository.existsByUsername(username)) {
@@ -98,6 +99,7 @@ public class IdentityAuthService {
         }
 
         User user = userMapper.toNewUser(request);
+        user.verifyCategory(request.getAccountCategory());
         user.setEmail(email);
         user.setUsername(username);
         user.setFullName(request.getFullName().trim());

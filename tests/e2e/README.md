@@ -35,7 +35,8 @@ $env:JWT_SECRET = [System.Net.NetworkCredential]::new('', $secure).Password
 $env:DEVICE_IDENTITY_BASE_URL = 'http://127.0.0.1:8081'
 $env:DEVICE_ORGANIZATION_BASE_URL = 'http://127.0.0.1:8082'
 $env:KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:9092'
-.\mvnw.cmd -pl backend\device-service spring-boot:run
+.\mvnw.cmd -pl backend\device-service -am -DskipTests package
+java -jar backend\device-service\target\device-service-1.0.0-SNAPSHOT.jar
 ```
 
 For Publication, use its application role and the shared Identity JWT secret:
@@ -51,7 +52,8 @@ $env:PUBLICATION_IDENTITY_BASE_URL = 'http://127.0.0.1:8081'
 $env:PUBLICATION_ORGANIZATION_BASE_URL = 'http://127.0.0.1:8082'
 $env:PUBLICATION_DEVICE_BASE_URL = 'http://127.0.0.1:8083'
 $env:KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:9092'
-.\mvnw.cmd -pl backend\publication-service spring-boot:run
+.\mvnw.cmd -pl backend\publication-service -am -DskipTests package
+java -jar backend\publication-service\target\publication-service-1.0.0-SNAPSHOT.jar
 ```
 
 In another PowerShell window, run the suite. Kafka verification uses the local `reboot-kafka` container and the topic created by the Compose stack:

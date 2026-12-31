@@ -7,7 +7,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from changes import CATALOG
+from changes import CATALOG, shared_dependencies
 
 
 def read_xml(path, description):
@@ -129,6 +129,7 @@ def runtime(module, context):
 if __name__ == "__main__":
     operation = sys.argv[1]
     if operation == "selected":
+        graph = shared_dependencies()
         selected = json.loads(os.environ["SERVICES"])
         if (not isinstance(selected, list) or not selected or
                 any(not isinstance(name, str) for name in selected) or
@@ -146,7 +147,8 @@ if __name__ == "__main__":
                 if type(kafka) is not bool or (kafka and not port):
                     raise ValueError(f"Invalid Kafka configuration for {name}")
                 # Non-whitespace separator preserves the empty Identity/Organization port.
-                print(name, item["module"], port, str(kafka).lower(), sep="\x1f")
+                print(name, item["module"], port, str(kafka).lower(),
+                      str(bool(graph[item["module"]])).lower(), sep="\x1f")
     elif operation in ("configure", "verify"):
         service = os.environ["SERVICE"]
         item = CATALOG[service]
@@ -158,6 +160,18 @@ if __name__ == "__main__":
         else:
             check_reports(module / "target", item["integration"])
             runtime(module, Path("runtime"))
+    elif operation == "library-reports":
+        graph = shared_dependencies()
+        pending = graph[sys.argv[2]].copy()
+        seen = set()
+        while pending:
+            library = pending.pop()
+            seen.add(library)
+            pending.update(graph[library] - seen)
+            evidence = Path("backend-evidence") / library / "target"
+            target = Path(library) / "target"
+            collect_reports(target, evidence)
+            check_test_reports(target)
     elif operation == "test-reports":
         target = Path(sys.argv[2])
         if len(sys.argv) > 3:

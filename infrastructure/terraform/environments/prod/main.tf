@@ -82,6 +82,8 @@ module "api_gateway" {
 module "alb" {
   source = "../../modules/alb"
 
+  enable_invitation_http = try(var.invitation_workload.allow_private_http, false)
+
   project_name               = var.project_name
   environment                = var.environment
   vpc_id                     = module.networking.vpc_id
@@ -113,6 +115,7 @@ module "databases" {
   multi_az                       = each.value.multi_az
   deletion_protection            = !var.disposable_environment
   skip_final_snapshot            = var.disposable_environment
+  allow_destroy                  = var.disposable_environment
   secret_recovery_window_in_days = local.secret_recovery_window_in_days
 
   environment = var.environment
@@ -163,6 +166,21 @@ resource "aws_secretsmanager_secret_version" "database_application" {
   })
 }
 
+variable "invitation_workload" {
+  description = "Opt in to private HTTP verification with the pinned Keycloak subject and a dedicated secret ARN."
+  type = object({
+    allow_private_http = bool
+    subject            = string
+    client_secret_arn  = string
+  })
+  default = null
+
+  validation {
+    condition     = var.invitation_workload == null || try(var.invitation_workload.allow_private_http == true, false)
+    error_message = "The current ALB requires explicit private HTTP consent. Otherwise omit invitation_workload."
+  }
+}
+
 module "ecs_services" {
   source = "../../modules/ecs-services"
 
@@ -196,7 +214,13 @@ module "ecs_services" {
   organization_oidc = var.enable_organization_oidc ? {
     issuer            = local.keycloak_issuer
     public_key        = var.identity_oidc_public_key
-    identity_base_url = "http://${module.alb.alb_dns_name}"
+    identity_base_url = var.invitation_workload == null ? "http://${module.alb.alb_dns_name}" : module.api_gateway.api_endpoint
+  } : null
+  invitation_workload = var.invitation_workload != null ? {
+    issuer            = local.keycloak_issuer
+    subject           = var.invitation_workload.subject
+    client_secret_arn = var.invitation_workload.client_secret_arn
+    internal_origin   = "http://${module.alb.alb_dns_name}"
   } : null
 
   identity_datasource_url      = "jdbc:postgresql://${module.databases["identity"].endpoint}:${module.databases["identity"].port}/identity_db"
@@ -238,4 +262,18 @@ module "n8n" {
   webhook_access = {
     security_group_id = module.ecs_services.service_security_group_ids["identity"]
   }
+}
+
+module "monitoring" {
+  count  = var.monitoring_enabled ? 1 : 0
+  source = "../../modules/monitoring"
+
+  name                       = "${var.project_name}-${var.environment}-monitoring"
+  vpc_id                     = module.networking.vpc_id
+  subnet_id                  = module.networking.private_subnet_ids[0]
+  instance_profile_name      = var.monitoring_instance_profile_name
+  bastion_security_group_id  = var.bastion_instance_profile_name == null ? null : module.bastion.security_group_id
+  service_security_group_ids = module.ecs_services.service_security_group_ids
+  scrape_targets             = local.monitoring_scrape_targets
+  grafana_admin_password     = var.monitoring_grafana_admin_password
 }

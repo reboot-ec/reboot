@@ -92,11 +92,12 @@ public class PublicationController {
     })
     public ApiResponse<PageResponse<PublicationResponse>> listMine(
             @AuthenticationPrincipal PublicationPrincipal principal,
+            @RequestParam(required = false) UUID organizationId,
             @RequestParam(required = false) PublicationStatus status,
             @RequestParam(required = false) PublicationType type,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int pageSize) {
-        return success(publicationService.listMine(principal.userId(), status, type, page, pageSize));
+        return success(publicationService.listMine(principal.userId(), organizationId, status, type, page, pageSize));
     }
 
     @GetMapping("/{publicationId}")

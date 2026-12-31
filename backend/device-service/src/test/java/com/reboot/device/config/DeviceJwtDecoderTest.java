@@ -1,5 +1,6 @@
 package com.reboot.device.config;
 
+import com.reboot.common.security.AccessTokenDecoder;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -23,8 +24,8 @@ class DeviceJwtDecoderTest {
         generator.initialize(2048);
         var pair = generator.generateKeyPair();
         String issuer = "https://issuer.example.test";
-        var decoder = DeviceJwtDecoder.create("", true, issuer, "device",
-                Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()));
+        var decoder = AccessTokenDecoder.create("", true, issuer, "device",
+                Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()), "JWT_SECRET");
         var claims = new JWTClaimsSet.Builder().subject("actor").issuer(issuer).audience("device")
                 .expirationTime(Date.from(Instant.now().plusSeconds(120))).build();
         assertThat(decoder.decode(sign(pair.getPrivate(), claims)).getSubject()).isEqualTo("actor");

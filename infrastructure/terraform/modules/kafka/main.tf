@@ -91,6 +91,10 @@ resource "aws_instance" "broker" {
   tags = {
     Name = local.name
   }
+
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }
 
 resource "aws_volume_attachment" "data" {

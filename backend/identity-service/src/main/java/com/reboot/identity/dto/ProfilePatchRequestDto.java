@@ -10,6 +10,16 @@ import lombok.Setter;
 @Setter
 @Schema(description = "Fields that may be changed in the authenticated profile")
 public class ProfilePatchRequestDto {
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean classificationAttempt;
+
+    @com.fasterxml.jackson.annotation.JsonAnySetter
+    public void checkField(String field, Object ignored) {
+        if (java.util.Set.of("accountCategory", "classificationStatus", "firstSelectionEligible").contains(field)) {
+            classificationAttempt = true;
+        }
+    }
+
 
     @Email
     @Size(max = 255)

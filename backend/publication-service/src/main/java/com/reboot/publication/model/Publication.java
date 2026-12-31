@@ -28,6 +28,18 @@ public class Publication {
     @Column(name = "device_id")
     private UUID deviceId;
 
+    private Long ownershipRevision;
+    private UUID heldAttempt;
+
+    public Long getOwnershipRevision() { return ownershipRevision; }
+    public void bindRevision(long revision) {
+        if (ownershipRevision != null) throw new IllegalStateException("Ownership already bound");
+        ownershipRevision = revision;
+    }
+
+    public UUID getHeldAttempt() { return heldAttempt; }
+    public void setHeldAttempt(UUID attempt) { heldAttempt = attempt; }
+
     @Column(name = "owner_user_id", nullable = false, updatable = false)
     private UUID ownerUserId;
 

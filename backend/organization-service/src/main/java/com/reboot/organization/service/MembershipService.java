@@ -22,5 +22,9 @@ public interface MembershipService {
                                        UUID authenticatedUserId,
                                        PatchMembershipRequestDto request);
 
+    List<MembershipResponseDto> pending(UUID actor);
+
+    MembershipResponseDto accept(UUID organizationId, UUID membershipId, UUID actor);
+
     void createOwnerMembership(UUID organizationId, UUID ownerUserId);
 }

@@ -25,11 +25,19 @@ public class Device {
     @Column(updatable = false, nullable = false)
     private UUID id;
 
-    @Column(updatable = false)
     private UUID ownerUserId;
-
-    @Column(updatable = false)
     private UUID ownerOrganizationId;
+    private long ownershipRevision = 1;
+
+    public long getOwnershipRevision() {
+        return ownershipRevision;
+    }
+
+    public void donateTo(UUID recipient) {
+        ownerOrganizationId = java.util.Objects.requireNonNull(recipient);
+        ownerUserId = null;
+        ownershipRevision++;
+    }
 
     @Column(nullable = false, length = 60)
     private String deviceType;
