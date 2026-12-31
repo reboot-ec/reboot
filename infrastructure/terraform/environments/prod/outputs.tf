@@ -16,11 +16,13 @@ output "private_subnet_ids" {
 output "identity_database_endpoint" {
   description = "Identity PostgreSQL endpoint."
   value       = module.databases["identity"].endpoint
+  sensitive   = true
 }
 
 output "organization_database_endpoint" {
   description = "Organization PostgreSQL endpoint."
   value       = module.databases["organization"].endpoint
+  sensitive   = true
 }
 output "alb_dns_name" {
   description = "Private DNS name of the internal application load balancer."
@@ -102,6 +104,7 @@ output "service_security_group_ids" {
 output "database_endpoints" {
   description = "Private PostgreSQL endpoints keyed by microservice name."
   value       = { for name, database in module.databases : name => database.endpoint }
+  sensitive   = true
 }
 
 output "database_names" {
