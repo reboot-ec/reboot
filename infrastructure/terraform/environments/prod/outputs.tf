@@ -104,7 +104,6 @@ output "service_security_group_ids" {
 output "database_endpoints" {
   description = "Private PostgreSQL endpoints keyed by microservice name."
   value       = { for name, database in module.databases : name => database.endpoint }
-  sensitive   = true
 }
 
 output "database_names" {
