@@ -40,7 +40,6 @@ variable "image_digests" {
   validation {
     condition = alltrue([
       for name, digest in var.image_digests :
-      contains(["identity", "organization", "device", "publication"], name) &&
       contains(keys(var.services), name) && can(regex("^sha256:[a-f0-9]{64}$", digest))
     ])
     error_message = "Provide SHA-256 digests for configured REBOOT services only."
